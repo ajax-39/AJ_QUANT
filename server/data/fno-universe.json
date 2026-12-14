@@ -1,0 +1,1115 @@
+{
+  "version": 1,
+  "source": "NSE F&O market-lot file",
+  "sourceUrl": "https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv",
+  "classificationUrl": "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv",
+  "verifiedAt": 1795903711226,
+  "contractMonths": [
+    "dec-26",
+    "jan-27",
+    "feb-27",
+    "mar-27",
+    "jun-27",
+    "sep-27",
+    "dec-27",
+    "jun-28",
+    "dec-28",
+    "jun-29",
+    "dec-29",
+    "jun-30",
+    "dec-30",
+    "jun-31"
+  ],
+  "stocks": [
+    [
+      "360ONE",
+      "360 ONE WAM LIMITED",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "ABB",
+      "ABB INDIA LIMITED",
+      "CAP GOODS"
+    ],
+    [
+      "ABCAPITAL",
+      "ADITYA BIRLA CAPITAL LTD.",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "ACUTAAS",
+      "ACUTAAS CHEMICALS LIMITED",
+      "PHARMA"
+    ],
+    [
+      "ADANIENSOL",
+      "ADANI ENERGY SOLUTION LTD",
+      "POWER"
+    ],
+    [
+      "ADANIENT",
+      "ADANI ENTERPRISES LIMITED",
+      "METAL"
+    ],
+    [
+      "ADANIGREEN",
+      "ADANI GREEN ENERGY LTD",
+      "POWER"
+    ],
+    [
+      "ADANIPORTS",
+      "ADANI PORT & SEZ LTD",
+      "SERVICES"
+    ],
+    [
+      "ADANIPOWER",
+      "ADANI POWER LTD",
+      "POWER"
+    ],
+    [
+      "ALKEM",
+      "ALKEM LABORATORIES LTD.",
+      "PHARMA"
+    ],
+    [
+      "AMBER",
+      "AMBER ENTERPRISES (I) LTD",
+      "CONSUMER"
+    ],
+    [
+      "AMBUJACEM",
+      "AMBUJA CEMENTS LTD",
+      "CEMENT"
+    ],
+    [
+      "ANANDRATHI",
+      "ANAND RATHI WEALTH LTD",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "ANGELONE",
+      "ANGEL ONE LIMITED",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "APARINDS",
+      "APAR INDUSTRIES LTD.",
+      "CAP GOODS"
+    ],
+    [
+      "APLAPOLLO",
+      "APL APOLLO TUBES LTD",
+      "CAP GOODS"
+    ],
+    [
+      "APOLLOHOSP",
+      "APOLLO HOSPITALS ENTER. L",
+      "PHARMA"
+    ],
+    [
+      "ASHOKLEY",
+      "ASHOK LEYLAND LTD",
+      "CAP GOODS"
+    ],
+    [
+      "ASIANPAINT",
+      "ASIAN PAINTS LIMITED",
+      "CONSUMER"
+    ],
+    [
+      "ASTRAL",
+      "ASTRAL LIMITED",
+      "CAP GOODS"
+    ],
+    [
+      "ATHERENERG",
+      "ATHER ENERGY LIMITED",
+      "AUTO"
+    ],
+    [
+      "AUBANK",
+      "AU SMALL FINANCE BANK LTD",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "AUROPHARMA",
+      "AUROBINDO PHARMA LTD",
+      "PHARMA"
+    ],
+    [
+      "AXISBANK",
+      "AXIS BANK LIMITED",
+      "BANK"
+    ],
+    [
+      "BAJAJ-AUTO",
+      "BAJAJ AUTO LIMITED",
+      "AUTO"
+    ],
+    [
+      "BAJAJFINSV",
+      "BAJAJ FINSERV LTD.",
+      "NBFC"
+    ],
+    [
+      "BAJFINANCE",
+      "BAJAJ FINANCE LIMITED",
+      "NBFC"
+    ],
+    [
+      "BANDHANBNK",
+      "BANDHAN BANK LIMITED",
+      "BANK"
+    ],
+    [
+      "BANKBARODA",
+      "BANK OF BARODA",
+      "PSU BANK"
+    ],
+    [
+      "BANKINDIA",
+      "BANK OF INDIA",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "BDL",
+      "BHARAT DYNAMICS LIMITED",
+      "CAP GOODS"
+    ],
+    [
+      "BEL",
+      "BHARAT ELECTRONICS LTD",
+      "DEFENCE"
+    ],
+    [
+      "BHARATFORG",
+      "BHARAT FORGE LTD",
+      "AUTO"
+    ],
+    [
+      "BHARTIARTL",
+      "BHARTI AIRTEL LIMITED",
+      "TELECOM"
+    ],
+    [
+      "BHEL",
+      "BHEL",
+      "CAP GOODS"
+    ],
+    [
+      "BIOCON",
+      "BIOCON LIMITED.",
+      "PHARMA"
+    ],
+    [
+      "BLUESTARCO",
+      "BLUE STAR LIMITED",
+      "CONSUMER"
+    ],
+    [
+      "BOSCHLTD",
+      "BOSCH LIMITED",
+      "AUTO"
+    ],
+    [
+      "BPCL",
+      "BHARAT PETROLEUM CORP  LT",
+      "OIL & GAS"
+    ],
+    [
+      "BRITANNIA",
+      "BRITANNIA INDUSTRIES LTD",
+      "FMCG"
+    ],
+    [
+      "BSE",
+      "BSE LIMITED",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "CAMS",
+      "COMPUTER AGE MNGT SER LTD",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "CANBK",
+      "CANARA BANK",
+      "PSU BANK"
+    ],
+    [
+      "CDSL",
+      "CENTRAL DEPO SER (I) LTD",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "CGPOWER",
+      "CG POWER AND IND SOL LTD",
+      "CAP GOODS"
+    ],
+    [
+      "CHOLAFIN",
+      "CHOLAMANDALAM IN & FIN CO",
+      "NBFC"
+    ],
+    [
+      "CIPLA",
+      "CIPLA LTD",
+      "PHARMA"
+    ],
+    [
+      "COALINDIA",
+      "COAL INDIA LTD",
+      "OIL & GAS"
+    ],
+    [
+      "COCHINSHIP",
+      "COCHIN SHIPYARD LIMITED",
+      "CAP GOODS"
+    ],
+    [
+      "COFORGE",
+      "COFORGE LIMITED",
+      "IT"
+    ],
+    [
+      "COLPAL",
+      "COLGATE PALMOLIVE LTD.",
+      "FMCG"
+    ],
+    [
+      "CONCOR",
+      "CONTAINER CORP OF IND LTD",
+      "LOGISTICS"
+    ],
+    [
+      "COROMANDEL",
+      "COROMANDEL INTERNTL. LTD",
+      "CHEM"
+    ],
+    [
+      "CROMPTON",
+      "CROMPT GREA CON ELEC LTD",
+      "CONSUMER"
+    ],
+    [
+      "CUB",
+      "CITY UNION BANK LTD",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "CUMMINSIND",
+      "CUMMINS INDIA LTD",
+      "CAP GOODS"
+    ],
+    [
+      "DABUR",
+      "DABUR INDIA LTD",
+      "FMCG"
+    ],
+    [
+      "DATAPATTNS",
+      "DATA PATTERNS INDIA LTD",
+      "CAP GOODS"
+    ],
+    [
+      "DELHIVERY",
+      "DELHIVERY LIMITED",
+      "LOGISTICS"
+    ],
+    [
+      "DIVISLAB",
+      "DIVI S LABORATORIES LTD",
+      "PHARMA"
+    ],
+    [
+      "DIXON",
+      "DIXON TECHNO (INDIA) LTD",
+      "CAP GOODS"
+    ],
+    [
+      "DLF",
+      "DLF LIMITED",
+      "REALTY"
+    ],
+    [
+      "DMART",
+      "AVENUE SUPERMARTS LIMITED",
+      "CONSUMER"
+    ],
+    [
+      "DRREDDY",
+      "DR. REDDY S LABORATORIES",
+      "PHARMA"
+    ],
+    [
+      "EICHERMOT",
+      "EICHER MOTORS LTD",
+      "AUTO"
+    ],
+    [
+      "ENRIN",
+      "SIEMENS ENERGY INDIA LTD",
+      "CAP GOODS"
+    ],
+    [
+      "ETERNAL",
+      "ETERNAL LIMITED",
+      "NEW AGE"
+    ],
+    [
+      "FEDERALBNK",
+      "FEDERAL BANK LTD",
+      "BANK"
+    ],
+    [
+      "FORCEMOT",
+      "FORCE MOTORS LIMITED",
+      "AUTO"
+    ],
+    [
+      "FORTIS",
+      "FORTIS HEALTHCARE LTD",
+      "PHARMA"
+    ],
+    [
+      "GAIL",
+      "GAIL (INDIA) LTD",
+      "OIL & GAS"
+    ],
+    [
+      "GLENMARK",
+      "GLENMARK PHARMACEUTICALS",
+      "PHARMA"
+    ],
+    [
+      "GMRAIRPORT",
+      "GMR AIRPORTS LIMITED",
+      "SERVICES"
+    ],
+    [
+      "GODFRYPHLP",
+      "GODFREY PHILLIPS INDIA LT",
+      "FMCG"
+    ],
+    [
+      "GODREJCP",
+      "GODREJ CONSUMER PRODUCTS",
+      "FMCG"
+    ],
+    [
+      "GODREJPROP",
+      "GODREJ PROPERTIES LTD",
+      "REALTY"
+    ],
+    [
+      "GRASIM",
+      "GRASIM INDUSTRIES LTD",
+      "CEMENT"
+    ],
+    [
+      "GVT&D",
+      "GE VERNOVA T&D INDIA LTD",
+      "CAP GOODS"
+    ],
+    [
+      "HAL",
+      "HINDUSTAN AERONAUTICS LTD",
+      "DEFENCE"
+    ],
+    [
+      "HAVELLS",
+      "HAVELLS INDIA LIMITED",
+      "CONSUMER"
+    ],
+    [
+      "HCLTECH",
+      "HCL TECHNOLOGIES LTD",
+      "IT"
+    ],
+    [
+      "HDFCAMC",
+      "HDFC AMC LIMITED",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "HDFCBANK",
+      "HDFC BANK LTD",
+      "BANK"
+    ],
+    [
+      "HDFCLIFE",
+      "HDFC LIFE INS CO LTD",
+      "INSURANCE"
+    ],
+    [
+      "HEROMOTOCO",
+      "HERO MOTOCORP LIMITED",
+      "AUTO"
+    ],
+    [
+      "HINDALCO",
+      "HINDALCO  INDUSTRIES  LTD",
+      "METAL"
+    ],
+    [
+      "HINDPETRO",
+      "HINDUSTAN PETROLEUM CORP",
+      "OIL & GAS"
+    ],
+    [
+      "HINDUNILVR",
+      "HINDUSTAN UNILEVER LTD.",
+      "FMCG"
+    ],
+    [
+      "HINDZINC",
+      "HINDUSTAN ZINC LIMITED",
+      "METAL"
+    ],
+    [
+      "HYUNDAI",
+      "HYUNDAI MOTOR INDIA LTD",
+      "AUTO"
+    ],
+    [
+      "ICICIBANK",
+      "ICICI BANK LTD.",
+      "BANK"
+    ],
+    [
+      "ICICIGI",
+      "ICICI LOMBARD GIC LIMITED",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "ICICILIFE",
+      "ICICI LIFE INSURANCE LTD",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "IDEA",
+      "VODAFONE IDEA LIMITED",
+      "TELECOM"
+    ],
+    [
+      "IDFCFIRSTB",
+      "IDFC FIRST BANK LIMITED",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "INDHOTEL",
+      "THE INDIAN HOTELS CO. LTD",
+      "CONSUMER"
+    ],
+    [
+      "INDIANB",
+      "INDIAN BANK",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "INDIGO",
+      "INTERGLOBE AVIATION LTD",
+      "LOGISTICS"
+    ],
+    [
+      "INDUSINDBK",
+      "INDUSIND BANK LIMITED",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "INDUSTOWER",
+      "INDUS TOWERS LIMITED",
+      "TELECOM"
+    ],
+    [
+      "INFY",
+      "INFOSYS LIMITED",
+      "IT"
+    ],
+    [
+      "INOXWIND",
+      "INOX WIND LIMITED",
+      "POWER"
+    ],
+    [
+      "IOC",
+      "INDIAN OIL CORP LTD",
+      "OIL & GAS"
+    ],
+    [
+      "IRFC",
+      "INDIAN RAILWAY FIN CORP L",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "ITC",
+      "ITC LTD",
+      "FMCG"
+    ],
+    [
+      "JINDALSTEL",
+      "JINDAL STEEL LIMITED",
+      "METAL"
+    ],
+    [
+      "JIOFIN",
+      "JIO FIN SERVICES LTD",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "JSWENERGY",
+      "JSW ENERGY LIMITED",
+      "POWER"
+    ],
+    [
+      "JSWSTEEL",
+      "JSW STEEL LIMITED",
+      "METAL"
+    ],
+    [
+      "JUBLFOOD",
+      "JUBILANT FOODWORKS LTD",
+      "CONSUMER"
+    ],
+    [
+      "KALYANKJIL",
+      "KALYAN JEWELLERS IND LTD",
+      "CONSUMER"
+    ],
+    [
+      "KARURVYSYA",
+      "KARUR VYSYA BANK LTD",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "KAYNES",
+      "KAYNES TECHNOLOGY IND LTD",
+      "CAP GOODS"
+    ],
+    [
+      "KEI",
+      "KEI INDUSTRIES LTD.",
+      "CAP GOODS"
+    ],
+    [
+      "KFINTECH",
+      "KFIN TECHNOLOGIES LIMITED",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "KOTAKBANK",
+      "KOTAK MAHINDRA BANK LTD",
+      "BANK"
+    ],
+    [
+      "KPITTECH",
+      "KPIT TECHNOLOGIES LIMITED",
+      "IT"
+    ],
+    [
+      "LAURUSLABS",
+      "LAURUS LABS LIMITED",
+      "PHARMA"
+    ],
+    [
+      "LICHSGFIN",
+      "LIC HOUSING FINANCE LTD",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "LICI",
+      "LIFE INSURA CORP OF INDIA",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "LODHA",
+      "LODHA DEVELOPERS LIMITED",
+      "REALTY"
+    ],
+    [
+      "LT",
+      "LARSEN & TOUBRO LTD.",
+      "CAP GOODS"
+    ],
+    [
+      "LTF",
+      "L&T FINANCE LIMITED",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "LTM",
+      "LTM LIMITED",
+      "IT"
+    ],
+    [
+      "LUPIN",
+      "LUPIN LIMITED",
+      "PHARMA"
+    ],
+    [
+      "M&M",
+      "MAHINDRA & MAHINDRA LTD",
+      "AUTO"
+    ],
+    [
+      "MAHABANK",
+      "BANK OF MAHARASHTRA",
+      "PSU BANK"
+    ],
+    [
+      "MANAPPURAM",
+      "MANAPPURAM FINANCE LTD",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "MANKIND",
+      "MANKIND PHARMA LIMITED",
+      "PHARMA"
+    ],
+    [
+      "MARICO",
+      "MARICO LIMITED",
+      "FMCG"
+    ],
+    [
+      "MARUTI",
+      "MARUTI SUZUKI INDIA LTD.",
+      "AUTO"
+    ],
+    [
+      "MAXHEALTH",
+      "MAX HEALTHCARE INS LTD",
+      "PHARMA"
+    ],
+    [
+      "MAZDOCK",
+      "MAZAGON DOCK SHIPBUIL LTD",
+      "CAP GOODS"
+    ],
+    [
+      "MCX",
+      "MULTI COMMODITY EXCHANGE",
+      "CAP MKTS"
+    ],
+    [
+      "MFSL",
+      "MAX FINANCIAL SERV LTD",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "MOTHERSON",
+      "SAMVRDHNA MTHRSN INTL LTD",
+      "AUTO"
+    ],
+    [
+      "MOTILALOFS",
+      "MOTILAL OSWAL FIN LTD",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "MPHASIS",
+      "MPHASIS LIMITED",
+      "IT"
+    ],
+    [
+      "MUTHOOTFIN",
+      "MUTHOOT FINANCE LIMITED",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "NAM-INDIA",
+      "NIPPON L I A M LTD",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "NATIONALUM",
+      "NATIONAL ALUMINIUM CO LTD",
+      "METAL"
+    ],
+    [
+      "NAUKRI",
+      "INFO EDGE (I) LTD",
+      "CONSUMER"
+    ],
+    [
+      "NAVINFLUOR",
+      "NAVIN FLUORINE INT. LTD",
+      "CHEM"
+    ],
+    [
+      "NBCC",
+      "NBCC (INDIA) LIMITED",
+      "CONSTRUCTION"
+    ],
+    [
+      "NESTLEIND",
+      "NESTLE INDIA LIMITED",
+      "FMCG"
+    ],
+    [
+      "NHPC",
+      "NHPC LTD",
+      "POWER"
+    ],
+    [
+      "NMDC",
+      "NMDC LTD.",
+      "METAL"
+    ],
+    [
+      "NTPC",
+      "NTPC LTD",
+      "POWER"
+    ],
+    [
+      "NYKAA",
+      "FSN E COMMERCE VENTURES",
+      "CONSUMER"
+    ],
+    [
+      "OBEROIRLTY",
+      "OBEROI REALTY LIMITED",
+      "REALTY"
+    ],
+    [
+      "OFSS",
+      "ORACLE FIN SERV SOFT LTD.",
+      "IT"
+    ],
+    [
+      "OIL",
+      "OIL INDIA LTD",
+      "OIL & GAS"
+    ],
+    [
+      "ONGC",
+      "OIL AND NATURAL GAS CORP.",
+      "OIL & GAS"
+    ],
+    [
+      "PAGEIND",
+      "PAGE INDUSTRIES LTD",
+      "TEXTILES"
+    ],
+    [
+      "PATANJALI",
+      "PATANJALI FOODS LIMITED",
+      "FMCG"
+    ],
+    [
+      "PAYTM",
+      "ONE 97 COMMUNICATIONS LTD",
+      "NEW AGE"
+    ],
+    [
+      "PERSISTENT",
+      "PERSISTENT SYSTEMS LTD",
+      "IT"
+    ],
+    [
+      "PETRONET",
+      "PETRONET LNG LIMITED",
+      "OIL & GAS"
+    ],
+    [
+      "PFC",
+      "POWER FIN CORP LTD.",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "PGEL",
+      "PG ELECTROPLAST LTD",
+      "CONSUMER"
+    ],
+    [
+      "PHOENIXLTD",
+      "THE PHOENIX MILLS LTD",
+      "REALTY"
+    ],
+    [
+      "PIDILITIND",
+      "PIDILITE INDUSTRIES LTD",
+      "CHEM"
+    ],
+    [
+      "PIIND",
+      "PI INDUSTRIES LTD",
+      "CHEM"
+    ],
+    [
+      "PNB",
+      "PUNJAB NATIONAL BANK",
+      "PSU BANK"
+    ],
+    [
+      "PNBHOUSING",
+      "PNB HOUSING FIN LTD.",
+      "NBFC"
+    ],
+    [
+      "POLICYBZR",
+      "PB FINTECH LIMITED",
+      "NEW AGE"
+    ],
+    [
+      "POLYCAB",
+      "POLYCAB INDIA LIMITED",
+      "CAP GOODS"
+    ],
+    [
+      "POWERGRID",
+      "POWER GRID CORP. LTD.",
+      "POWER"
+    ],
+    [
+      "POWERINDIA",
+      "HITACHI ENERGY INDIA LTD",
+      "CAP GOODS"
+    ],
+    [
+      "PREMIERENE",
+      "PREMIER ENERGIES LIMITED",
+      "CAP GOODS"
+    ],
+    [
+      "PRESTIGE",
+      "PRESTIGE ESTATE LTD",
+      "REALTY"
+    ],
+    [
+      "RADICO",
+      "RADICO KHAITAN LTD",
+      "FMCG"
+    ],
+    [
+      "RBLBANK",
+      "RBL BANK LIMITED",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "RECLTD",
+      "REC LIMITED",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "RELIANCE",
+      "RELIANCE INDUSTRIES LTD",
+      "OIL & GAS"
+    ],
+    [
+      "RVNL",
+      "RAIL VIKAS NIGAM LIMITED",
+      "CONSTRUCTION"
+    ],
+    [
+      "SAGILITY",
+      "SAGILITY LIMITED",
+      "IT"
+    ],
+    [
+      "SAIL",
+      "STEEL AUTHORITY OF INDIA",
+      "METAL"
+    ],
+    [
+      "SBICARD",
+      "SBI CARDS & PAY SER LTD",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "SBILIFE",
+      "SBI LIFE INSURANCE CO LTD",
+      "INSURANCE"
+    ],
+    [
+      "SBIN",
+      "STATE BANK OF INDIA",
+      "PSU BANK"
+    ],
+    [
+      "SHREECEM",
+      "SHREE CEMENT LIMITED",
+      "CEMENT"
+    ],
+    [
+      "SHRIRAMFIN",
+      "SHRIRAM FINANCE LIMITED",
+      "NBFC"
+    ],
+    [
+      "SIEMENS",
+      "SIEMENS LTD",
+      "CAP GOODS"
+    ],
+    [
+      "SOLARINDS",
+      "SOLAR INDUSTRIES (I) LTD",
+      "CHEM"
+    ],
+    [
+      "SONACOMS",
+      "SONA BLW PRECISION FRGS L",
+      "AUTO"
+    ],
+    [
+      "SRF",
+      "SRF LTD",
+      "CHEM"
+    ],
+    [
+      "SUNPHARMA",
+      "SUN PHARMACEUTICAL IND L",
+      "PHARMA"
+    ],
+    [
+      "SUPREMEIND",
+      "SUPREME INDUSTRIES LTD",
+      "CAP GOODS"
+    ],
+    [
+      "SUZLON",
+      "SUZLON ENERGY LIMITED",
+      "CAP GOODS"
+    ],
+    [
+      "SWIGGY",
+      "SWIGGY LIMITED",
+      "CONSUMER"
+    ],
+    [
+      "SYRMA",
+      "SYRMA SGS TECHNOLOGY LTD",
+      "CAP GOODS"
+    ],
+    [
+      "TATACONSUM",
+      "TATA CONSUMER PRODUCT LTD",
+      "FMCG"
+    ],
+    [
+      "TATAELXSI",
+      "TATA ELXSI LIMITED",
+      "IT"
+    ],
+    [
+      "TATAPOWER",
+      "TATA POWER CO LTD",
+      "POWER"
+    ],
+    [
+      "TATASTEEL",
+      "TATA STEEL LIMITED",
+      "METAL"
+    ],
+    [
+      "TCS",
+      "TATA CONSULTANCY SERV LT",
+      "IT"
+    ],
+    [
+      "TECHM",
+      "TECH MAHINDRA LIMITED",
+      "IT"
+    ],
+    [
+      "TIINDIA",
+      "TUBE INVEST OF INDIA LTD",
+      "AUTO"
+    ],
+    [
+      "TITAN",
+      "TITAN COMPANY LIMITED",
+      "CONSUMER"
+    ],
+    [
+      "TMPV",
+      "TATA MOTORS PASS VEH LTD",
+      "AUTO"
+    ],
+    [
+      "TORNTPHARM",
+      "TORRENT PHARMACEUTICALS L",
+      "PHARMA"
+    ],
+    [
+      "TRENT",
+      "TRENT LTD",
+      "CONSUMER"
+    ],
+    [
+      "TVSMOTOR",
+      "TVS MOTOR COMPANY  LTD",
+      "AUTO"
+    ],
+    [
+      "UJJIVANSFB",
+      "UJJIVAN SMALL FINANC BANK",
+      "UNCLASSIFIED"
+    ],
+    [
+      "ULTRACEMCO",
+      "ULTRATECH CEMENT LIMITED",
+      "CEMENT"
+    ],
+    [
+      "UNIONBANK",
+      "UNION BANK OF INDIA",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "UNITDSPR",
+      "UNITED SPIRITS LIMITED",
+      "FMCG"
+    ],
+    [
+      "UNOMINDA",
+      "UNO MINDA LIMITED",
+      "AUTO"
+    ],
+    [
+      "UPL",
+      "UPL LIMITED",
+      "CHEM"
+    ],
+    [
+      "VBL",
+      "VARUN BEVERAGES LIMITED",
+      "FMCG"
+    ],
+    [
+      "VEDL",
+      "VEDANTA LIMITED",
+      "METAL"
+    ],
+    [
+      "VMM",
+      "VISHAL MEGA MART LIMITED",
+      "CONSUMER"
+    ],
+    [
+      "VOLTAS",
+      "VOLTAS LTD",
+      "CONSUMER"
+    ],
+    [
+      "WAAREEENER",
+      "WAAREE ENERGIES LIMITED",
+      "CAP GOODS"
+    ],
+    [
+      "WIPRO",
+      "WIPRO LTD",
+      "IT"
+    ],
+    [
+      "YESBANK",
+      "YES BANK LIMITED",
+      "FINANCIAL SERVICES"
+    ],
+    [
+      "ZYDUSLIFE",
+      "ZYDUS LIFESCIENCES LTD",
+      "PHARMA"
+    ]
+  ]
+}

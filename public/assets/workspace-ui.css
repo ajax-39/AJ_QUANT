@@ -1,0 +1,71 @@
+/* Task-page composition. Terminal, detail and popup chart surfaces are excluded. */
+#workspace-controls[hidden]{display:none}
+#workspace-controls{margin:0 0 24px;border-block-end:1px solid var(--line);color:var(--muted)}
+#workspace-controls>summary{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 0 12px;list-style:none;cursor:pointer;font-size:13px;font-weight:600}
+#workspace-controls>summary::-webkit-details-marker{display:none}
+#workspace-controls>summary small{font-size:12px;font-weight:400;margin-inline-start:8px}
+#workspace-controls .nav-icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7}
+#workspace-controls .disclosure-chevron{margin-inline-start:auto;transition:transform .16s var(--ease)}
+#workspace-controls[open] .disclosure-chevron{transform:rotate(180deg)}
+.workspace-controls-body{padding:0 0 12px}.workspace-controls-body #market-tools{margin:0 0 8px!important;padding-inline:0!important}.workspace-controls-body #experience-bar{margin-bottom:0}
+:is(#home-view,#orderblocks-view,#watchlist-view,#journal-view,#settings-view,#feedback-view)>.section-head{margin:0 0 28px;align-items:flex-end;padding-bottom:20px;border-bottom:1px solid var(--line)}
+:is(#orderblocks-view,#watchlist-view,#journal-view,#settings-view,#feedback-view)>.section-head h2{font-size:28px;letter-spacing:-.035em;line-height:1.15}
+:is(#orderblocks-view,#watchlist-view,#journal-view,#settings-view,#feedback-view)>.section-head p{font-size:13px;line-height:1.6;max-width:60ch}
+:is(#home-view,#orderblocks-view,#watchlist-view,#journal-view,#settings-view,#feedback-view) .button{transition:background-color .15s,border-color .15s,color .15s,transform .15s}
+:is(#home-view,#orderblocks-view,#watchlist-view,#journal-view,#settings-view,#feedback-view) .button.primary{color:var(--bg);box-shadow:none}
+:root[data-theme=light] :is(#home-view,#orderblocks-view,#watchlist-view,#journal-view,#settings-view,#feedback-view) .button.primary{color:var(--panel)}
+:is(#home-view,#orderblocks-view,#watchlist-view,#journal-view,#settings-view,#feedback-view) .button:hover:not(:disabled){filter:none;border-color:var(--muted)}
+:is(#home-view,#orderblocks-view,#watchlist-view,#journal-view,#settings-view,#feedback-view) .button:disabled:hover{filter:none}
+:is(#home-view,#settings-view,#feedback-view) .text-button{display:inline-flex;align-items:center;min-height:32px;border-radius:4px}
+.home-heading{padding-bottom:20px;margin-bottom:24px;border-bottom:1px solid var(--line);min-height:0!important}
+.home-heading h2{font-size:30px;letter-spacing:-.035em;line-height:1.2}.home-heading .muted{font-size:13px!important}
+.home-side{gap:0!important;align-content:start;border-top:1px solid var(--line)}
+.home-side>.workspace-card{border:0;border-radius:0;background:none;padding:20px 0!important;margin:0}
+.home-side>.workspace-card+.workspace-card{border-top:1px solid var(--line)}
+.home-side .home-net{font-size:28px}.home-side .workspace-card>p{font-size:12px;line-height:1.6}
+.home-side .curve-empty{min-height:70px}.home-side .quick-actions{display:flex!important;flex-direction:column;gap:4px}
+.home-side .quick-actions h3{font-size:13px;margin-bottom:8px;color:var(--muted)}
+.home-side .quick-actions .text-button{width:100%;justify-content:flex-start;border-radius:6px;padding:8px 0}
+#home-view .home-sectors{padding:24px;border-radius:10px}.home-sectors .section-head{align-items:flex-start}.home-sectors .section-head h3{font-size:20px;margin-bottom:12px}
+#journal-view .journal-stats{gap:0;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--panel);margin-bottom:24px}
+#journal-view .journal-stat{border:0;border-radius:0;background:none;padding:20px;border-inline-end:1px solid var(--line)}
+#journal-view .journal-stat:last-child{border-inline-end:0}.journal-stat p{font-size:12px}.journal-stat small{line-height:1.5}
+#journal-view .journal-page-controls{padding-bottom:16px;border-bottom:1px solid var(--line)}
+#journal-view .analytics-metrics{gap:0;border-block:1px solid var(--line);margin:24px 0}
+#journal-view .analytics-metrics>.workspace-card{border:0;border-radius:0;background:none;padding:16px!important}
+#watchlist-view .empty-state{max-width:560px;margin:40px auto;text-align:start;padding:32px 0}
+#watchlist-view .empty-state h3{font-size:24px}.empty-state p{line-height:1.65}
+#settings-view:not([hidden]){--page-display:grid;display:grid;grid-template-columns:180px minmax(0,820px);column-gap:44px;align-items:start;max-width:1100px}
+#settings-view>.section-head{grid-column:1/-1}
+.settings-index{grid-column:1;grid-row:2/span 12;position:sticky;top:24px;display:grid;gap:4px;align-self:start}
+.settings-index button{border:0;background:none;color:var(--muted);border-radius:6px;min-height:44px;text-align:start;font-size:13px;padding:8px 12px}
+.settings-index button:hover{background:var(--panel-hover);color:var(--text)}
+#settings-view>:is(form,section){grid-column:2;width:100%;max-width:none;margin:0;padding:24px 0;border:0;border-radius:0;border-bottom:1px solid var(--line);background:none;scroll-margin-top:24px}
+#settings-view .settings-section-heading{margin-bottom:24px}#settings-view h3{font-size:19px;margin:0 0 10px}
+#settings-view .settings-section-heading p{margin:0;font-size:13px;line-height:1.6}
+#settings-view .settings-data{padding-block:28px}#settings-view .settings-data>p{max-width:66ch}
+#settings-view .settings-form .form-grid{gap:24px 20px}#settings-view .settings-form .button{margin-top:4px}
+#settings-view #advanced-data-tools{display:grid;gap:12px}#settings-view #advanced-data-tools input,#settings-view #advanced-data-tools select{min-height:42px}
+#feedback-view:not([hidden]){--page-display:grid;display:grid;grid-template-columns:minmax(0,1.4fr) minmax(260px,.75fr);gap:0 44px;max-width:1100px}
+#feedback-view>.section-head{grid-column:1/-1}
+#feedback-view>.settings-form{max-width:none;padding:0;border:0;background:none;margin:0}
+#feedback-view>.feedback-reports{align-self:start;padding:0 0 0 28px;border:0;border-inline-start:1px solid var(--line);border-radius:0;background:none;min-width:0}
+#feedback-view .feedback-reports>h3{font-size:17px}#feedback-view .feedback-reports>article{padding:16px 0;border:0;border-bottom:1px solid var(--line);border-radius:0}
+@media(max-width:1000px){#settings-view:not([hidden]){grid-template-columns:150px minmax(0,1fr);gap:0 28px}#feedback-view:not([hidden]){gap:0 24px;grid-template-columns:minmax(0,1.2fr) minmax(230px,.8fr)}}
+@media(max-width:720px){
+ #workspace-controls{margin-bottom:20px}#workspace-controls>summary{padding-bottom:10px}#workspace-controls>summary small{display:none}
+ :is(#orderblocks-view,#watchlist-view,#journal-view,#settings-view,#feedback-view)>.section-head{margin-bottom:20px;padding-bottom:16px;gap:16px}
+ :is(#orderblocks-view,#watchlist-view,#journal-view,#settings-view,#feedback-view)>.section-head h2{font-size:25px}
+ :is(#orderblocks-view,#watchlist-view,#journal-view,#settings-view,#feedback-view)>.section-head p{font-size:12px}
+ .home-heading{padding-bottom:16px;margin-bottom:20px}.home-heading h2{font-size:25px}.home-heading .button{min-height:44px}
+ #home-view .home-sectors{padding:16px}.home-side .workspace-card{padding:20px 0!important}.home-side .quick-actions{grid-column:auto!important}
+ #journal-view .journal-stat{padding:16px}#journal-view .journal-stat:nth-child(2){border-inline-end:0}#journal-view .journal-stat:nth-child(n+3){border-top:1px solid var(--line)}
+ #settings-view:not([hidden]){--page-display:block;display:block}.settings-index{position:static;display:flex;overflow-x:auto;gap:4px;padding-bottom:12px;border-bottom:1px solid var(--line)}.settings-index button{flex:none;font-size:12px;padding:8px}
+ #settings-view>:is(form,section){padding-block:24px}#settings-view .settings-form .form-grid{gap:18px 12px}#settings-view .settings-form .button{min-height:44px}
+ #feedback-view:not([hidden]){--page-display:block;display:block}#feedback-view>.feedback-reports{border:0;border-top:1px solid var(--line);padding:24px 0 0;margin-top:28px}
+ #watchlist-view .empty-state{margin:20px 0;padding:20px 0}
+ :is(#home-view,#settings-view,#feedback-view) .text-button{min-height:44px}
+}
+@media(prefers-reduced-motion:reduce){#workspace-controls .disclosure-chevron{transition:none}}
+
+#settings-view #advanced-data-tools summary{min-height:36px;cursor:pointer;display:flex;align-items:center;gap:8px}

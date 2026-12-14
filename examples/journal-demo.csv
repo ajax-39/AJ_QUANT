@@ -1,0 +1,9 @@
+symbol,side,from,to,entry,exit,quantity,fees,setup,notes
+SBIN,long,2026-11-18,2026-11-18,950,965,10,20,Order block,DEMO - illustrative documentation trade; not a real transaction
+HAVELLS,short,2026-11-19,2026-11-19,1150,1162,10,20,Order block,DEMO - illustrative documentation trade; not a real transaction
+HAL,long,2026-11-20,2026-11-20,5000,5050,2,20,Order block,DEMO - illustrative documentation trade; not a real transaction
+INFY,short,2026-11-23,2026-11-23,1500,1470,10,20,Order block,DEMO - illustrative documentation trade; not a real transaction
+TCS,long,2026-11-24,2026-11-24,3200,3160,3,20,Order block,DEMO - illustrative documentation trade; not a real transaction
+RELIANCE,long,2026-11-25,2026-11-25,1500,1515,10,20,Order block,DEMO - illustrative documentation trade; not a real transaction
+SOLARINDS,long,2026-11-26,2026-11-26,19300,19400,1,20,Order block,DEMO - illustrative documentation trade; not a real transaction
+BAJAJ-AUTO,short,2026-11-27,2026-11-27,10500,10420,1,20,Order block,DEMO - illustrative documentation trade; not a real transaction

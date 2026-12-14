@@ -1,0 +1,77 @@
+#landscape-toolbar[hidden]{display:none}
+/* Inspection status never changes the height of the market canvas. */
+.experience-bar{position:relative}
+.pending-board{position:absolute;right:0;top:100%;z-index:45;max-width:min(520px,calc(100vw - 24px));box-shadow:var(--ux-shadow)}
+
+
+
+
+
+
+
+
+@media (max-height:500px) and (max-width:1100px) and (orientation:landscape){
+
+ body,body.sidebar-collapsed{padding-left:0!important}
+ .topbar{position:relative!important;inset:auto!important;width:100%!important;height:46px!important;min-height:46px!important;padding:0 8px!important;display:flex!important;flex-direction:row!important;align-items:center!important;gap:4px!important;flex:none!important}
+ .topbar .side-top,.topbar .brand,.topbar .workspace-sync{display:none!important}
+ #mobile-menu-toggle{display:inline-flex!important;width:44px!important;height:44px!important;min-width:44px!important}
+ .topbar .main-nav{display:flex!important;flex-direction:row!important;flex:1!important;gap:3px!important;width:auto!important;margin:0!important;overflow:hidden!important}
+ .topbar .main-nav>a{display:none!important;height:44px!important;min-height:44px!important;padding:0 9px!important;gap:5px!important;font-size:11px!important}
+ .topbar .main-nav>a[data-view=home],.topbar .main-nav>a[data-view=terminal]{display:flex!important;align-items:center!important}
+ .topbar .main-nav .nav-label{display:inline!important}.topbar .nav-icon{width:18px!important;height:18px!important}
+ .topbar .header-actions{display:flex!important;flex-direction:row!important;gap:2px!important;margin:0!important;padding:0!important;border:0!important;width:auto!important}
+ .topbar .header-actions button,.topbar .account-trigger{width:44px!important;min-width:44px!important;height:44px!important;min-height:44px!important;margin:0!important}
+ #import-button,#help-button,.account-trigger>span:not(.account-avatar){display:none!important}
+ #mobile-navigation{top:48px!important;bottom:8px!important;max-height:calc(100dvh - 56px)!important;overflow:auto!important}
+ #workspace{padding-top:0!important}
+ #landscape-toolbar{position:relative;display:flex;align-items:center;gap:5px;min-width:0;min-height:46px;height:46px;flex:none;padding:0 6px;border-bottom:1px solid var(--line);background:var(--bg);z-index:55}
+ #landscape-toolbar>.session-bar{display:flex!important;align-items:center;flex:none;width:auto!important;min-width:0;margin:0!important;padding:0!important;gap:4px;height:44px!important;border:0!important;background:none!important;min-height:0!important}
+ #landscape-toolbar .session-source{gap:4px!important;min-width:0;font-size:10px!important}
+ #landscape-toolbar #session-date{font-size:10px;white-space:nowrap}
+ #landscape-toolbar #source-badge{font-size:8px;padding:3px!important;max-width:65px;white-space:normal}
+ #landscape-toolbar #session-time,#landscape-toolbar #session-market,#landscape-toolbar .session-divider,#landscape-toolbar #yahoo-updated{display:none!important}
+ #landscape-toolbar .yahoo-controls{display:flex!important;flex:none;gap:3px!important}
+ #landscape-toolbar #refresh-yahoo{font-size:0!important;min-width:36px;min-height:44px;padding:0 5px!important}
+ #landscape-toolbar #refresh-yahoo:after{content:'↻';font-size:20px}
+ #landscape-toolbar #data-status-panel>summary{font-size:10px!important;min-height:44px!important;padding:0 4px!important;display:flex;align-items:center;gap:3px}
+ #landscape-toolbar #data-health-label{max-width:44px}
+ #landscape-toolbar #market-tools{flex:1;min-width:0;display:block!important;margin:0!important;padding:0!important;border:0!important;border-radius:0!important;background:none!important}
+ #landscape-toolbar .tools-main{display:flex!important;align-items:center!important;flex-wrap:nowrap!important;gap:4px!important;margin:0!important;padding:0!important}
+ #landscape-toolbar .tools-main>label{font-size:10px!important;gap:3px!important;white-space:nowrap}
+ #landscape-toolbar .tools-main select{min-height:44px!important;width:76px!important;font-size:12px!important;padding:3px!important}
+ #landscape-toolbar .tools-main>label:first-child{font-size:0!important}
+ #landscape-toolbar .tools-main>label:has(#compare-nifty){font-size:0!important}
+ #landscape-toolbar .tools-main>label:has(#compare-nifty):after{content:'N50';font-size:10px}
+ #landscape-toolbar .display-options>summary{min-height:44px!important;display:flex;align-items:center;font-size:0!important;padding:0 6px!important}
+ #landscape-toolbar #scan-context{display:none!important}
+ #landscape-toolbar button{min-height:44px;font-size:11px}
+ #landscape-tools-toggle{flex:none;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);padding:0 9px;cursor:pointer}
+ #landscape-toolbar:has(#experience-bar[hidden]) #landscape-tools-toggle{display:none}
+ #landscape-toolbar:has(#pending-board:not([hidden])) #landscape-tools-toggle:after{content:'•';color:var(--green);margin-left:4px}
+ #landscape-toolbar>.experience-bar{display:none;position:absolute;top:48px;right:8px;width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 105px);overflow:auto;padding:12px;margin:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--ux-shadow);z-index:60}
+ #landscape-toolbar.tools-open>.experience-bar:not([hidden]){display:grid}
+ #landscape-toolbar .experience-actions{flex-wrap:wrap;overflow:visible}
+ #landscape-toolbar .experience-actions>button{min-height:44px}
+ #landscape-toolbar .pending-board{position:static;box-shadow:none}
+ #landscape-toolbar .experience-tip{padding:7px;font-size:10px}
+
+
+ #landscape-toolbar #market-tools{height:44px!important;min-height:0!important}
+ #landscape-toolbar .display-options>summary:after{content:'Display';font-size:11px}
+ #landscape-toolbar .tools-main>#session-review{font-size:0!important;width:44px!important;padding:0!important}
+ #landscape-toolbar .tools-main>#session-review:after{content:'▦';font-size:22px}
+ #landscape-toolbar .display-options{margin:0!important}
+ #landscape-toolbar #data-health-label{font-size:0!important}#landscape-toolbar #data-health-label:after{content:'Data';font-size:10px}
+
+
+ #mobile-navigation:not([hidden]){display:grid;position:fixed;left:8px;right:8px;top:48px;bottom:8px;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:10px;z-index:1000;border:1px solid var(--line);border-radius:10px;background:var(--panel);box-shadow:var(--ux-shadow);overflow:auto}
+ #mobile-navigation a{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 12px;border-radius:7px;color:var(--text);font-size:13px;text-decoration:none}
+ #mobile-navigation a.active{background:var(--panel-hover);color:var(--green)}
+ .mobile-navigation-backdrop:not([hidden]){display:block;position:fixed;inset:46px 0 0;border:0;background:#0006;z-index:990}
+ #mobile-navigation[hidden],.mobile-navigation-backdrop[hidden]{display:none!important}
+
+#landscape-toolbar .tools-main>label:has(#compare-nifty){min-width:55px;display:flex;align-items:center;gap:4px!important}#landscape-toolbar .tools-main>label:has(#compare-nifty):after{content:"N50";font-size:10px}
+}
+
+@media (max-height:500px) and (max-width:1100px) and (orientation:landscape){.topbar #theme-button>span{display:none!important}}

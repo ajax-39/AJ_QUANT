@@ -1,0 +1,122 @@
+[
+  {
+    "asset": "classic-dark.png",
+    "origin": "Browser screenshot of this Orderblock build, captured from its isolated test account with retained market candles",
+    "viewport": "desktop",
+    "width": 1440,
+    "height": 1000,
+    "sha256": "561baaee441f00e1cf2bacd3aa11fbbe84f0c8f5161be833e2cdb273ab7537aa",
+    "recordedAt": "2026-12-12T17:54:21.947Z",
+    "session": "Historical session; see the session date in the screenshot"
+  },
+  {
+    "asset": "classic-landscape-dark.png",
+    "origin": "Browser screenshot of this Orderblock build, captured from its isolated test account with retained market candles",
+    "viewport": "phone landscape",
+    "width": 844,
+    "height": 390,
+    "sha256": "863abc55c8f00013b90eaa931f69e81529e114727a5e0fe327875c4605b08c00",
+    "recordedAt": "2026-12-12T17:54:21.949Z",
+    "session": "Historical session; see the session date in the screenshot"
+  },
+  {
+    "asset": "classic-landscape-light.png",
+    "origin": "Browser screenshot of this Orderblock build, captured from its isolated test account with retained market candles",
+    "viewport": "phone landscape",
+    "width": 844,
+    "height": 390,
+    "sha256": "214ccad8935bc48a12d8fe93f80b0a1f36c493b255d779a5abc23203eb3e7c36",
+    "recordedAt": "2026-12-12T17:54:21.951Z",
+    "session": "Historical session; see the session date in the screenshot"
+  },
+  {
+    "asset": "classic-light.png",
+    "origin": "Browser screenshot of this Orderblock build, captured from its isolated test account with retained market candles",
+    "viewport": "desktop",
+    "width": 1440,
+    "height": 1000,
+    "sha256": "2a5dec27198e6f9112e2580f028e467c53b4e8cf0e024cc5ae819a8de4886ce5",
+    "recordedAt": "2026-12-12T17:54:21.954Z",
+    "session": "Historical session; see the session date in the screenshot"
+  },
+  {
+    "asset": "classic-mobile-dark.png",
+    "origin": "Browser screenshot of this Orderblock build, captured from its isolated test account with retained market candles",
+    "viewport": "phone",
+    "width": 390,
+    "height": 844,
+    "sha256": "28334681c229a651bee712e102da47561d910431a0883b9bb293522da984b1f1",
+    "recordedAt": "2026-12-12T17:54:21.955Z",
+    "session": "Historical session; see the session date in the screenshot"
+  },
+  {
+    "asset": "classic-mobile-light.png",
+    "origin": "Browser screenshot of this Orderblock build, captured from its isolated test account with retained market candles",
+    "viewport": "phone",
+    "width": 390,
+    "height": 844,
+    "sha256": "43a82e6a26ed156c6977cedc370f142fee20e1fff5eb3b235899ff5a4342d3a6",
+    "recordedAt": "2026-12-12T17:54:21.956Z",
+    "session": "Historical session; see the session date in the screenshot"
+  },
+  {
+    "asset": "modern-dark.png",
+    "origin": "Browser screenshot of this Orderblock build, captured from its isolated test account with retained market candles",
+    "viewport": "desktop",
+    "width": 1440,
+    "height": 1000,
+    "sha256": "5d6d4d015aef13513d3264afd928764bcfd0a99e5118bd7abaeeca0fff6a23d3",
+    "recordedAt": "2026-12-12T17:54:21.957Z",
+    "session": "Historical session; see the session date in the screenshot"
+  },
+  {
+    "asset": "modern-landscape-dark.png",
+    "origin": "Browser screenshot of this Orderblock build, captured from its isolated test account with retained market candles",
+    "viewport": "phone landscape",
+    "width": 844,
+    "height": 390,
+    "sha256": "c26d2c63e4ac50b8fd1f2093741d4a97179ebf803540240e80802fd2f2213c30",
+    "recordedAt": "2026-12-12T17:54:21.958Z",
+    "session": "Historical session; see the session date in the screenshot"
+  },
+  {
+    "asset": "modern-landscape-light.png",
+    "origin": "Browser screenshot of this Orderblock build, captured from its isolated test account with retained market candles",
+    "viewport": "phone landscape",
+    "width": 844,
+    "height": 390,
+    "sha256": "9311ada186d69fb84780c3c4247e629a1e660ebe90a61dd0a4016541c193f22a",
+    "recordedAt": "2026-12-12T17:54:21.959Z",
+    "session": "Historical session; see the session date in the screenshot"
+  },
+  {
+    "asset": "modern-light.png",
+    "origin": "Browser screenshot of this Orderblock build, captured from its isolated test account with retained market candles",
+    "viewport": "desktop",
+    "width": 1440,
+    "height": 1000,
+    "sha256": "b1fd4857c4ea14dbfb0736dcbe2d88355f1ae491cd856317ed2f38d8b15d75aa",
+    "recordedAt": "2026-12-12T17:54:21.960Z",
+    "session": "Historical session; see the session date in the screenshot"
+  },
+  {
+    "asset": "modern-mobile-dark.png",
+    "origin": "Browser screenshot of this Orderblock build, captured from its isolated test account with retained market candles",
+    "viewport": "phone",
+    "width": 390,
+    "height": 844,
+    "sha256": "095555e4bd7616c70c8f28605a43a233d8225c592c017b01cefa74c57d88fcc1",
+    "recordedAt": "2026-12-12T17:54:21.960Z",
+    "session": "Historical session; see the session date in the screenshot"
+  },
+  {
+    "asset": "modern-mobile-light.png",
+    "origin": "Browser screenshot of this Orderblock build, captured from its isolated test account with retained market candles",
+    "viewport": "phone",
+    "width": 390,
+    "height": 844,
+    "sha256": "f68a419462105717ce5046252d9eee87381e8c0aff750926ba2d12e1e45c0c52",
+    "recordedAt": "2026-12-12T17:54:21.961Z",
+    "session": "Historical session; see the session date in the screenshot"
+  }
+]

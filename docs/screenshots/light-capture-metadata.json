@@ -1,0 +1,21 @@
+{
+  "version": "4.1.0",
+  "capturedAt": "2026-12-02T03:32:50.989Z",
+  "provider": "Yahoo Finance",
+  "sessionDate": "2026-12-01",
+  "loaded": 218,
+  "eligible": 218,
+  "desktop": {
+    "width": 1600,
+    "height": 1000
+  },
+  "portrait": {
+    "width": 390,
+    "height": 844
+  },
+  "landscape": {
+    "width": 844,
+    "height": 390
+  },
+  "notes": "Fresh isolated browser context. Genuine retained session candles. No credentials or broker authentication screens captured."
+}

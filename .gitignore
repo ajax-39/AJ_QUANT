@@ -1,0 +1,26 @@
+node_modules/
+.cache/
+.backups/
+test-results/
+*.log
+
+# Local development history and captures are not product source.
+research/
+coverage/
+playwright-report/
+*.har
+*.trace
+
+# Private configuration and personal exports.
+.env
+.env.*
+!.env.example
+orderbook-backup*.json
+orderbook-journal*.csv
+
+# Editor / OS files.
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/

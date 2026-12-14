@@ -1,0 +1,2 @@
+// Both live and historical boards publish the same complete coverage facts.
+export function scanCoverage(universe,symbols){const eligibleSymbols=universe.map(row=>row[0]),present=new Set(symbols),missingSymbols=eligibleSymbols.filter(symbol=>!present.has(symbol)),eligible=eligibleSymbols.length,available=eligible-missingSymbols.length;return {eligible,available,missingSymbols,percent:eligible?Math.round(available/eligible*1000)/10:0,complete:eligible>0&&missingSymbols.length===0};}
