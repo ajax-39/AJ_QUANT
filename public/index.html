@@ -41,6 +41,7 @@
     <link rel="stylesheet" href="/assets/workspace-ui.css" />
     <link rel="stylesheet" href="/assets/chart-inspection.css" />
     <link rel="stylesheet" href="/assets/focus-layout.css" />
+    <link rel="stylesheet" href="/assets/replay-lab.css" />
   </head>
   <body>
     <a class="skip" href="#workspace">Skip to terminal</a>
@@ -96,6 +97,14 @@
           ><svg class="nav-icon" aria-hidden="true">
             <use href="/assets/source-icons.svg#layers"></use></svg
           ><span class="nav-label">Liquidity</span></a
+        ><a
+          href="#replay"
+          data-view="replay"
+          aria-label="Replay Lab"
+          title="Replay Lab"
+          ><svg class="nav-icon" aria-hidden="true">
+            <use href="/assets/source-icons.svg#play-circle"></use></svg
+          ><span class="nav-label">Replay Lab</span></a
         ><!-- v1: Watchlist, Journal, Feedback hidden — not removed, re-enable by removing hidden attribute -->
         <a
           hidden
@@ -203,6 +212,10 @@
     </section>
 
     <main id="workspace" tabindex="-1">
+      <div id="replay-preview-banner" class="replay-preview-banner" hidden>
+        <span id="replay-preview-label">Replay Preview</span>
+        <button id="replay-preview-exit" class="replay-btn primary" type="button">Return to Live</button>
+      </div>
       <div id="market-tools" class="market-tools" aria-busy="true">
         <div class="tools-skeleton" aria-label="Loading market controls"></div>
       </div>
@@ -551,6 +564,7 @@
           <div id="journal-empty" class="empty-state" hidden></div>
         </section>
       </section>
+      <section id="replay-view" class="view" hidden></section>
       <footer class="workspace-footer">
         <span
           >Orderblock
@@ -997,5 +1011,6 @@
       </div>
     </dialog>
     <div id="toast" class="toast" role="status" hidden></div>
+    <script type="module" src="/assets/replay-lab.js"></script>
   </body>
 </html>

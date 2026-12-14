@@ -87,14 +87,27 @@ export function decodeFeedObject(obj, mapper, aggregator) {
     const bar = aggregator.ingest({ symbol: sym, ltp, tsMs, vtt });
     if (!bar) continue;
 
+    const dayOhlc = mff?.marketOHLC?.ohlc?.find((o) => o.interval === '1d') || null;
+    const quotes = Array.isArray(mff?.marketLevel?.bidAskQuote) ? mff.marketLevel.bidAskQuote : [];
+    const buyDepth = quotes.slice(0, 5).map((q) => ({ price: Number(q.bidP || 0), quantity: Number(q.bidQ || 0) }));
+    const sellDepth = quotes.slice(0, 5).map((q) => ({ price: Number(q.askP || 0), quantity: Number(q.askQ || 0) }));
+
     updates.push({
       symbol: sym,
       instrumentKey,
       isIndex: Boolean(mapper.getEntry(sym)?.isIndex),
       ltp,
       prevClose: Number(ltpc.cp || 0) || null,
+      open: dayOhlc ? Number(dayOhlc.open || 0) : bar.open,
+      high: dayOhlc ? Number(dayOhlc.high || 0) : bar.high,
+      low: dayOhlc ? Number(dayOhlc.low || 0) : bar.low,
       vtt,
+      atp: mff ? Number(mff.atp || 0) : 0,
       oi: mff ? Number(mff.oi || 0) : 0,
+      tbq: mff ? Number(mff.tbq || 0) : 0,
+      tsq: mff ? Number(mff.tsq || 0) : 0,
+      depth: { buy: buyDepth, sell: sellDepth },
+      tsMs,
       bar,
       receivedAt: nowMs,
     });

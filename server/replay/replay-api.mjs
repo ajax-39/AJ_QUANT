@@ -1,0 +1,206 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { sendJson } from '../http-response.mjs';
+import {
+  BaselineRecorder,
+  DEFAULT_BASELINES_DIR,
+  DEFAULT_REPLAY_CONFIG,
+  loadReplayConfig,
+  saveReplayConfig,
+} from './baseline-recorder.mjs';
+import { TickRecorder, DEFAULT_TAPES_DIR } from './tick-recorder.mjs';
+import { TapeSimulator } from './tape-simulator.mjs';
+
+function readJsonBody(req, limit = 65536) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) {
+        reject(Object.assign(new Error('Request body too large'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (!chunks.length) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(Object.assign(new Error('Invalid JSON body'), { status: 400 }));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function getStorageStats(tapesDir, baselinesDir) {
+  let bytes = 0;
+  let tapeFiles = 0;
+  let baselineFiles = 0;
+  for (const [dir, isTape] of [[tapesDir, true], [baselinesDir, false]]) {
+    if (!fs.existsSync(dir)) continue;
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith('.gz')) continue;
+      try {
+        const st = fs.statSync(path.join(dir, name));
+        bytes += st.size;
+        if (isTape) tapeFiles++;
+        else baselineFiles++;
+      } catch {
+        // Ignore stat error
+      }
+    }
+  }
+  return {
+    bytes,
+    mb: Number((bytes / (1024 * 1024)).toFixed(2)),
+    tapeFiles,
+    baselineFiles,
+  };
+}
+
+/**
+ * Isolated HTTP API handler for /api/replay/*
+ * Any error inside replay routes returns a clean JSON error without affecting live MarketService.
+ */
+export function createReplayApi({
+  market,
+  tickRecorder = new TickRecorder(),
+  baselineRecorder = new BaselineRecorder(),
+  configPath = DEFAULT_REPLAY_CONFIG,
+  tapesDir = DEFAULT_TAPES_DIR,
+  baselinesDir = DEFAULT_BASELINES_DIR,
+} = {}) {
+  let activeSimulator = null;
+
+  return async (req, res, url) => {
+    const p = url.pathname;
+    if (!p.startsWith('/api/replay/')) return false;
+
+    try {
+      if (req.method === 'GET' && p === '/api/replay/dates') {
+        await sendJson(req, res, {
+          tapes: tickRecorder.listDates(),
+          baselines: baselineRecorder.listDates(),
+          config: loadReplayConfig(configPath),
+          storage: getStorageStats(tapesDir, baselinesDir),
+        });
+        return true;
+      }
+
+      if (req.method === 'GET' && p === '/api/replay/status') {
+        await sendJson(req, res, {
+          recorder: tickRecorder.status(),
+          baseline: {
+            datesCount: baselineRecorder.listDates().length,
+            lastError: baselineRecorder.lastError,
+          },
+          simulation: activeSimulator
+            ? {
+                loaded: true,
+                date: activeSimulator.dateStr,
+                checkpointIdx: activeSimulator.currentCheckpointIdx,
+                totalCheckpoints: activeSimulator.checkpoints.length,
+                ticksProcessed: activeSimulator.cursor,
+                totalTicks: activeSimulator.rows.length,
+              }
+            : { loaded: false },
+        });
+        return true;
+      }
+
+      if (req.method === 'POST' && p === '/api/replay/config') {
+        const body = await readJsonBody(req);
+        const saved = saveReplayConfig(body, configPath);
+        await sendJson(req, res, { ok: true, config: saved });
+        return true;
+      }
+
+      if (req.method === 'POST' && p === '/api/replay/load') {
+        const body = await readJsonBody(req);
+        const date = String(body.date || '').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+          throw Object.assign(new Error('Valid date (YYYY-MM-DD) is required.'), { status: 400 });
+        }
+        const sim = new TapeSimulator({
+          dateStr: date,
+          baselinesDir,
+          tapesDir,
+          universe: market?.universe || [],
+        });
+        const meta = sim.load();
+        activeSimulator = sim;
+        await sendJson(req, res, { ok: true, ...meta });
+        return true;
+      }
+
+      if (req.method === 'POST' && p === '/api/replay/step') {
+        if (!activeSimulator) {
+          throw Object.assign(new Error('No replay tape loaded. Select a date and load it first.'), { status: 400 });
+        }
+        const body = await readJsonBody(req);
+        const target = body.checkpoint !== undefined ? body.checkpoint : 0;
+        const window = body.window || 'day';
+        const result = await activeSimulator.stepTo(target, { window });
+        await sendJson(req, res, result);
+        return true;
+      }
+
+      if (req.method === 'POST' && p === '/api/replay/reset') {
+        if (!activeSimulator) {
+          throw Object.assign(new Error('No replay tape loaded.'), { status: 400 });
+        }
+        activeSimulator.reset();
+        await sendJson(req, res, { ok: true, date: activeSimulator.dateStr });
+        return true;
+      }
+
+      if (req.method === 'POST' && p === '/api/replay/audit') {
+        if (!activeSimulator) {
+          throw Object.assign(new Error('No replay tape loaded.'), { status: 400 });
+        }
+        const body = await readJsonBody(req);
+        const audit = await activeSimulator.runFullDayAudit({ window: body.window || 'day' });
+        await sendJson(req, res, audit);
+        return true;
+      }
+
+      if (req.method === 'GET' && p === '/api/replay/detail') {
+        if (!activeSimulator) {
+          throw Object.assign(new Error('No replay tape loaded.'), { status: 400 });
+        }
+        const symbol = String(url.searchParams.get('symbol') || '').toUpperCase().trim();
+        if (!symbol) throw Object.assign(new Error('Symbol is required.'), { status: 400 });
+        const window = url.searchParams.get('window') || 'day';
+        const detail = await activeSimulator.detail(symbol, { window });
+        await sendJson(req, res, detail);
+        return true;
+      }
+
+      if (req.method === 'GET' && p === '/api/replay/flow') {
+        if (!activeSimulator) {
+          throw Object.assign(new Error('No replay tape loaded.'), { status: 400 });
+        }
+        const window = url.searchParams.get('window') || 'day';
+        const flow = await activeSimulator.flow({ window });
+        await sendJson(req, res, flow);
+        return true;
+      }
+
+      throw Object.assign(new Error('Unknown replay API route'), { status: 404 });
+    } catch (error) {
+      res.writeHead(error.status || 400, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ error: error.message }));
+      return true;
+    }
+  };
+}

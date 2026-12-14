@@ -151,6 +151,10 @@ const headings = {
   ],
   orderblocks: ["Order blocks", "The strongest stocks, the clearest zones."],
   liquidity: ["Liquidity board", "See where volume is concentrated."],
+  replay: [
+    "Replay Lab",
+    "Load recorded tick tapes and replay intraday rankings with zero look-ahead.",
+  ],
   watchlist: [
     "Your watchlist",
     "Less noise. More focus. Your shortlist in one place.",
@@ -2089,5 +2093,39 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && source === "yahoo") {
     clearTimeout(yahooTimer);
     pollYahoo(yahooGeneration);
+  }
+});
+
+let replayLiveBackup = null;
+function exitReplayPreview() {
+  if (!replayLiveBackup) return;
+  snapshot = replayLiveBackup.snapshot;
+  boardPresentation.latest = replayLiveBackup.latest;
+  replayLiveBackup = null;
+  if ($("replay-preview-banner")) $("replay-preview-banner").hidden = true;
+  render();
+  toast("Returned to live market data.");
+}
+$("replay-preview-exit")?.addEventListener("click", exitReplayPreview);
+window.addEventListener("orderbook-replay-inspect", (event) => {
+  const { mode, targetView, symbol, stockDetail, board, date, hhmm } = event.detail || {};
+  if (!board || !Array.isArray(board.stocks)) return;
+  if (!replayLiveBackup) {
+    replayLiveBackup = {
+      snapshot: snapshot.slice(),
+      latest: Array.isArray(boardPresentation.latest) ? boardPresentation.latest.slice() : [],
+    };
+  }
+  const stocks = board.stocks.map((s) => (stockDetail && s.symbol === symbol ? stockDetail : s));
+  snapshot = stocks;
+  boardPresentation.latest = stocks;
+  if ($("replay-preview-label")) {
+    $("replay-preview-label").textContent = `Replay Preview: ${date} @ ${hhmm} IST (Zero Look-Ahead)`;
+  }
+  if ($("replay-preview-banner")) $("replay-preview-banner").hidden = false;
+  if (mode === "board" && targetView) {
+    navigate(targetView);
+  } else if (mode === "stock" && symbol) {
+    openStock(symbol);
   }
 });
