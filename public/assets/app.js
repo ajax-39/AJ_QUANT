@@ -756,8 +756,9 @@ function renderJournal() {
     .join("");
   $("journal-empty").hidden = !!journal.length;
   workspace?.renderJournalAnalytics();
+  // v1: "Log your first trade" button hidden — journal entry still possible via New trade button in section header
   $("journal-empty").innerHTML =
-    '<h3>Every trade tells a story.</h3><p>Log your first setup to start tracking your process and results.</p><button class="button primary" data-new-trade>Log your first trade</button>';
+    "<h3>Every trade tells a story.</h3><p>Log your first setup to start tracking your process and results.</p>";
 }
 let observedProfiles = [];
 const profileObserver = new IntersectionObserver(

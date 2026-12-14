@@ -1,46 +1,1001 @@
 <!doctype html>
 <html lang="en" data-theme="dark">
-<head><script src="/assets/account-context.js"></script>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <script src="/assets/boot.js"></script>
-  <meta name="theme-color" content="#080b10"><meta name="description" content="A local market terminal for order blocks, liquidity, sector flow and a trading journal.">
-  <title>Orderblock · Market terminal</title>
-  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
-  <link rel="preload" href="/assets/fonts/inter-tight-700.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/assets/fonts/jetbrains-mono-500.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/assets/fonts.css"><link rel="stylesheet" href="/assets/style.css"><link rel="stylesheet" href="/assets/home-reference.css"><link rel="stylesheet" href="/assets/workspace.css">
-  <script type="module" src="/assets/account-shell.js"></script>
-<link rel="stylesheet" href="/assets/loading.css"><link rel="stylesheet" href="/assets/utility.css"><link rel="stylesheet" href="/assets/mobile.css"><link rel="stylesheet" href="/assets/interaction.css"><link rel="stylesheet" href="/assets/controls.css"><link rel="stylesheet" href="/assets/experience.css"><link rel="stylesheet" href="/assets/landscape.css"><link rel="stylesheet" href="/assets/workspace-ui.css"><link rel="stylesheet" href="/assets/chart-inspection.css"><link rel="stylesheet" href="/assets/focus-layout.css"></head>
-<body>
-  <a class="skip" href="#workspace">Skip to terminal</a>
-  <header class="topbar">
-    <div class="side-top"><a class="brand" href="#terminal" aria-label="Orderblock terminal"><svg viewBox="0 0 24 26" aria-hidden="true"><path d="M3 3h18M3 8h13" stroke="#00df98" stroke-width="3.6"/><path d="M3 18h13M3 23h18" stroke="#ff456a" stroke-width="3.6"/></svg><b>Order<span class="brand-suffix">block</span></b></a>
-    <button class="icon-button" id="sidebar-toggle" title="Expand or collapse navigation" aria-label="Expand navigation"><svg class="nav-icon" aria-hidden="true"><use href="/assets/source-icons.svg#chevrons-left"></use></svg></button></div><nav class="main-nav" aria-label="Workspace"><a  href="#home" data-view="home" aria-label="Home" title="Home"><svg class="nav-icon" aria-hidden="true"><use href="/assets/source-icons.svg#home"></use></svg><span class="nav-label">Home</span></a><a  href="#terminal" data-view="terminal" aria-label="Terminal" title="Terminal"><svg class="nav-icon" aria-hidden="true"><use href="/assets/source-icons.svg#candles"></use></svg><span class="nav-label">Terminal</span></a><a  href="#orderblocks" data-view="orderblocks" aria-label="Order blocks" title="Order blocks"><svg class="nav-icon" aria-hidden="true"><use href="/assets/source-icons.svg#list"></use></svg><span class="nav-label">Order blocks</span></a><a  href="#liquidity" data-view="liquidity" aria-label="Liquidity" title="Liquidity"><svg class="nav-icon" aria-hidden="true"><use href="/assets/source-icons.svg#layers"></use></svg><span class="nav-label">Liquidity</span></a><a  href="#watchlist" data-view="watchlist" aria-label="Watchlist  0" title="Watchlist  0"><svg class="nav-icon" aria-hidden="true"><use href="/assets/source-icons.svg#star"></use></svg><span class="nav-label">Watchlist <span id="watch-count">0</span></span></a><a  href="#journal" data-view="journal" aria-label="Journal" title="Journal"><svg class="nav-icon" aria-hidden="true"><use href="/assets/source-icons.svg#book"></use></svg><span class="nav-label">Journal</span></a><a  href="#feedback" data-view="feedback" aria-label="Feedback" title="Feedback"><svg class="nav-icon" aria-hidden="true"><use href="/assets/source-icons.svg#message"></use></svg><span class="nav-label">Feedback</span></a><a  href="#settings" data-view="settings" aria-label="Settings" title="Settings"><svg class="nav-icon" aria-hidden="true"><use href="/assets/source-icons.svg#settings"></use></svg><span class="nav-label">Settings</span></a></nav>
-    <div class="header-actions"><button class="icon-button" id="help-button" aria-label="How this terminal works" title="How this terminal works"></button><button class="icon-button" id="theme-button" aria-label="Switch to light theme" title="Switch theme"></button><button class="button small subtle" id="import-button">Import data</button></div>
-  </header>
-  <section class="session-bar" aria-label="Data source and session">
-    <div class="session-source"><span class="sample-badge imported" id="source-badge">YAHOO FINANCE</span><span id="session-date"></span><span class="session-divider"></span><span class="session-time" id="session-time"></span><span class="muted session-market" id="session-market">Latest available NSE session</span></div>
-    <div class="yahoo-controls" id="yahoo-controls"><span id="yahoo-updated"></span><button class="button small subtle" id="refresh-yahoo">Refresh data</button><details class="data-status-panel" id="data-status-panel"><summary><i id="data-health-dot" aria-hidden="true"></i><span id="data-health-label" aria-live="polite">Data status</span></summary><div class="data-status loading" id="data-status" role="status" aria-live="polite"><span>Connecting to Yahoo Finance…</span></div></details></div><div class="replay-controls" id="replay-controls" hidden><button class="icon-button" id="replay-button" aria-label="Play sample replay"></button><label for="replay-slider">Replay</label><input id="replay-slider" type="range" min="30" max="375" value="340" aria-label="Replay session minute"><button class="text-button" id="reset-data">Reset</button></div>
-  </section>
+  <head>
+    <script src="/assets/account-context.js"></script>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script src="/assets/boot.js"></script>
+    <meta name="theme-color" content="#080b10" />
+    <meta
+      name="description"
+      content="A local market terminal for order blocks, liquidity, sector flow and a trading journal."
+    />
+    <title>Orderblock · Market terminal</title>
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link
+      rel="preload"
+      href="/assets/fonts/inter-tight-700.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/assets/fonts/jetbrains-mono-500.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="stylesheet" href="/assets/fonts.css" />
+    <link rel="stylesheet" href="/assets/style.css" />
+    <link rel="stylesheet" href="/assets/home-reference.css" />
+    <link rel="stylesheet" href="/assets/workspace.css" />
+    <script type="module" src="/assets/account-shell.js"></script>
+    <link rel="stylesheet" href="/assets/loading.css" />
+    <link rel="stylesheet" href="/assets/utility.css" />
+    <link rel="stylesheet" href="/assets/mobile.css" />
+    <link rel="stylesheet" href="/assets/interaction.css" />
+    <link rel="stylesheet" href="/assets/controls.css" />
+    <link rel="stylesheet" href="/assets/experience.css" />
+    <link rel="stylesheet" href="/assets/landscape.css" />
+    <link rel="stylesheet" href="/assets/workspace-ui.css" />
+    <link rel="stylesheet" href="/assets/chart-inspection.css" />
+    <link rel="stylesheet" href="/assets/focus-layout.css" />
+  </head>
+  <body>
+    <a class="skip" href="#workspace">Skip to terminal</a>
+    <header class="topbar">
+      <div class="side-top">
+        <a class="brand" href="#terminal" aria-label="Orderblock terminal"
+          ><svg viewBox="0 0 24 26" aria-hidden="true">
+            <path d="M3 3h18M3 8h13" stroke="#00df98" stroke-width="3.6" />
+            <path
+              d="M3 18h13M3 23h18"
+              stroke="#ff456a"
+              stroke-width="3.6"
+            /></svg
+          ><b>Order<span class="brand-suffix">block</span></b></a
+        >
+        <button
+          class="icon-button"
+          id="sidebar-toggle"
+          title="Expand or collapse navigation"
+          aria-label="Expand navigation"
+        >
+          <svg class="nav-icon" aria-hidden="true">
+            <use href="/assets/source-icons.svg#chevrons-left"></use>
+          </svg>
+        </button>
+      </div>
+      <nav class="main-nav" aria-label="Workspace">
+        <a href="#home" data-view="home" aria-label="Home" title="Home"
+          ><svg class="nav-icon" aria-hidden="true">
+            <use href="/assets/source-icons.svg#home"></use></svg
+          ><span class="nav-label">Home</span></a
+        ><a
+          href="#terminal"
+          data-view="terminal"
+          aria-label="Terminal"
+          title="Terminal"
+          ><svg class="nav-icon" aria-hidden="true">
+            <use href="/assets/source-icons.svg#candles"></use></svg
+          ><span class="nav-label">Terminal</span></a
+        ><a
+          href="#orderblocks"
+          data-view="orderblocks"
+          aria-label="Order blocks"
+          title="Order blocks"
+          ><svg class="nav-icon" aria-hidden="true">
+            <use href="/assets/source-icons.svg#list"></use></svg
+          ><span class="nav-label">Order blocks</span></a
+        ><a
+          href="#liquidity"
+          data-view="liquidity"
+          aria-label="Liquidity"
+          title="Liquidity"
+          ><svg class="nav-icon" aria-hidden="true">
+            <use href="/assets/source-icons.svg#layers"></use></svg
+          ><span class="nav-label">Liquidity</span></a
+        ><!-- v1: Watchlist, Journal, Feedback hidden — not removed, re-enable by removing hidden attribute -->
+        <a
+          hidden
+          href="#watchlist"
+          data-view="watchlist"
+          aria-label="Watchlist  0"
+          title="Watchlist  0"
+          ><svg class="nav-icon" aria-hidden="true">
+            <use href="/assets/source-icons.svg#star"></use></svg
+          ><span class="nav-label"
+            >Watchlist <span id="watch-count">0</span></span
+          ></a
+        ><a
+          hidden
+          href="#journal"
+          data-view="journal"
+          aria-label="Journal"
+          title="Journal"
+          ><svg class="nav-icon" aria-hidden="true">
+            <use href="/assets/source-icons.svg#book"></use></svg
+          ><span class="nav-label">Journal</span></a
+        ><a
+          hidden
+          href="#feedback"
+          data-view="feedback"
+          aria-label="Feedback"
+          title="Feedback"
+          ><svg class="nav-icon" aria-hidden="true">
+            <use href="/assets/source-icons.svg#message"></use></svg
+          ><span class="nav-label">Feedback</span></a
+        ><a
+          href="#settings"
+          data-view="settings"
+          aria-label="Settings"
+          title="Settings"
+          ><svg class="nav-icon" aria-hidden="true">
+            <use href="/assets/source-icons.svg#settings"></use></svg
+          ><span class="nav-label">Settings</span></a
+        >
+      </nav>
+      <div class="header-actions">
+        <button
+          class="icon-button"
+          id="help-button"
+          aria-label="How this terminal works"
+          title="How this terminal works"
+        ></button
+        ><button
+          class="icon-button"
+          id="theme-button"
+          aria-label="Switch to light theme"
+          title="Switch theme"
+        ></button
+        ><button class="button small subtle" id="import-button">
+          Import data
+        </button>
+      </div>
+    </header>
+    <section class="session-bar" aria-label="Data source and session">
+      <div class="session-source">
+        <span class="sample-badge imported" id="source-badge"
+          >YAHOO FINANCE</span
+        ><span id="session-date"></span><span class="session-divider"></span
+        ><span class="session-time" id="session-time"></span
+        ><span class="muted session-market" id="session-market"
+          >Latest available NSE session</span
+        >
+      </div>
+      <div class="yahoo-controls" id="yahoo-controls">
+        <span id="yahoo-updated"></span
+        ><button class="button small subtle" id="refresh-yahoo">
+          Refresh data
+        </button>
+        <details class="data-status-panel" id="data-status-panel">
+          <summary>
+            <i id="data-health-dot" aria-hidden="true"></i
+            ><span id="data-health-label" aria-live="polite">Data status</span>
+          </summary>
+          <div
+            class="data-status loading"
+            id="data-status"
+            role="status"
+            aria-live="polite"
+          >
+            <span>Connecting to Yahoo Finance…</span>
+          </div>
+        </details>
+      </div>
+      <div class="replay-controls" id="replay-controls" hidden>
+        <button
+          class="icon-button"
+          id="replay-button"
+          aria-label="Play sample replay"
+        ></button
+        ><label for="replay-slider">Replay</label
+        ><input
+          id="replay-slider"
+          type="range"
+          min="30"
+          max="375"
+          value="340"
+          aria-label="Replay session minute"
+        /><button class="text-button" id="reset-data">Reset</button>
+      </div>
+    </section>
 
-  <main id="workspace" tabindex="-1"><div id="market-tools" class="market-tools" aria-busy="true"><div class="tools-skeleton" aria-label="Loading market controls"></div></div>
-    <section class="market-overview" aria-label="Market overview"><div class="market-title"><span class="eyebrow">THE MARKET AT A GLANCE</span><h1 id="view-heading">Market X-Ray</h1><p id="view-description">Read the market. Find the strength. Wait for the zone.</p></div><div id="breadth-stats" class="breadth-stats"></div><div class="breadth-visual"><canvas id="breadth-chart" aria-label="Distribution of stock price changes"></canvas><div class="breadth-axis"><span>Bearish</span><span>0%</span><span>Bullish</span></div></div></section>
-    <section class="workspace-toolbar" aria-label="Board filters"><div class="filter-group"><label class="search"><span id="search-icon"></span><input id="stock-search" type="search" placeholder="Search a stock…" autocomplete="off" aria-label="Search stocks"><kbd>/</kbd></label><label class="select-wrap"><select id="sector-filter" aria-label="Filter sector"><option value="all">All sectors</option></select></label><div class="segmented" id="direction-filter" role="group" aria-label="Stock direction"><button data-direction="all" aria-pressed="true">All</button><button data-direction="bullish" aria-pressed="false">Bullish</button><button data-direction="bearish" aria-pressed="false">Bearish</button></div></div><div class="toolbar-right"><span class="muted" id="result-count"></span><button class="icon-button" id="clear-filters" aria-label="Clear filters" title="Clear filters"></button></div></section>
-    <section id="home-view" class="view" hidden><div class="home-loading" role="status" aria-label="Loading market overview"><div class="home-loading-heading"><h2>Your market workspace</h2><span class="loading-placeholder"></span></div><div class="home"><section class="workspace-card home-loading-panel"><div class="home-loading-breadth"></div><div class="home-loading-picks"><i></i><i></i><i></i><i></i><i></i><i></i></div></section><aside class="home-side"><div class="workspace-card home-loading-aside"></div><div class="workspace-card home-loading-aside"></div></aside></div></div></section><section id="feedback-view" class="view" data-page-state="loading" aria-busy="true" hidden><div class="page-skeleton skeleton-form" role="status" aria-label="Loading feedback"><span class="sr-only">Loading feedback</span><div class="skeleton-heading" aria-hidden="true"><i></i><i></i></div><div class="skeleton-content" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div></div></section><section id="settings-view" class="view" data-page-state="loading" aria-busy="true" hidden><div class="page-skeleton skeleton-form" role="status" aria-label="Loading settings"><span class="sr-only">Loading settings</span><div class="skeleton-heading" aria-hidden="true"><i></i><i></i></div><div class="skeleton-content" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div></div></section><section id="terminal-view" class="view"><button id="terminal-focus" class="terminal-focus" title="Use full window">⛶ Focus view</button><div class="terminal-placeholder" role="status" aria-label="Loading market chart"><div class="terminal-skeleton" aria-hidden="true"><div class="skeleton-pulse"></div><div class="skeleton-flow"><div class="skeleton-labels"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><svg viewBox="0 0 500 400" preserveAspectRatio="none"><path d="M0 200 C80 200 120 80 240 60 S400 30 500 20 M0 200 C100 200 130 130 260 120 S400 70 500 60 M0 200 C100 200 160 180 280 160 S420 150 500 110 M0 200 C100 200 130 270 250 290 S400 330 500 340 M0 200 C80 200 140 340 270 350 S430 380 500 390"/></svg><i class="skeleton-zero"></i></div><div class="skeleton-lanes"></div><div class="skeleton-ranks"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="skeleton-heroes"><i><b></b><em></em></i><i><b></b><em></em></i><i><b></b><em></em></i><i><b></b><em></em></i><i><b></b><em></em></i><i><b></b><em></em></i></div></div><div class="terminal-load-error" hidden><strong></strong><span></span></div></div><iframe id="source-terminal" title="Animated market terminal" data-src="/terminal.html"></iframe></section>
-    <section id="orderblocks-view" class="view" data-page-state="loading" aria-busy="true" hidden><div class="page-skeleton skeleton-table" role="status" aria-label="Loading orderblocks"><span class="sr-only">Loading orderblocks</span><div class="skeleton-heading" aria-hidden="true"><i></i><i></i></div><div class="skeleton-content" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div><div class="section-head"><div><h2>The strongest setups</h2><p>Up to three picks per side · no more than two from a sector · event-risk stocks excluded</p></div><label class="select-wrap"><select id="sort-filter" aria-label="Sort order block table"><option value="score">Conviction: high to low</option><option value="score-asc">Conviction: low to high</option><option value="change">Price change: high to low</option><option value="change-asc">Price change: low to high</option><option value="symbol">Stock name: A–Z</option><option value="rr">Risk/reward: high to low</option><option value="rr-asc">Risk/reward: low to high</option></select></label></div><p id="sort-status" class="sort-status" role="status">Sorted by conviction: high to low</p><div id="pick-cards" class="pick-grid"></div><section class="panel stock-table-panel"><div class="table-scroll"><table class="stock-table"><thead><tr><th>Rank</th><th>Stock</th><th>Last price</th><th>Change</th><th>Conviction</th><th>Order block</th><th>VWAP</th><th>R:R</th><th>Session</th><th><span class="sr-only">Watchlist</span></th></tr></thead><tbody id="stock-table-body"></tbody></table></div><div id="table-empty" class="empty-state" hidden></div></section></section>
-    <section id="liquidity-view" class="view" data-page-state="loading" aria-busy="true" hidden><div class="page-skeleton skeleton-cards" role="status" aria-label="Loading liquidity"><span class="sr-only">Loading liquidity</span><div class="skeleton-heading" aria-hidden="true"><i></i><i></i></div><div class="skeleton-content" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div></div><div class="section-head"><div><h2>Liquidity board</h2><p>Volume-at-price estimated from candle ranges. Select a stock to inspect its zones.</p></div><span class="outline-badge">OHLCV ESTIMATE · NOT EXCHANGE DEPTH</span></div><div id="liquidity-grid" class="liquidity-grid"></div></section>
-    <section id="watchlist-view" class="view" data-page-state="loading" aria-busy="true" hidden><div class="page-skeleton skeleton-cards" role="status" aria-label="Loading watchlist"><span class="sr-only">Loading watchlist</span><div class="skeleton-heading" aria-hidden="true"><i></i><i></i></div><div class="skeleton-content" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div></div><div class="section-head"><div><h2>Your shortlist</h2><p>Saved on this browser. Star any stock to keep it here.</p></div><button class="button subtle" id="export-watchlist">Export watchlist</button></div><div id="watchlist-grid" class="pick-grid"></div></section>
-    <section id="journal-view" class="view" data-page-state="loading" aria-busy="true" hidden><div class="page-skeleton skeleton-journal" role="status" aria-label="Loading journal"><span class="sr-only">Loading journal</span><div class="skeleton-heading" aria-hidden="true"><i></i><i></i></div><div class="skeleton-content" aria-hidden="true"><i></i><i></i><i></i><i></i></div></div><div class="section-head"><div><h2>Trading journal</h2><p>Turn every session into something you can learn from.</p></div><div class="button-row"><button class="button subtle" id="export-journal">Export CSV</button><button class="button primary" id="new-trade">New trade</button></div></div><div id="journal-controls"></div><div class="journal-stats" id="journal-stats"></div><div id="journal-analytics"></div><section class="panel"><div class="table-scroll"><table class="stock-table"><thead><tr><th>From / to</th><th>Stock</th><th>Side</th><th>Entry</th><th>Exit</th><th>Qty</th><th>P&L</th><th>Setup / notes</th><th>Actions</th></tr></thead><tbody id="journal-table"></tbody></table></div><div id="journal-empty" class="empty-state" hidden></div></section></section>
-    <footer class="workspace-footer"><span>Orderblock <span class="muted">/ Independent local implementation</span></span><span id="data-footnote">Yahoo Finance · latest available candles.</span><a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer" class="chart-attribution">Charts by TradingView Lightweight Charts™</a><button class="text-button" id="methodology-button">Scoring & methodology</button></footer>
-  </main>
-  <dialog id="stock-dialog" class="stock-dialog"><div class="stock-dialog-inner"><header class="detail-header"><div class="stock-identity"><span class="stock-avatar" id="detail-avatar"></span><div><h2 id="detail-symbol"></h2><p id="detail-name"></p></div></div><div id="detail-sparkline" class="detail-sparkline" aria-label="Session price path"></div><div class="detail-actions"><button class="button small subtle" id="detail-theme" title="Change chart theme">Theme</button><button class="button small subtle" id="detail-expand" title="Expand stock details">⛶</button><button class="icon-button" id="detail-watch" aria-label="Add to watchlist"></button><span class="detail-navigation-position" id="detail-navigation-position" aria-live="polite"></span><button class="icon-button" id="previous-stock" aria-label="Previous stock"></button><button class="icon-button" id="next-stock" aria-label="Next stock"></button><button class="icon-button" data-close="stock-dialog" aria-label="Close stock details"></button></div></header><div class="detail-price-row"><div><span class="detail-price" id="detail-price"></span><span id="detail-change"></span></div><div id="detail-rule"></div></div><div class="detail-metrics" id="detail-metrics"></div><div class="chart-toolbar"><div class="segmented" id="timeframe-controls" role="group" aria-label="Chart timeframe"><button data-timeframe="1">1m</button><button data-timeframe="5" aria-pressed="true">5m</button><button data-timeframe="15">15m</button><button data-timeframe="30">30m</button></div><div class="chart-switches"><label><input id="show-vwap" type="checkbox" checked>VWAP</label><label><input id="show-zones" type="checkbox" checked>Zones</label><label><input id="show-volume" type="checkbox">Volume</label><label><input id="show-option-oi" type="checkbox" disabled>Option OI</label><select id="option-oi-expiry" aria-label="Option positioning expiry" disabled></select><span id="option-oi-status" class="muted"></span><button class="text-button" id="chart-reset">Reset zoom</button></div></div><div class="detail-chart-wrap"><div id="detail-chart" class="tradingview-chart" role="img" aria-label="TradingView candlestick chart with order-block zones, support, resistance and VWAP. Scroll to zoom; drag to pan."></div><div id="candle-tooltip" class="candle-tooltip" hidden></div></div><div class="detail-bottom"><section class="risk-panel"><header><h3>Position size</h3><span class="small-label">CASH EQUITY · NO LEVERAGE</span></header><form id="risk-form"><div class="risk-inputs"><label>Capital ₹<input name="capital" type="number" min="1" step="any" value="100000" required></label><label>Risk %<input name="riskPercent" type="number" min="0.01" max="100" step="0.1" value="1" required></label><label>Entry ₹<input name="entry" type="number" min="0.01" step="any" required></label><label>Stop ₹<input name="stop" type="number" min="0.01" step="any" required></label><label>Target ₹<input name="target" type="number" min="0.01" step="any" required></label></div><output id="risk-result"></output></form></section><div class="detail-log"><p>Keep the setup.<br><span class="muted">Review the outcome later.</span></p><button class="button primary" id="log-detail-trade">Log this setup</button></div></div><section id="detail-analysis" class="detail-analysis"></section><p class="detail-disclaimer" id="detail-disclaimer">Sample prices when sample mode is active. Analytics are estimates; position sizing excludes fees, slippage and derivatives lot sizes.</p></div></dialog>
-  <dialog id="import-dialog" class="small-dialog"><header class="dialog-header"><h2>Your data. Your terminal.</h2><button class="icon-button" data-close="import-dialog" aria-label="Close data import"></button></header><section class="yahoo-provider"><div><b>Upstox API</b><span class="outline-badge">REAL-TIME · WEBSOCKET</span></div><p>Stream real-time NSE 1-minute candles, NIFTY 50 benchmark, and 50-day daily baselines using your Upstox credentials.</p><button class="button primary" id="connect-upstox">Use Upstox API</button></section><section class="yahoo-provider"><div><b>Yahoo Finance</b><span class="outline-badge">FREE · NO BROKER TOKEN</span></div><p>Load the latest available NSE price candles. Refreshes are paced and cached. Yahoo does not supply exchange depth or verified institutional order flow here.</p><button class="button subtle" id="connect-yahoo">Use Yahoo Finance</button></section><p class="muted">Or import OHLCV candles from a file. Imported files stay in this browser tab.</p><label class="file-drop" for="data-file"><span id="upload-icon"></span><b>Choose a CSV or JSON file</b><span>Up to 15 MB · at least 15 candles per stock</span><input id="data-file" type="file" accept=".csv,.json,application/json,text/csv"></label><p id="import-error" class="form-error" role="alert" hidden></p><details class="format-guide" open><summary>Supported formats</summary><p>CSV columns: <code>symbol,sector,time,open,high,low,close,volume</code>. Optional: <code>name,previous_close</code>. Timestamp: ISO 8601, Unix seconds or milliseconds. Include a timezone on ISO timestamps.</p><pre>{"stocks": [{
+    <main id="workspace" tabindex="-1">
+      <div id="market-tools" class="market-tools" aria-busy="true">
+        <div class="tools-skeleton" aria-label="Loading market controls"></div>
+      </div>
+      <section class="market-overview" aria-label="Market overview">
+        <div class="market-title">
+          <span class="eyebrow">THE MARKET AT A GLANCE</span>
+          <h1 id="view-heading">Market X-Ray</h1>
+          <p id="view-description">
+            Read the market. Find the strength. Wait for the zone.
+          </p>
+        </div>
+        <div id="breadth-stats" class="breadth-stats"></div>
+        <div class="breadth-visual">
+          <canvas
+            id="breadth-chart"
+            aria-label="Distribution of stock price changes"
+          ></canvas>
+          <div class="breadth-axis">
+            <span>Bearish</span><span>0%</span><span>Bullish</span>
+          </div>
+        </div>
+      </section>
+      <section class="workspace-toolbar" aria-label="Board filters">
+        <div class="filter-group">
+          <label class="search"
+            ><span id="search-icon"></span
+            ><input
+              id="stock-search"
+              type="search"
+              placeholder="Search a stock…"
+              autocomplete="off"
+              aria-label="Search stocks"
+            /><kbd>/</kbd></label
+          ><label class="select-wrap"
+            ><select id="sector-filter" aria-label="Filter sector">
+              <option value="all">All sectors</option>
+            </select></label
+          >
+          <div
+            class="segmented"
+            id="direction-filter"
+            role="group"
+            aria-label="Stock direction"
+          >
+            <button data-direction="all" aria-pressed="true">All</button
+            ><button data-direction="bullish" aria-pressed="false">
+              Bullish</button
+            ><button data-direction="bearish" aria-pressed="false">
+              Bearish
+            </button>
+          </div>
+        </div>
+        <div class="toolbar-right">
+          <span class="muted" id="result-count"></span
+          ><button
+            class="icon-button"
+            id="clear-filters"
+            aria-label="Clear filters"
+            title="Clear filters"
+          ></button>
+        </div>
+      </section>
+      <section id="home-view" class="view" hidden>
+        <div
+          class="home-loading"
+          role="status"
+          aria-label="Loading market overview"
+        >
+          <div class="home-loading-heading">
+            <h2>Your market workspace</h2>
+            <span class="loading-placeholder"></span>
+          </div>
+          <div class="home">
+            <section class="workspace-card home-loading-panel">
+              <div class="home-loading-breadth"></div>
+              <div class="home-loading-picks">
+                <i></i><i></i><i></i><i></i><i></i><i></i>
+              </div>
+            </section>
+            <aside class="home-side">
+              <div class="workspace-card home-loading-aside"></div>
+              <div class="workspace-card home-loading-aside"></div>
+            </aside>
+          </div>
+        </div>
+      </section>
+      <section
+        id="feedback-view"
+        class="view"
+        data-page-state="loading"
+        aria-busy="true"
+        hidden
+      >
+        <div
+          class="page-skeleton skeleton-form"
+          role="status"
+          aria-label="Loading feedback"
+        >
+          <span class="sr-only">Loading feedback</span>
+          <div class="skeleton-heading" aria-hidden="true"><i></i><i></i></div>
+          <div class="skeleton-content" aria-hidden="true">
+            <i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+        </div>
+      </section>
+      <section
+        id="settings-view"
+        class="view"
+        data-page-state="loading"
+        aria-busy="true"
+        hidden
+      >
+        <div
+          class="page-skeleton skeleton-form"
+          role="status"
+          aria-label="Loading settings"
+        >
+          <span class="sr-only">Loading settings</span>
+          <div class="skeleton-heading" aria-hidden="true"><i></i><i></i></div>
+          <div class="skeleton-content" aria-hidden="true">
+            <i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+        </div>
+      </section>
+      <section id="terminal-view" class="view">
+        <button
+          id="terminal-focus"
+          class="terminal-focus"
+          title="Use full window"
+        >
+          ⛶ Focus view
+        </button>
+        <div
+          class="terminal-placeholder"
+          role="status"
+          aria-label="Loading market chart"
+        >
+          <div class="terminal-skeleton" aria-hidden="true">
+            <div class="skeleton-pulse"></div>
+            <div class="skeleton-flow">
+              <div class="skeleton-labels">
+                <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i
+                ><i></i><i></i><i></i>
+              </div>
+              <svg viewBox="0 0 500 400" preserveAspectRatio="none">
+                <path
+                  d="M0 200 C80 200 120 80 240 60 S400 30 500 20 M0 200 C100 200 130 130 260 120 S400 70 500 60 M0 200 C100 200 160 180 280 160 S420 150 500 110 M0 200 C100 200 130 270 250 290 S400 330 500 340 M0 200 C80 200 140 340 270 350 S430 380 500 390"
+                /></svg
+              ><i class="skeleton-zero"></i>
+            </div>
+            <div class="skeleton-lanes"></div>
+            <div class="skeleton-ranks">
+              <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i
+              ><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+            </div>
+            <div class="skeleton-heroes">
+              <i><b></b><em></em></i><i><b></b><em></em></i
+              ><i><b></b><em></em></i><i><b></b><em></em></i
+              ><i><b></b><em></em></i><i><b></b><em></em></i>
+            </div>
+          </div>
+          <div class="terminal-load-error" hidden>
+            <strong></strong><span></span>
+          </div>
+        </div>
+        <iframe
+          id="source-terminal"
+          title="Animated market terminal"
+          data-src="/terminal.html"
+        ></iframe>
+      </section>
+      <section
+        id="orderblocks-view"
+        class="view"
+        data-page-state="loading"
+        aria-busy="true"
+        hidden
+      >
+        <div
+          class="page-skeleton skeleton-table"
+          role="status"
+          aria-label="Loading orderblocks"
+        >
+          <span class="sr-only">Loading orderblocks</span>
+          <div class="skeleton-heading" aria-hidden="true"><i></i><i></i></div>
+          <div class="skeleton-content" aria-hidden="true">
+            <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+        </div>
+        <div class="section-head">
+          <div>
+            <h2>The strongest setups</h2>
+            <p>
+              Up to three picks per side · no more than two from a sector ·
+              event-risk stocks excluded
+            </p>
+          </div>
+          <label class="select-wrap"
+            ><select id="sort-filter" aria-label="Sort order block table">
+              <option value="score">Conviction: high to low</option>
+              <option value="score-asc">Conviction: low to high</option>
+              <option value="change">Price change: high to low</option>
+              <option value="change-asc">Price change: low to high</option>
+              <option value="symbol">Stock name: A–Z</option>
+              <option value="rr">Risk/reward: high to low</option>
+              <option value="rr-asc">Risk/reward: low to high</option>
+            </select></label
+          >
+        </div>
+        <p id="sort-status" class="sort-status" role="status">
+          Sorted by conviction: high to low
+        </p>
+        <div id="pick-cards" class="pick-grid"></div>
+        <section class="panel stock-table-panel">
+          <div class="table-scroll">
+            <table class="stock-table">
+              <thead>
+                <tr>
+                  <th>Rank</th>
+                  <th>Stock</th>
+                  <th>Last price</th>
+                  <th>Change</th>
+                  <th>Conviction</th>
+                  <th>Order block</th>
+                  <th>VWAP</th>
+                  <th>R:R</th>
+                  <th>Session</th>
+                  <th><span class="sr-only">Watchlist</span></th>
+                </tr>
+              </thead>
+              <tbody id="stock-table-body"></tbody>
+            </table>
+          </div>
+          <div id="table-empty" class="empty-state" hidden></div>
+        </section>
+      </section>
+      <section
+        id="liquidity-view"
+        class="view"
+        data-page-state="loading"
+        aria-busy="true"
+        hidden
+      >
+        <div
+          class="page-skeleton skeleton-cards"
+          role="status"
+          aria-label="Loading liquidity"
+        >
+          <span class="sr-only">Loading liquidity</span>
+          <div class="skeleton-heading" aria-hidden="true"><i></i><i></i></div>
+          <div class="skeleton-content" aria-hidden="true">
+            <i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+        </div>
+        <div class="section-head">
+          <div>
+            <h2>Liquidity board</h2>
+            <p>
+              Volume-at-price estimated from candle ranges. Select a stock to
+              inspect its zones.
+            </p>
+          </div>
+          <span class="outline-badge">OHLCV ESTIMATE · NOT EXCHANGE DEPTH</span>
+        </div>
+        <div id="liquidity-grid" class="liquidity-grid"></div>
+      </section>
+      <section
+        id="watchlist-view"
+        class="view"
+        data-page-state="loading"
+        aria-busy="true"
+        hidden
+      >
+        <div
+          class="page-skeleton skeleton-cards"
+          role="status"
+          aria-label="Loading watchlist"
+        >
+          <span class="sr-only">Loading watchlist</span>
+          <div class="skeleton-heading" aria-hidden="true"><i></i><i></i></div>
+          <div class="skeleton-content" aria-hidden="true">
+            <i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+        </div>
+        <div class="section-head">
+          <div>
+            <h2>Your shortlist</h2>
+            <p>Saved on this browser. Star any stock to keep it here.</p>
+          </div>
+          <button class="button subtle" id="export-watchlist">
+            Export watchlist
+          </button>
+        </div>
+        <div id="watchlist-grid" class="pick-grid"></div>
+      </section>
+      <section
+        id="journal-view"
+        class="view"
+        data-page-state="loading"
+        aria-busy="true"
+        hidden
+      >
+        <div
+          class="page-skeleton skeleton-journal"
+          role="status"
+          aria-label="Loading journal"
+        >
+          <span class="sr-only">Loading journal</span>
+          <div class="skeleton-heading" aria-hidden="true"><i></i><i></i></div>
+          <div class="skeleton-content" aria-hidden="true">
+            <i></i><i></i><i></i><i></i>
+          </div>
+        </div>
+        <div class="section-head">
+          <div>
+            <h2>Trading journal</h2>
+            <p>Turn every session into something you can learn from.</p>
+          </div>
+          <div class="button-row">
+            <button class="button subtle" id="export-journal">Export CSV</button
+            ><button class="button primary" id="new-trade">New trade</button>
+          </div>
+        </div>
+        <div id="journal-controls"></div>
+        <div class="journal-stats" id="journal-stats"></div>
+        <div id="journal-analytics"></div>
+        <section class="panel">
+          <div class="table-scroll">
+            <table class="stock-table">
+              <thead>
+                <tr>
+                  <th>From / to</th>
+                  <th>Stock</th>
+                  <th>Side</th>
+                  <th>Entry</th>
+                  <th>Exit</th>
+                  <th>Qty</th>
+                  <th>P&L</th>
+                  <th>Setup / notes</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="journal-table"></tbody>
+            </table>
+          </div>
+          <div id="journal-empty" class="empty-state" hidden></div>
+        </section>
+      </section>
+      <footer class="workspace-footer">
+        <span
+          >Orderblock
+          <span class="muted">/ Independent local implementation</span></span
+        ><span id="data-footnote"
+          >Yahoo Finance · latest available candles.</span
+        ><a
+          href="https://www.tradingview.com/"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="chart-attribution"
+          >Charts by TradingView Lightweight Charts™</a
+        ><button class="text-button" id="methodology-button">
+          Scoring & methodology
+        </button>
+      </footer>
+    </main>
+    <dialog id="stock-dialog" class="stock-dialog">
+      <div class="stock-dialog-inner">
+        <header class="detail-header">
+          <div class="stock-identity">
+            <span class="stock-avatar" id="detail-avatar"></span>
+            <div>
+              <h2 id="detail-symbol"></h2>
+              <p id="detail-name"></p>
+            </div>
+          </div>
+          <div
+            id="detail-sparkline"
+            class="detail-sparkline"
+            aria-label="Session price path"
+          ></div>
+          <div class="detail-actions">
+            <button
+              class="button small subtle"
+              id="detail-theme"
+              title="Change chart theme"
+            >
+              Theme</button
+            ><button
+              class="button small subtle"
+              id="detail-expand"
+              title="Expand stock details"
+            >
+              ⛶</button
+            ><button
+              class="icon-button"
+              id="detail-watch"
+              aria-label="Add to watchlist"
+            ></button
+            ><span
+              class="detail-navigation-position"
+              id="detail-navigation-position"
+              aria-live="polite"
+            ></span
+            ><button
+              class="icon-button"
+              id="previous-stock"
+              aria-label="Previous stock"
+            ></button
+            ><button
+              class="icon-button"
+              id="next-stock"
+              aria-label="Next stock"
+            ></button
+            ><button
+              class="icon-button"
+              data-close="stock-dialog"
+              aria-label="Close stock details"
+            ></button>
+          </div>
+        </header>
+        <div class="detail-price-row">
+          <div>
+            <span class="detail-price" id="detail-price"></span
+            ><span id="detail-change"></span>
+          </div>
+          <div id="detail-rule"></div>
+        </div>
+        <div class="detail-metrics" id="detail-metrics"></div>
+        <div class="chart-toolbar">
+          <div
+            class="segmented"
+            id="timeframe-controls"
+            role="group"
+            aria-label="Chart timeframe"
+          >
+            <button data-timeframe="1">1m</button
+            ><button data-timeframe="5" aria-pressed="true">5m</button
+            ><button data-timeframe="15">15m</button
+            ><button data-timeframe="30">30m</button>
+          </div>
+          <div class="chart-switches">
+            <label><input id="show-vwap" type="checkbox" checked />VWAP</label
+            ><label
+              ><input id="show-zones" type="checkbox" checked />Zones</label
+            ><label><input id="show-volume" type="checkbox" />Volume</label
+            ><label
+              ><input id="show-option-oi" type="checkbox" disabled />Option
+              OI</label
+            ><select
+              id="option-oi-expiry"
+              aria-label="Option positioning expiry"
+              disabled
+            ></select
+            ><span id="option-oi-status" class="muted"></span
+            ><button class="text-button" id="chart-reset">Reset zoom</button>
+          </div>
+        </div>
+        <div class="detail-chart-wrap">
+          <div
+            id="detail-chart"
+            class="tradingview-chart"
+            role="img"
+            aria-label="TradingView candlestick chart with order-block zones, support, resistance and VWAP. Scroll to zoom; drag to pan."
+          ></div>
+          <div id="candle-tooltip" class="candle-tooltip" hidden></div>
+        </div>
+        <div class="detail-bottom">
+          <section class="risk-panel">
+            <header>
+              <h3>Position size</h3>
+              <span class="small-label">CASH EQUITY · NO LEVERAGE</span>
+            </header>
+            <form id="risk-form">
+              <div class="risk-inputs">
+                <label
+                  >Capital ₹<input
+                    name="capital"
+                    type="number"
+                    min="1"
+                    step="any"
+                    value="100000"
+                    required /></label
+                ><label
+                  >Risk %<input
+                    name="riskPercent"
+                    type="number"
+                    min="0.01"
+                    max="100"
+                    step="0.1"
+                    value="1"
+                    required /></label
+                ><label
+                  >Entry ₹<input
+                    name="entry"
+                    type="number"
+                    min="0.01"
+                    step="any"
+                    required /></label
+                ><label
+                  >Stop ₹<input
+                    name="stop"
+                    type="number"
+                    min="0.01"
+                    step="any"
+                    required /></label
+                ><label
+                  >Target ₹<input
+                    name="target"
+                    type="number"
+                    min="0.01"
+                    step="any"
+                    required
+                /></label>
+              </div>
+              <output id="risk-result"></output>
+            </form>
+          </section>
+          <div class="detail-log">
+            <p>
+              Keep the setup.<br /><span class="muted"
+                >Review the outcome later.</span
+              >
+            </p>
+            <button class="button primary" id="log-detail-trade">
+              Log this setup
+            </button>
+          </div>
+        </div>
+        <section id="detail-analysis" class="detail-analysis"></section>
+        <p class="detail-disclaimer" id="detail-disclaimer">
+          Sample prices when sample mode is active. Analytics are estimates;
+          position sizing excludes fees, slippage and derivatives lot sizes.
+        </p>
+      </div>
+    </dialog>
+    <dialog id="import-dialog" class="small-dialog">
+      <header class="dialog-header">
+        <h2>Your data. Your terminal.</h2>
+        <button
+          class="icon-button"
+          data-close="import-dialog"
+          aria-label="Close data import"
+        ></button>
+      </header>
+      <section class="yahoo-provider">
+        <div>
+          <b>Upstox API</b
+          ><span class="outline-badge">REAL-TIME · WEBSOCKET</span>
+        </div>
+        <p>
+          Stream real-time NSE 1-minute candles, NIFTY 50 benchmark, and 50-day
+          daily baselines using your Upstox credentials.
+        </p>
+        <button class="button primary" id="connect-upstox">
+          Use Upstox API
+        </button>
+      </section>
+      <section class="yahoo-provider">
+        <div>
+          <b>Yahoo Finance</b
+          ><span class="outline-badge">FREE · NO BROKER TOKEN</span>
+        </div>
+        <p>
+          Load the latest available NSE price candles. Refreshes are paced and
+          cached. Yahoo does not supply exchange depth or verified institutional
+          order flow here.
+        </p>
+        <button class="button subtle" id="connect-yahoo">
+          Use Yahoo Finance
+        </button>
+      </section>
+      <p class="muted">
+        Or import OHLCV candles from a file. Imported files stay in this browser
+        tab.
+      </p>
+      <label class="file-drop" for="data-file"
+        ><span id="upload-icon"></span><b>Choose a CSV or JSON file</b
+        ><span>Up to 15 MB · at least 15 candles per stock</span
+        ><input
+          id="data-file"
+          type="file"
+          accept=".csv,.json,application/json,text/csv"
+      /></label>
+      <p id="import-error" class="form-error" role="alert" hidden></p>
+      <details class="format-guide" open>
+        <summary>Supported formats</summary>
+        <p>
+          CSV columns:
+          <code>symbol,sector,time,open,high,low,close,volume</code>. Optional:
+          <code>name,previous_close</code>. Timestamp: ISO 8601, Unix seconds or
+          milliseconds. Include a timezone on ISO timestamps.
+        </p>
+        <pre>
+{"stocks": [{
   "symbol": "SBIN", "sector": "PSU BANK",
   "previousClose": 820,
   "bars": [{"time": "2026-09-30T09:15:00+05:30",
     "open": 821, "high": 823, "low": 820,
     "close": 822, "volume": 125000}]
-}]}</pre><p>Import one trading session per symbol. All timestamps must be unique within each symbol.</p></details><div class="button-row"><button class="button subtle" id="download-template">Download sample CSV</button><button class="button subtle" id="restore-sample">Use sample session</button></div></dialog>
-  <dialog id="help-dialog" class="small-dialog"><header class="dialog-header"><h2>A clearer view of the market.</h2><button class="icon-button" data-close="help-dialog" aria-label="Close methodology"></button></header><div class="help-content"><span class="sample-badge">INDEPENDENT IMPLEMENTATION</span><p>This utility reconstructs the features visible in OrderBlock’s public screenshots and product guides. Its private data feed and proprietary formulas are not available here.</p><h3>Read → shortlist → inspect</h3><p>The terminal shows session flow, sector performance and up to 20 ranked stocks on each side. Click any card, table row, or flow line to open its chart. Star stocks to save a shortlist.</p><h3>Transparent analytics</h3><p>When Yahoo daily history is available, directional rankings use movement from the session open divided by the mean high-low range of completed sessions in the preceding 50 calendar days. A two-to-one excursion filter marks balanced movement as choppy. This approximates the published strength description; the original conviction and level formulas remain unverified.</p><p><b>Conviction</b> combines 45-candle directional efficiency, displacement relative to ATR with a 0.1%-of-previous-close volatility floor, VWAP alignment, and relative volume. Low-efficiency moves are marked choppy and receive a score of zero.</p><p><b>Order blocks</b> use completed five-minute candles and a volume-confirmed break of the preceding eight candles’ high or low, then select the last opposite candle in the preceding seven candles. A later close beyond that candle’s far edge invalidates the zone. If no active matching zone exists, the board shows “No active zone”.</p><p><b>Levels</b> use active candle zones, ATR buffers and recent extrema. Volume profiles allocate each candle’s volume across its price range; they are estimates, not actual bid/ask depth. VWAP uses typical price and candle volume.</p><h3>Data & privacy</h3><p>Yahoo Finance is the default price source. The local server fetches and caches its latest available one-minute candles and daily history. Refreshing does not guarantee an exchange-live tick. The terminal shows the actual session date and keeps cached candles or an error if Yahoo is unavailable; it never substitutes sample prices. Import files or explicitly select the synthetic sample session in Data source. Watchlists, preferences and the journal sync privately to your signed-in account.</p><p><b>Journal P&L</b> uses cash-equity estimates. Recorded fees are deducted for net results. Position sizing limits both cash used and your chosen risk budget. It does not account for derivatives lots, margin or execution costs.</p><p>Charts use <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts™</a>. Copyright © 2025 TradingView, Inc. Library source and licenses are included locally.</p><p class="muted">Keyboard: <kbd>/</kbd> search · <kbd>Esc</kbd> close dialog · <kbd>←</kbd> / <kbd>→</kbd> previous / next stock · <kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd> Home / Terminal / Order blocks · in Modern: Market / Rankings / Setups · <kbd>?</kbd> help</p></div></dialog>
-  <dialog id="trade-dialog" class="small-dialog"><header class="dialog-header"><h2 id="trade-dialog-title">Log a trade</h2><button class="icon-button" data-close="trade-dialog" aria-label="Close trade form"></button></header><form id="trade-form"><input name="id" type="hidden"><div class="form-grid"><label>Stock<input name="symbol" maxlength="30" required placeholder="e.g. SBIN"></label><label>Side<select name="side"><option value="long">Long</option><option value="short">Short</option></select></label><label>From<input name="from" type="date" required></label><label>To<input name="to" type="date"></label><label>Entry price ₹<input name="entry" type="number" min="0.01" step="any" required></label><label>Exit price ₹<input name="exit" type="number" min="0.01" step="any" placeholder="Leave blank if open"></label><label>Quantity<input name="quantity" type="number" min="1" max="100000000" step="1" required></label><label>Setup<select name="setup"><option>Order block retest</option><option>Liquidity sweep</option><option>Break of structure</option><option>Other</option></select></label><label>Fees &amp; charges ₹<input name="fees" type="number" min="0" step="any" value="0"></label><label class="full">Notes<textarea name="notes" rows="3" maxlength="2000" placeholder="What did you see? What will you review?"></textarea></label></div><p id="trade-error" class="form-error" hidden role="alert"></p><div class="form-actions"><button class="button subtle" type="button" data-close="trade-dialog">Cancel</button><button class="button primary" type="submit">Save trade</button></div></form></dialog>
-  <dialog id="confirm-dialog" class="small-dialog confirm-dialog"><header class="dialog-header"><h2>Delete this trade?</h2><button class="icon-button" data-close="confirm-dialog" aria-label="Cancel deletion"></button></header><p>This removes the selected journal entry from this browser.</p><div class="form-actions"><button class="button subtle" data-close="confirm-dialog">Keep trade</button><button class="button danger" id="confirm-delete">Delete trade</button></div></dialog>
-  <div id="toast" class="toast" role="status" hidden></div>
-</body></html>
+}]}</pre
+        >
+        <p>
+          Import one trading session per symbol. All timestamps must be unique
+          within each symbol.
+        </p>
+      </details>
+      <div class="button-row">
+        <button class="button subtle" id="download-template">
+          Download sample CSV</button
+        ><button class="button subtle" id="restore-sample">
+          Use sample session
+        </button>
+      </div>
+    </dialog>
+    <dialog id="help-dialog" class="small-dialog">
+      <header class="dialog-header">
+        <h2>A clearer view of the market.</h2>
+        <button
+          class="icon-button"
+          data-close="help-dialog"
+          aria-label="Close methodology"
+        ></button>
+      </header>
+      <div class="help-content">
+        <span class="sample-badge">INDEPENDENT IMPLEMENTATION</span>
+        <p>
+          This utility reconstructs the features visible in OrderBlock’s public
+          screenshots and product guides. Its private data feed and proprietary
+          formulas are not available here.
+        </p>
+        <h3>Read → shortlist → inspect</h3>
+        <p>
+          The terminal shows session flow, sector performance and up to 20
+          ranked stocks on each side. Click any card, table row, or flow line to
+          open its chart. Star stocks to save a shortlist.
+        </p>
+        <h3>Transparent analytics</h3>
+        <p>
+          When Yahoo daily history is available, directional rankings use
+          movement from the session open divided by the mean high-low range of
+          completed sessions in the preceding 50 calendar days. A two-to-one
+          excursion filter marks balanced movement as choppy. This approximates
+          the published strength description; the original conviction and level
+          formulas remain unverified.
+        </p>
+        <p>
+          <b>Conviction</b> combines 45-candle directional efficiency,
+          displacement relative to ATR with a 0.1%-of-previous-close volatility
+          floor, VWAP alignment, and relative volume. Low-efficiency moves are
+          marked choppy and receive a score of zero.
+        </p>
+        <p>
+          <b>Order blocks</b> use completed five-minute candles and a
+          volume-confirmed break of the preceding eight candles’ high or low,
+          then select the last opposite candle in the preceding seven candles. A
+          later close beyond that candle’s far edge invalidates the zone. If no
+          active matching zone exists, the board shows “No active zone”.
+        </p>
+        <p>
+          <b>Levels</b> use active candle zones, ATR buffers and recent extrema.
+          Volume profiles allocate each candle’s volume across its price range;
+          they are estimates, not actual bid/ask depth. VWAP uses typical price
+          and candle volume.
+        </p>
+        <h3>Data & privacy</h3>
+        <p>
+          Yahoo Finance is the default price source. The local server fetches
+          and caches its latest available one-minute candles and daily history.
+          Refreshing does not guarantee an exchange-live tick. The terminal
+          shows the actual session date and keeps cached candles or an error if
+          Yahoo is unavailable; it never substitutes sample prices. Import files
+          or explicitly select the synthetic sample session in Data source.
+          Watchlists, preferences and the journal sync privately to your
+          signed-in account.
+        </p>
+        <p>
+          <b>Journal P&L</b> uses cash-equity estimates. Recorded fees are
+          deducted for net results. Position sizing limits both cash used and
+          your chosen risk budget. It does not account for derivatives lots,
+          margin or execution costs.
+        </p>
+        <p>
+          Charts use
+          <a
+            href="https://www.tradingview.com/"
+            target="_blank"
+            rel="noopener noreferrer"
+            >TradingView Lightweight Charts™</a
+          >. Copyright © 2025 TradingView, Inc. Library source and licenses are
+          included locally.
+        </p>
+        <p class="muted">
+          Keyboard: <kbd>/</kbd> search · <kbd>Esc</kbd> close dialog ·
+          <kbd>←</kbd> / <kbd>→</kbd> previous / next stock ·
+          <kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd> Home / Terminal / Order blocks
+          · in Modern: Market / Rankings / Setups · <kbd>?</kbd> help
+        </p>
+      </div>
+    </dialog>
+    <dialog id="trade-dialog" class="small-dialog">
+      <header class="dialog-header">
+        <h2 id="trade-dialog-title">Log a trade</h2>
+        <button
+          class="icon-button"
+          data-close="trade-dialog"
+          aria-label="Close trade form"
+        ></button>
+      </header>
+      <form id="trade-form">
+        <input name="id" type="hidden" />
+        <div class="form-grid">
+          <label
+            >Stock<input
+              name="symbol"
+              maxlength="30"
+              required
+              placeholder="e.g. SBIN" /></label
+          ><label
+            >Side<select name="side">
+              <option value="long">Long</option>
+              <option value="short">Short</option>
+            </select></label
+          ><label>From<input name="from" type="date" required /></label
+          ><label>To<input name="to" type="date" /></label
+          ><label
+            >Entry price ₹<input
+              name="entry"
+              type="number"
+              min="0.01"
+              step="any"
+              required /></label
+          ><label
+            >Exit price ₹<input
+              name="exit"
+              type="number"
+              min="0.01"
+              step="any"
+              placeholder="Leave blank if open" /></label
+          ><label
+            >Quantity<input
+              name="quantity"
+              type="number"
+              min="1"
+              max="100000000"
+              step="1"
+              required /></label
+          ><label
+            >Setup<select name="setup">
+              <option>Order block retest</option>
+              <option>Liquidity sweep</option>
+              <option>Break of structure</option>
+              <option>Other</option>
+            </select></label
+          ><label
+            >Fees &amp; charges ₹<input
+              name="fees"
+              type="number"
+              min="0"
+              step="any"
+              value="0" /></label
+          ><label class="full"
+            >Notes<textarea
+              name="notes"
+              rows="3"
+              maxlength="2000"
+              placeholder="What did you see? What will you review?"
+            ></textarea>
+          </label>
+        </div>
+        <p id="trade-error" class="form-error" hidden role="alert"></p>
+        <div class="form-actions">
+          <button class="button subtle" type="button" data-close="trade-dialog">
+            Cancel</button
+          ><button class="button primary" type="submit">Save trade</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="confirm-dialog" class="small-dialog confirm-dialog">
+      <header class="dialog-header">
+        <h2>Delete this trade?</h2>
+        <button
+          class="icon-button"
+          data-close="confirm-dialog"
+          aria-label="Cancel deletion"
+        ></button>
+      </header>
+      <p>This removes the selected journal entry from this browser.</p>
+      <div class="form-actions">
+        <button class="button subtle" data-close="confirm-dialog">
+          Keep trade</button
+        ><button class="button danger" id="confirm-delete">Delete trade</button>
+      </div>
+    </dialog>
+    <div id="toast" class="toast" role="status" hidden></div>
+  </body>
+</html>
