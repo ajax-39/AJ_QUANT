@@ -128,6 +128,8 @@ function renderShell() {
           <select id="rl-engine" class="replay-select">
             <option value="orderblock">OrderBlock</option>
             <option value="tredye">Tredye</option>
+            <option value="blockradar">BlockRadar</option>
+            <option value="market-lab">Market Lab</option>
           </select>
           <span class="replay-label">Show</span>
           <select id="rl-limit" class="replay-select">

@@ -180,3 +180,88 @@ test("EngineRegistry + TredyeService receive MarketHub ticks and compute board",
   assert.equal(board.stocks[0].buyPct, 100);
   assert.ok(board.stocks[0].setupScore > 0);
 });
+
+test("utilityApi handles GET /api/engines and /api/engines/tredye/board without 404", async () => {
+  const { createUtilityApi } = await import("../server/utility-api.mjs");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const dir = mkdtempSync(path.join(tmpdir(), "ob-tredye-api-"));
+  try {
+    const baseTs = Date.UTC(2026, 11, 15, 4, 0, 0);
+    const fakeMarket = {
+      providerId: "upstox",
+      provider: { descriptor: { id: "upstox", name: "Upstox" } },
+      ready: Promise.resolve(),
+      universe: [["RELIANCE", "Reliance Industries", "ENERGY"]],
+      snapshot: () => ({
+        source: "upstox",
+        revision: 1,
+        sessionDate: "2026-12-15",
+        status: { marketHours: false },
+        stocks: [
+          {
+            symbol: "RELIANCE",
+            name: "Reliance Industries",
+            sector: "ENERGY",
+            previousClose: 1300,
+            price: 1320,
+            high: 1325,
+            low: 1295,
+            bars: Array.from({ length: 10 }, (_, i) => ({
+              time: baseTs + i * 60000,
+              open: 1300 + i,
+              high: 1305 + i,
+              low: 1298 + i,
+              close: 1302 + i * 2,
+              volume: 5000,
+            })),
+          },
+        ],
+      }),
+      overview: () => ({}),
+      status: () => ({}),
+    };
+    const api = createUtilityApi(fakeMarket, dir, {
+      authorizeWrite: () => ({ user: { id: "admin", role: "admin" } }),
+    });
+    const runReq = (urlStr) =>
+      new Promise((resolve) => {
+        const chunks = [];
+        const res = {
+          statusCode: 200,
+          headers: {},
+          writeHead(code, h) {
+            this.statusCode = code;
+            Object.assign(this.headers, h || {});
+          },
+          setHeader(k, v) {
+            this.headers[k] = v;
+          },
+          end(buf) {
+            if (buf) chunks.push(Buffer.from(buf));
+            resolve({
+              status: this.statusCode,
+              body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+            });
+          },
+        };
+        const req = { method: "GET", url: urlStr, headers: {} };
+        api(req, res, new URL(urlStr, "http://localhost")).then((handled) => {
+          if (!handled) resolve({ status: 404, body: null });
+        });
+      });
+
+    const enginesRes = await runReq("/api/engines");
+    assert.equal(enginesRes.status, 200);
+    assert.ok(enginesRes.body.engines.some((e) => e.id === "tredye"));
+
+    const tredyeRes = await runReq("/api/engines/tredye/board?sort=SETUP_SCORE");
+    assert.equal(tredyeRes.status, 200);
+    assert.equal(tredyeRes.body.engine, "tredye");
+    assert.equal(tredyeRes.body.stocks.length, 1);
+    assert.equal(tredyeRes.body.stocks[0].symbol, "RELIANCE");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -90,6 +90,22 @@
             <use href="/assets/source-icons.svg#layers"></use></svg
           ><span class="nav-label">Tredye</span></a
         ><a
+          href="#blockradar"
+          data-view="blockradar"
+          aria-label="BlockRadar"
+          title="BlockRadar"
+          ><svg class="nav-icon" aria-hidden="true">
+            <use href="/assets/source-icons.svg#shield"></use></svg
+          ><span class="nav-label">BlockRadar</span></a
+        ><a
+          href="#marketlab"
+          data-view="marketlab"
+          aria-label="Market Lab"
+          title="Market Lab"
+          ><svg class="nav-icon" aria-hidden="true">
+            <use href="/assets/source-icons.svg#book"></use></svg
+          ><span class="nav-label">Market Lab</span></a
+        ><a
           href="#orderblocks"
           data-view="orderblocks"
           aria-label="Order blocks"
@@ -440,6 +456,100 @@
           id="tredye-terminal"
           title="Tredye market terminal"
           data-src="/terminal.html?engine=tredye"
+        ></iframe>
+      </section>
+      <section id="blockradar-view" class="view">
+        <button
+          id="blockradar-focus"
+          class="terminal-focus"
+          title="Use full window"
+        >
+          ⛶ Focus view
+        </button>
+        <div
+          class="terminal-placeholder"
+          role="status"
+          aria-label="Loading BlockRadar scanner"
+        >
+          <div class="terminal-skeleton" aria-hidden="true">
+            <div class="skeleton-pulse"></div>
+            <div class="skeleton-flow">
+              <div class="skeleton-labels">
+                <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i
+                ><i></i><i></i><i></i>
+              </div>
+              <svg viewBox="0 0 500 400" preserveAspectRatio="none">
+                <path
+                  d="M0 200 C80 200 120 80 240 60 S400 30 500 20 M0 200 C100 200 130 130 260 120 S400 70 500 60 M0 200 C100 200 160 180 280 160 S420 150 500 110 M0 200 C100 200 130 270 250 290 S400 330 500 340 M0 200 C80 200 140 340 270 350 S430 380 500 390"
+                /></svg
+              ><i class="skeleton-zero"></i>
+            </div>
+            <div class="skeleton-lanes"></div>
+            <div class="skeleton-ranks">
+              <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i
+              ><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+            </div>
+            <div class="skeleton-heroes">
+              <i><b></b><em></em></i><i><b></b><em></em></i
+              ><i><b></b><em></em></i><i><b></b><em></em></i
+              ><i><b></b><em></em></i><i><b></b><em></em></i>
+            </div>
+          </div>
+          <div class="terminal-load-error" hidden>
+            <strong></strong><span></span>
+          </div>
+        </div>
+        <iframe
+          id="blockradar-terminal"
+          title="BlockRadar market terminal"
+          data-src="/terminal.html?engine=blockradar"
+        ></iframe>
+      </section>
+      <section id="marketlab-view" class="view">
+        <button
+          id="marketlab-focus"
+          class="terminal-focus"
+          title="Use full window"
+        >
+          ⛶ Focus view
+        </button>
+        <div
+          class="terminal-placeholder"
+          role="status"
+          aria-label="Loading Market Lab scanner"
+        >
+          <div class="terminal-skeleton" aria-hidden="true">
+            <div class="skeleton-pulse"></div>
+            <div class="skeleton-flow">
+              <div class="skeleton-labels">
+                <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i
+                ><i></i><i></i><i></i>
+              </div>
+              <svg viewBox="0 0 500 400" preserveAspectRatio="none">
+                <path
+                  d="M0 200 C80 200 120 80 240 60 S400 30 500 20 M0 200 C100 200 130 130 260 120 S400 70 500 60 M0 200 C100 200 160 180 280 160 S420 150 500 110 M0 200 C100 200 130 270 250 290 S400 330 500 340 M0 200 C80 200 140 340 270 350 S430 380 500 390"
+                /></svg
+              ><i class="skeleton-zero"></i>
+            </div>
+            <div class="skeleton-lanes"></div>
+            <div class="skeleton-ranks">
+              <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i
+              ><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+            </div>
+            <div class="skeleton-heroes">
+              <i><b></b><em></em></i><i><b></b><em></em></i
+              ><i><b></b><em></em></i><i><b></b><em></em></i
+              ><i><b></b><em></em></i><i><b></b><em></em></i>
+            </div>
+          </div>
+          <div class="terminal-load-error" hidden>
+            <strong></strong><span></span>
+          </div>
+        </div>
+        <iframe
+          id="marketlab-terminal"
+          title="Market Lab terminal"
+          data-src="/terminal.html?engine=market-lab"
         ></iframe>
       </section>
       <section

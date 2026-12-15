@@ -154,6 +154,14 @@ const headings = {
     "Tredye Flow",
     "5-signal order-flow confluence, aggressor Buy%, rupee CVD & Setup Score.",
   ],
+  blockradar: [
+    "BlockRadar",
+    "Swing order blocks, liquidity traps, 15m/1h HTF confluence & 0–100 score.",
+  ],
+  marketlab: [
+    "Market Lab",
+    "Displacement (xADR) from open, BOS/CHoCH, FVGs, PDH/PDL sweeps & regime.",
+  ],
   orderblocks: ["Order blocks", "The strongest stocks, the clearest zones."],
   liquidity: ["Liquidity board", "See where volume is concentrated."],
   replay: [
@@ -976,11 +984,163 @@ async function syncTredyeTerminal(force = false) {
     );
 }
 
+let blockradarFilter = "ALL",
+  blockradarSendGeneration = 0,
+  lastBlockRadarKey = null;
+
+async function syncBlockRadarTerminal(force = false) {
+  const frame = $("blockradar-terminal");
+  if (!frame?.contentWindow || frame.dataset.ready !== "true" || view !== "blockradar")
+    return;
+  const generation = ++blockradarSendGeneration;
+  let board;
+  try {
+    board = await dataHub.getEngineBoard("blockradar", { filter: blockradarFilter, force });
+  } catch (error) {
+    toast(error.message || "BlockRadar board unavailable");
+    return;
+  }
+  if (generation !== blockradarSendGeneration || view !== "blockradar") return;
+  const key = `blockradar-${blockradarFilter}-${board.revision ?? terminalRevision}`;
+  if (!force && lastBlockRadarKey === key) return;
+  lastBlockRadarKey = key;
+  const stocks = board.stocks || [];
+  frame.contentWindow.postMessage(
+    { type: "orderbook-engine", engine: "blockradar", filter: blockradarFilter },
+    location.origin,
+  );
+  frame.contentWindow.postMessage(
+    { type: "orderbook-visibility", visible: true },
+    location.origin,
+  );
+  frame.contentWindow.postMessage(
+    { type: "orderbook-options", options: scannerOptions },
+    location.origin,
+  );
+  frame.contentWindow.postMessage(
+    { type: "orderbook-market-start", key, status: yahooStatus },
+    location.origin,
+  );
+  for (let i = 0; i < stocks.length; i += 16) {
+    if (generation !== blockradarSendGeneration || view !== "blockradar") return;
+    frame.contentWindow.postMessage(
+      { type: "orderbook-market-append", key, stocks: stocks.slice(i, i + 16) },
+      location.origin,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  if (generation === blockradarSendGeneration && view === "blockradar")
+    frame.contentWindow.postMessage(
+      { type: "orderbook-market-finish", key },
+      location.origin,
+    );
+}
+
+let marketlabFilter = "ALL",
+  marketlabSendGeneration = 0,
+  lastMarketLabKey = null;
+
+async function syncMarketLabTerminal(force = false) {
+  const frame = $("marketlab-terminal");
+  if (!frame?.contentWindow || frame.dataset.ready !== "true" || view !== "marketlab")
+    return;
+  const generation = ++marketlabSendGeneration;
+  let board;
+  try {
+    board = await dataHub.getEngineBoard("market-lab", { filter: marketlabFilter, force });
+  } catch (error) {
+    toast(error.message || "Market Lab board unavailable");
+    return;
+  }
+  if (generation !== marketlabSendGeneration || view !== "marketlab") return;
+  const key = `marketlab-${marketlabFilter}-${board.revision ?? terminalRevision}`;
+  if (!force && lastMarketLabKey === key) return;
+  lastMarketLabKey = key;
+  const stocks = board.stocks || [];
+  frame.contentWindow.postMessage(
+    { type: "orderbook-engine", engine: "market-lab", filter: marketlabFilter },
+    location.origin,
+  );
+  frame.contentWindow.postMessage(
+    { type: "orderbook-visibility", visible: true },
+    location.origin,
+  );
+  frame.contentWindow.postMessage(
+    { type: "orderbook-options", options: scannerOptions },
+    location.origin,
+  );
+  frame.contentWindow.postMessage(
+    { type: "orderbook-market-start", key, status: yahooStatus },
+    location.origin,
+  );
+  for (let i = 0; i < stocks.length; i += 16) {
+    if (generation !== marketlabSendGeneration || view !== "marketlab") return;
+    frame.contentWindow.postMessage(
+      { type: "orderbook-market-append", key, stocks: stocks.slice(i, i + 16) },
+      location.origin,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  if (generation === marketlabSendGeneration && view === "marketlab")
+    frame.contentWindow.postMessage(
+      { type: "orderbook-market-finish", key },
+      location.origin,
+    );
+}
+
 window.addEventListener("message", (event) => {
   const isSourceFrame = event.source === $("source-terminal")?.contentWindow;
   const isTredyeFrame = event.source === $("tredye-terminal")?.contentWindow;
-  if (event.origin !== location.origin || (!isSourceFrame && !isTredyeFrame))
+  const isBlockRadarFrame = event.source === $("blockradar-terminal")?.contentWindow;
+  const isMarketLabFrame = event.source === $("marketlab-terminal")?.contentWindow;
+  if (event.origin !== location.origin || (!isSourceFrame && !isTredyeFrame && !isBlockRadarFrame && !isMarketLabFrame))
     return;
+  if (isMarketLabFrame) {
+    if (event.data?.type === "orderbook-terminal-ready") {
+      $("marketlab-terminal").dataset.ready = "true";
+      syncMarketLabTerminal(true);
+    }
+    if (
+      event.data?.type === "orderbook-terminal-flow-ready" ||
+      event.data?.type === "orderbook-terminal-painted"
+    ) {
+      $("marketlab-terminal").removeAttribute("aria-busy");
+    }
+    if (event.data?.type === "marketlab-filter-change" && event.data.filter) {
+      marketlabFilter = event.data.filter;
+      lastMarketLabKey = null;
+      syncMarketLabTerminal(true);
+    }
+    if (
+      event.data?.type === "orderbook-open-stock" &&
+      typeof event.data.symbol === "string"
+    )
+      openStock(event.data.symbol, event.data.context || {});
+    return;
+  }
+  if (isBlockRadarFrame) {
+    if (event.data?.type === "orderbook-terminal-ready") {
+      $("blockradar-terminal").dataset.ready = "true";
+      syncBlockRadarTerminal(true);
+    }
+    if (
+      event.data?.type === "orderbook-terminal-flow-ready" ||
+      event.data?.type === "orderbook-terminal-painted"
+    ) {
+      $("blockradar-terminal").removeAttribute("aria-busy");
+    }
+    if (event.data?.type === "blockradar-filter-change" && event.data.filter) {
+      blockradarFilter = event.data.filter;
+      lastBlockRadarKey = null;
+      syncBlockRadarTerminal(true);
+    }
+    if (
+      event.data?.type === "orderbook-open-stock" &&
+      typeof event.data.symbol === "string"
+    )
+      openStock(event.data.symbol, event.data.context || {});
+    return;
+  }
   if (isTredyeFrame) {
     if (event.data?.type === "orderbook-terminal-ready") {
       $("tredye-terminal").dataset.ready = "true";
@@ -1042,6 +1202,8 @@ function render() {
   workspace?.render(view);
   syncSourceTerminal();
   syncTredyeTerminal();
+  syncBlockRadarTerminal();
+  syncMarketLabTerminal();
   requestAnimationFrame(resizeTerminal);
   renderOverview();
   window.OrderbookMarketTools?.update();
@@ -1092,6 +1254,24 @@ function ensureTredyeTerminal() {
     frame.src = frame.dataset.src;
   }
 }
+function ensureBlockRadarTerminal() {
+  const frame = $("blockradar-terminal");
+  if (!frame) return;
+  if (frame.contentWindow?.OrderbookTerminalReady) frame.dataset.ready = "true";
+  if (!frame.getAttribute("src")) {
+    frame.setAttribute("aria-busy", "true");
+    frame.src = frame.dataset.src;
+  }
+}
+function ensureMarketLabTerminal() {
+  const frame = $("marketlab-terminal");
+  if (!frame) return;
+  if (frame.contentWindow?.OrderbookTerminalReady) frame.dataset.ready = "true";
+  if (!frame.getAttribute("src")) {
+    frame.setAttribute("aria-busy", "true");
+    frame.src = frame.dataset.src;
+  }
+}
 for (const link of document.querySelectorAll("[data-view=terminal]")) {
   link.addEventListener("pointerenter", ensureTerminal, { once: true });
   link.addEventListener("focus", ensureTerminal, { once: true });
@@ -1099,6 +1279,14 @@ for (const link of document.querySelectorAll("[data-view=terminal]")) {
 for (const link of document.querySelectorAll("[data-view=tredye]")) {
   link.addEventListener("pointerenter", ensureTredyeTerminal, { once: true });
   link.addEventListener("focus", ensureTredyeTerminal, { once: true });
+}
+for (const link of document.querySelectorAll("[data-view=blockradar]")) {
+  link.addEventListener("pointerenter", ensureBlockRadarTerminal, { once: true });
+  link.addEventListener("focus", ensureBlockRadarTerminal, { once: true });
+}
+for (const link of document.querySelectorAll("[data-view=marketlab]")) {
+  link.addEventListener("pointerenter", ensureMarketLabTerminal, { once: true });
+  link.addEventListener("focus", ensureMarketLabTerminal, { once: true });
 }
 function navigate(next) {
   if ($("data-status-panel")) $("data-status-panel").open = false;
@@ -1112,6 +1300,18 @@ function navigate(next) {
   if (view === "tredye") ensureTredyeTerminal();
   else
     $("tredye-terminal")?.contentWindow?.postMessage(
+      { type: "orderbook-visibility", visible: false },
+      location.origin,
+    );
+  if (view === "blockradar") ensureBlockRadarTerminal();
+  else
+    $("blockradar-terminal")?.contentWindow?.postMessage(
+      { type: "orderbook-visibility", visible: false },
+      location.origin,
+    );
+  if (view === "marketlab") ensureMarketLabTerminal();
+  else
+    $("marketlab-terminal")?.contentWindow?.postMessage(
       { type: "orderbook-visibility", visible: false },
       location.origin,
     );
@@ -1131,6 +1331,9 @@ function navigate(next) {
   document.title = headings[view][0] + " · Orderblock";
   render();
   if (view === "terminal") syncSourceTerminal(true);
+  if (view === "tredye") syncTredyeTerminal(false);
+  if (view === "blockradar") syncBlockRadarTerminal(false);
+  if (view === "marketlab") syncMarketLabTerminal(false);
 }
 function defaultDetailContext(symbol) {
   const stock = snapshot.find((s) => s.symbol === symbol);
@@ -1604,6 +1807,18 @@ document.addEventListener("keydown", (event) => {
         location.origin,
       );
       $("tredye-terminal").focus();
+    } else if (view === "blockradar") {
+      $("blockradar-terminal").contentWindow.postMessage(
+        { t: "ob-find" },
+        location.origin,
+      );
+      $("blockradar-terminal").focus();
+    } else if (view === "marketlab") {
+      $("marketlab-terminal").contentWindow.postMessage(
+        { t: "ob-find" },
+        location.origin,
+      );
+      $("marketlab-terminal").focus();
     } else $("stock-search").focus();
   }
   if (
@@ -1939,6 +2154,10 @@ function resizeTerminal() {
   if (view === "terminal") $("source-terminal").style.height = "100%";
   if (view === "tredye" && $("tredye-terminal"))
     $("tredye-terminal").style.height = "100%";
+  if (view === "blockradar" && $("blockradar-terminal"))
+    $("blockradar-terminal").style.height = "100%";
+  if (view === "marketlab" && $("marketlab-terminal"))
+    $("marketlab-terminal").style.height = "100%";
 }
 $("sidebar-toggle").onclick = () => {
   document.body.classList.toggle("sidebar-collapsed");

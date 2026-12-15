@@ -201,7 +201,8 @@ export function createReplayApi({
         const window = body.window || "day";
         const engine = body.engine || "orderblock";
         const sort = body.sort || "SETUP_SCORE";
-        const result = await activeSimulator.stepTo(target, { window, engine, sort });
+        const filter = body.filter || "ALL";
+        const result = await activeSimulator.stepTo(target, { window, engine, sort, filter });
         await sendJson(req, res, result);
         return true;
       }

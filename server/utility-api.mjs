@@ -24,6 +24,8 @@ import { MarketHub } from "./market-hub.mjs";
 import { EngineRegistry } from "./engines/engine-registry.mjs";
 import { OrderBlockEngine } from "./engines/orderblock/orderblock-engine.mjs";
 import { TredyeService } from "./engines/tredye/tredye-service.mjs";
+import { BlockRadarService } from "./engines/blockradar/blockradar-service.mjs";
+import { MarketLabService } from "./engines/market-lab/market-lab-service.mjs";
 import { TickRecorder } from "./replay/tick-recorder-plain-csv.mjs";
 import { BaselineRecorder } from "./replay/baseline-recorder.mjs";
 import { createReplayApi } from "./replay/replay-api.mjs";
@@ -125,6 +127,8 @@ export function createUtilityApi(
   const engines = new EngineRegistry()
     .register(new OrderBlockEngine({ boardService: boards }))
     .register(new TredyeService({ market }))
+    .register(new BlockRadarService({ market }))
+    .register(new MarketLabService({ market }))
     .bindHub(hub);
   if (market.providerId === "upstox") {
     benchmark.setProvider(upstoxProvider);
@@ -226,6 +230,7 @@ export function createUtilityApi(
       return false;
     if (
       !p.startsWith("/api/market/") &&
+      !p.startsWith("/api/engines") &&
       !p.startsWith("/api/replay/") &&
       !p.startsWith("/api/sessions") &&
       !p.startsWith("/api/derivatives/") &&
@@ -437,6 +442,22 @@ export function createUtilityApi(
           req,
           res,
           await engines.board("tredye", { sort: q.get("sort") || "SETUP_SCORE" }),
+        );
+        return true;
+      }
+      if (p === "/api/engines/blockradar/board") {
+        await sendJson(
+          req,
+          res,
+          await engines.board("blockradar", { filter: q.get("filter") || "ALL" }),
+        );
+        return true;
+      }
+      if (p === "/api/engines/market-lab/board") {
+        await sendJson(
+          req,
+          res,
+          await engines.board("market-lab", { filter: q.get("filter") || "ALL" }),
         );
         return true;
       }

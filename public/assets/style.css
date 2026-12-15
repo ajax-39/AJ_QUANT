@@ -5,8 +5,8 @@
   --panel-2: #101722;
   --panel-hover: #141c28;
   --line: #1c2633;
-  --text: #e8edf5;
-  --muted: #d8e0ee;
+  --text: #ffffff;
+  --muted: #ffffff;
   --green: #00df98;
   --green-soft: rgba(0, 223, 152, 0.09);
   --red: #ff456a;
@@ -2793,8 +2793,8 @@ body {
   --panel: #0a0f17;
   --panel-2: #0f1622;
   --line: #1a2433;
-  --text: #eef3fa;
-  --muted: #9aa8bd;
+  --text: #ffffff;
+  --muted: #ffffff;
   --green: #19e58c;
   --red: #ff3b5c;
   --amber: #ffb020;
@@ -2882,13 +2882,19 @@ body[data-view="terminal"] .workspace-footer {
 body[data-view="terminal"] #workspace {
   padding: 0 12px;
 }
-body[data-view="terminal"] .workspace-toolbar {
+body[data-view="terminal"] .workspace-toolbar,
+body[data-view="tredye"] .workspace-toolbar,
+body[data-view="blockradar"] .workspace-toolbar,
+body[data-view="marketlab"] .workspace-toolbar {
   margin: 8px 4px;
 }
 .terminal-grid {
   display: none !important;
 }
-#source-terminal {
+#source-terminal,
+#tredye-terminal,
+#blockradar-terminal,
+#marketlab-terminal {
   display: block;
   width: 100%;
   height: calc(100dvh - 163px);
@@ -3063,14 +3069,23 @@ body[data-view="terminal"] .workspace-toolbar {
   }
 }
 
-body[data-view="terminal"] .workspace-toolbar {
+body[data-view="terminal"] .workspace-toolbar,
+body[data-view="tredye"] .workspace-toolbar,
+body[data-view="blockradar"] .workspace-toolbar,
+body[data-view="marketlab"] .workspace-toolbar {
   display: none;
 }
-#source-terminal {
+#source-terminal,
+#tredye-terminal,
+#blockradar-terminal,
+#marketlab-terminal {
   height: calc(100dvh - 110px);
 }
 @media (max-width: 600px) {
-  #source-terminal {
+  #source-terminal,
+  #tredye-terminal,
+  #blockradar-terminal,
+  #marketlab-terminal {
     height: calc(100dvh - 150px);
   }
 }

@@ -286,13 +286,17 @@ class DataHub extends EventTarget {
     await this.poll(this.generation);
   }
 
-  async getEngineBoard(engineId, { sort = "SETUP_SCORE", force = false } = {}) {
-    const key = `${engineId}|${sort}`;
+  async getEngineBoard(engineId, { sort = "SETUP_SCORE", filter = "ALL", force = false } = {}) {
+    const usesFilter = engineId === "blockradar" || engineId === "market-lab";
+    const variant = usesFilter ? filter : sort;
+    const key = `${engineId}|${variant}`;
     const cached = this.engineBoards.get(key);
     if (!force && cached && this.revision !== -1 && cached.revision === this.revision) {
       return cached.data;
     }
-    const params = new URLSearchParams({ sort });
+    const params = new URLSearchParams(
+      usesFilter ? { filter } : { sort },
+    );
     const response = await fetch(`/api/engines/${encodeURIComponent(engineId)}/board?${params}`);
     if (!response.ok) {
       throw new Error(`Could not load ${engineId} board.`);
@@ -305,13 +309,14 @@ class DataHub extends EventTarget {
         key,
         engine: engineId,
         sort,
+        filter,
         data,
         tabId: this.tabId,
       });
     }
     this.dispatchEvent(
       new CustomEvent("engine-board", {
-        detail: { engine: engineId, sort, data },
+        detail: { engine: engineId, sort, filter, data },
       }),
     );
     return data;

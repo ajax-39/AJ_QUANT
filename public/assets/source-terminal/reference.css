@@ -1,7 +1,7 @@
 
 :root{
   --bg:#04060A; --bg-2:#070A10; --panel:#0A0F17; --raised:#0F1622; --hair:#1A2433; --grid:#121A26;
-  --ink:#EEF3FA; --ink-2:#9AA8BD; --ink-3:#5E6C82; --ink-4:#3F4B5E;
+  --ink:#FFFFFF; --ink-2:#FFFFFF; --ink-3:#FFFFFF; --ink-4:#FFFFFF;
   --bull:#19E58C; --bull-hi:#7CFFC4; --bull-hot:#C9FFE9; --bull-deep:#0E7A49; --bull-dark:#06120D; --bull-mute:#1E9E6E; --bull-glow:rgba(25,229,140,.35);
   --bear:#FF3B5C; --bear-hi:#FF9AA8; --bear-hot:#FFD3DC; --bear-deep:#A3172E; --bear-dark:#14060A; --bear-mute:#C23A52; --bear-glow:rgba(255,59,92,.35);
   --spine:#E8F1FF; --nifty:#F4F7FB; --wall:#2F6BFF; --wall-base:#0E1D3D; --vwap:#6FA3FF; --neutral-lane:#3A4658;

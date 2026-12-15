@@ -147,11 +147,15 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (await utilityApi(req, res, url)) return;
-  if (url.pathname === "/api/yahoo/refresh" && req.method === "POST") {
+  if (
+    (url.pathname === "/api/yahoo/refresh" ||
+      url.pathname === "/api/market/refresh") &&
+    req.method === "POST"
+  ) {
     try {
       auth.authorize(req, { write: true });
-      market.refresh().catch(() => {});
-      await sendJson(req, res, market.status());
+      hub.requestRefresh({ force: true }).catch(() => {});
+      await sendJson(req, res, hub.getStatus());
     } catch (error) {
       res.writeHead(error.status || 500, {
         "Content-Type": "application/json",
