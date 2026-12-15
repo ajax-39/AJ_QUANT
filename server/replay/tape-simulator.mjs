@@ -1,30 +1,44 @@
-import { BoardService } from '../board-service.mjs';
-import { MinuteCandleAggregator } from '../upstox-ws.mjs';
-import { BaselineRecorder, DEFAULT_BASELINES_DIR } from './baseline-recorder.mjs';
-import { TickRecorder, DEFAULT_TAPES_DIR, readTapeRows } from './tick-recorder.mjs';
-import { buildCheckpoints, buildAuditTable } from './checkpoint-audit.mjs';
+import fs from "node:fs";
+import { BoardService } from "../board-service.mjs";
+import { MinuteCandleAggregator } from "../upstox-ws.mjs";
+import {
+  BaselineRecorder,
+  DEFAULT_BASELINES_DIR,
+} from "./baseline-recorder.mjs";
+import {
+  TickRecorder,
+  DEFAULT_TAPES_DIR,
+  readTapeRows,
+} from "./tick-recorder-plain-csv.mjs";
+import { buildCheckpoints, buildAuditTable } from "./checkpoint-audit.mjs";
 
 export function extractOrderBlockTop3(boardSnap) {
   if (!boardSnap || !Array.isArray(boardSnap.stocks)) return [];
   const available = boardSnap.stocks.filter((s) => s.analysis?.available);
   const bull = available
-    .filter((s) => s.direction === 'bullish')
-    .sort((a, b) => (a.rank || 999) - (b.rank || 999) || (b.score || 0) - (a.score || 0))
+    .filter((s) => s.direction === "bullish")
+    .sort(
+      (a, b) =>
+        (a.rank || 999) - (b.rank || 999) || (b.score || 0) - (a.score || 0),
+    )
     .slice(0, 3)
     .map((s, i) => ({
       symbol: s.symbol,
-      side: 'BULL',
+      side: "BULL",
       rank: s.rank || i + 1,
       ltp: s.price,
       score: s.score,
     }));
   const bear = available
-    .filter((s) => s.direction === 'bearish')
-    .sort((a, b) => (a.rank || 999) - (b.rank || 999) || (b.score || 0) - (a.score || 0))
+    .filter((s) => s.direction === "bearish")
+    .sort(
+      (a, b) =>
+        (a.rank || 999) - (b.rank || 999) || (b.score || 0) - (a.score || 0),
+    )
     .slice(0, 3)
     .map((s, i) => ({
       symbol: s.symbol,
-      side: 'BEAR',
+      side: "BEAR",
       rank: s.rank || i + 1,
       ltp: s.price,
       score: s.score,
@@ -44,7 +58,7 @@ export class TapeSimulator {
     tapesDir = DEFAULT_TAPES_DIR,
     universe = [],
   } = {}) {
-    if (!dateStr) throw new Error('dateStr (YYYY-MM-DD) is required');
+    if (!dateStr) throw new Error("dateStr (YYYY-MM-DD) is required");
     this.dateStr = dateStr;
     this.baselinesDir = baselinesDir;
     this.tapesDir = tapesDir;
@@ -64,7 +78,7 @@ export class TapeSimulator {
     this.lastSnapshot = null;
 
     const replayMarketStub = {
-      provider: { descriptor: { id: 'replay', name: 'Replay Lab' } },
+      provider: { descriptor: { id: "replay", name: "Replay Lab" } },
       snapshot: () => this.lastSnapshot,
     };
     this.boards = new BoardService(replayMarketStub);
@@ -74,29 +88,60 @@ export class TapeSimulator {
   }
 
   load() {
-    const baseRec = new BaselineRecorder({ baselinesDir: this.baselinesDir });
-    const baseData = baseRec.loadBaseline(this.dateStr);
-    this.baselineEvents = Array.isArray(baseData?.events) ? baseData.events : [];
-    this.baselineBySymbol.clear();
-    for (const ev of this.baselineEvents) {
-      if (ev?.symbol) this.baselineBySymbol.set(ev.symbol.toUpperCase(), ev);
+    try {
+      const baseRec = new BaselineRecorder({ baselinesDir: this.baselinesDir });
+      const baseData = baseRec.loadBaseline(this.dateStr);
+      this.baselineEvents = Array.isArray(baseData?.events)
+        ? baseData.events
+        : [];
+      this.baselineBySymbol.clear();
+      for (const ev of this.baselineEvents) {
+        if (ev?.symbol) this.baselineBySymbol.set(ev.symbol.toUpperCase(), ev);
+      }
+
+      const tickRec = new TickRecorder({ tapesDir: this.tapesDir });
+      const tapePath = tickRec.getFilePath(this.dateStr);
+
+      if (!fs.existsSync(tapePath)) {
+        throw new Error(`Tape file not found: ${tapePath}`);
+      }
+
+      let loadedRows;
+      try {
+        loadedRows = readTapeRows(tapePath);
+      } catch (gzipError) {
+        throw new Error(
+          `Failed to decompress tape file: ${gzipError.message}. The file may be corrupted.`,
+        );
+      }
+
+      if (!Array.isArray(loadedRows) || loadedRows.length === 0) {
+        throw new Error(`Tape file contains no valid data rows`);
+      }
+
+      loadedRows.sort((a, b) => a.ts_ms - b.ts_ms);
+      this.rows = loadedRows;
+
+      this.reset();
+
+      console.log(
+        `✓ Loaded replay tape for ${this.dateStr}: ${this.rows.length} ticks, ${this.baselineEvents.length} baseline events`,
+      );
+
+      return {
+        date: this.dateStr,
+        baselineCount: this.baselineEvents.length,
+        tickCount: this.rows.length,
+        checkpointCount: this.checkpoints.length,
+        checkpoints: this.checkpoints,
+      };
+    } catch (error) {
+      console.error(
+        `❌ Failed to load replay tape for ${this.dateStr}:`,
+        error.message,
+      );
+      throw error;
     }
-
-    const tickRec = new TickRecorder({ tapesDir: this.tapesDir });
-    const tapePath = tickRec.getFilePath(this.dateStr);
-    const loadedRows = readTapeRows(tapePath);
-    loadedRows.sort((a, b) => a.ts_ms - b.ts_ms);
-    this.rows = loadedRows;
-
-    this.reset();
-
-    return {
-      date: this.dateStr,
-      baselineCount: this.baselineEvents.length,
-      tickCount: this.rows.length,
-      checkpointCount: this.checkpoints.length,
-      checkpoints: this.checkpoints,
-    };
   }
 
   reset() {
@@ -111,17 +156,18 @@ export class TapeSimulator {
   }
 
   _resolveCheckpointIndex(target) {
-    if (typeof target === 'number') {
+    if (typeof target === "number") {
       return Math.max(0, Math.min(this.checkpoints.length - 1, target));
     }
-    const str = String(target || '').trim();
+    const str = String(target || "").trim();
     const idx = this.checkpoints.findIndex((c) => c.hhmm === str);
     if (idx === -1) throw new Error(`Unknown checkpoint: ${target}`);
     return idx;
   }
 
   _ingestTickIntoBars(row) {
-    if (!row || !row.symbol || !Number.isFinite(row.ltp) || row.ltp <= 0) return;
+    if (!row || !row.symbol || !Number.isFinite(row.ltp) || row.ltp <= 0)
+      return;
     if (row.extras?.isIndex) return;
     const sym = String(row.symbol).toUpperCase();
     this.latestTickBySymbol.set(sym, row);
@@ -171,11 +217,11 @@ export class TapeSimulator {
       stocks.push({
         symbol: sym,
         name: base?.name || univ?.[1] || sym,
-        sector: base?.sector || univ?.[2] || 'NSE F&O',
+        sector: base?.sector || univ?.[2] || "NSE F&O",
         previousClose,
         averageDailyMove: base?.averageDailyMove ?? null,
         sessionDate: this.dateStr,
-        source: 'replay',
+        source: "replay",
         adapterVersion: 1,
         bars: bars.slice(),
         fetchedAt: cp.ts_ms,
@@ -184,12 +230,12 @@ export class TapeSimulator {
     }
 
     return {
-      source: 'replay',
+      source: "replay",
       revision: targetIdx + 1,
       sessionDate: this.dateStr,
       stocks,
       status: {
-        source: 'replay',
+        source: "replay",
         sessionDate: this.dateStr,
         checkpoint: cp.hhmm,
         available: stocks.length,
@@ -197,7 +243,7 @@ export class TapeSimulator {
     };
   }
 
-  async stepTo(target, { window = 'day' } = {}) {
+  async stepTo(target, { window = "day" } = {}) {
     const targetIdx = this._resolveCheckpointIndex(target);
     const cp = this.checkpoints[targetIdx];
 
@@ -207,7 +253,10 @@ export class TapeSimulator {
     }
 
     let ticksInStep = 0;
-    while (this.cursor < this.rows.length && this.rows[this.cursor].ts_ms <= cp.ts_ms) {
+    while (
+      this.cursor < this.rows.length &&
+      this.rows[this.cursor].ts_ms <= cp.ts_ms
+    ) {
       this._ingestTickIntoBars(this.rows[this.cursor++]);
       ticksInStep++;
     }
@@ -230,17 +279,21 @@ export class TapeSimulator {
     };
   }
 
-  async detail(symbol, { window = 'day' } = {}) {
+  async detail(symbol, { window = "day" } = {}) {
     if (!this.lastSnapshot || this.currentCheckpointIdx < 0) {
-      throw new Error('Step to a checkpoint first.');
+      throw new Error("Step to a checkpoint first.");
     }
     const cp = this.checkpoints[this.currentCheckpointIdx];
-    return this.boards.detail(symbol, { window, asOf: cp.ts_ms }, this.lastSnapshot);
+    return this.boards.detail(
+      symbol,
+      { window, asOf: cp.ts_ms },
+      this.lastSnapshot,
+    );
   }
 
-  async flow({ window = 'day' } = {}) {
+  async flow({ window = "day" } = {}) {
     if (!this.lastSnapshot || this.currentCheckpointIdx < 0) {
-      throw new Error('Step to a checkpoint first.');
+      throw new Error("Step to a checkpoint first.");
     }
     const cp = this.checkpoints[this.currentCheckpointIdx];
     return this.boards.flow({ window, asOf: cp.ts_ms }, this.lastSnapshot);
@@ -257,11 +310,11 @@ export class TapeSimulator {
       const nextIdx = this.currentCheckpointIdx + 1;
       if (nextIdx >= this.checkpoints.length) {
         this._playing = false;
-        if (typeof onDone === 'function') onDone();
+        if (typeof onDone === "function") onDone();
         return;
       }
       const snap = await this.stepTo(nextIdx);
-      if (typeof onStep === 'function') onStep(snap);
+      if (typeof onStep === "function") onStep(snap);
       if (this._playing) {
         this._playTimer = setTimeout(tickNext, intervalMs);
       }
@@ -276,7 +329,7 @@ export class TapeSimulator {
     this._playTimer = null;
   }
 
-  async runFullDayAudit({ window = 'day' } = {}) {
+  async runFullDayAudit({ window = "day" } = {}) {
     this.reset();
     const captures = [];
 

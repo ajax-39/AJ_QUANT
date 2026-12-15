@@ -63,7 +63,9 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease;
 }
 
 .replay-btn:hover:not(:disabled) {
@@ -133,13 +135,24 @@
   border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
 }
 
-.replay-metrics-bar {
+.replay-metrics-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--panel, rgba(20, 24, 34, 0.85));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  font-size: 12px;
+  color: var(--muted, #a8b4c8);
+}
+
+.replay-metrics-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-  font-size: 12px;
-  color: var(--muted, #a8b4c8);
 }
 
 .replay-metric-chip {
@@ -151,12 +164,30 @@
   border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   cursor: pointer;
   user-select: none;
+  transition: all 0.15s ease;
+}
+
+.replay-metric-chip input[type="checkbox"] {
+  display: none;
+}
+
+.replay-metric-chip.active {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: var(--accent, #3b82f6);
+  color: var(--text, #eef2ff);
+  font-weight: 600;
 }
 
 .replay-boards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+  grid-template-columns: 1fr 1fr;
   gap: 14px;
+}
+
+@media (max-width: 1100px) {
+  .replay-boards-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .replay-board-card {

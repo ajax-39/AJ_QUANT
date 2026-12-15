@@ -1,23 +1,61 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import zlib from 'node:zlib';
-import { fileURLToPath } from 'node:url';
-import { getISTParts, getMarketStatus } from './clock.mjs';
-import { loadReplayConfig, cleanupOldFiles, DEFAULT_REPLAY_CONFIG } from './baseline-recorder.mjs';
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { fileURLToPath } from "node:url";
+import { getISTParts, getMarketStatus } from "./clock.mjs";
+import {
+  loadReplayConfig,
+  cleanupOldFiles,
+  DEFAULT_REPLAY_CONFIG,
+} from "./baseline-recorder.mjs";
 
-const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-export const DEFAULT_TAPES_DIR = path.join(ROOT_DIR, 'data', 'replay-tapes');
+const ROOT_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "..",
+);
+export const DEFAULT_TAPES_DIR = path.join(ROOT_DIR, "data", "replay-tapes");
 
 /**
  * Exact 34-column AJAX_QUANT CSV schema for full forward compatibility across engines.
  */
 export const CSV_COLUMNS = [
-  'ts_ms', 'symbol', 'ltp', 'prev_close', 'open', 'high', 'low', 'vtt', 'atp', 'oi', 'tbq', 'tsq',
-  'b1p', 'b1q', 'b2p', 'b2q', 'b3p', 'b3q', 'b4p', 'b4q', 'b5p', 'b5q',
-  'a1p', 'a1q', 'a2p', 'a2q', 'a3p', 'a3q', 'a4p', 'a4q', 'a5p', 'a5q',
-  'oi_base', 'extras_json',
+  "ts_ms",
+  "symbol",
+  "ltp",
+  "prev_close",
+  "open",
+  "high",
+  "low",
+  "vtt",
+  "atp",
+  "oi",
+  "tbq",
+  "tsq",
+  "b1p",
+  "b1q",
+  "b2p",
+  "b2q",
+  "b3p",
+  "b3q",
+  "b4p",
+  "b4q",
+  "b5p",
+  "b5q",
+  "a1p",
+  "a1q",
+  "a2p",
+  "a2q",
+  "a3p",
+  "a3q",
+  "a4p",
+  "a4q",
+  "a5p",
+  "a5q",
+  "oi_base",
+  "extras_json",
 ];
-export const CSV_HEADER = CSV_COLUMNS.join(',');
+export const CSV_HEADER = CSV_COLUMNS.join(",");
 
 function numOrZero(val) {
   const n = Number(val);
@@ -25,7 +63,8 @@ function numOrZero(val) {
 }
 
 function encodeExtras(extras) {
-  if (!extras || typeof extras !== 'object' || Object.keys(extras).length === 0) return '';
+  if (!extras || typeof extras !== "object" || Object.keys(extras).length === 0)
+    return "";
   return encodeURIComponent(JSON.stringify(extras));
 }
 
@@ -41,7 +80,9 @@ function decodeExtras(raw) {
 export function formatTickCsvRow(tick) {
   const buy = Array.isArray(tick.depth?.buy) ? tick.depth.buy : [];
   const sell = Array.isArray(tick.depth?.sell) ? tick.depth.sell : [];
-  const sym = String(tick.symbol || '').toUpperCase().replace(/,/g, '');
+  const sym = String(tick.symbol || "")
+    .toUpperCase()
+    .replace(/,/g, "");
 
   const cols = [
     numOrZero(tick.ts_ms),
@@ -65,11 +106,13 @@ export function formatTickCsvRow(tick) {
     cols.push(numOrZero(sell[i]?.price), numOrZero(sell[i]?.quantity));
   }
   cols.push(numOrZero(tick.oi_base), encodeExtras(tick.extras));
-  return cols.join(',');
+  return cols.join(",");
 }
 
 export function buildHeaderIndex(headerLine) {
-  const cols = String(headerLine || '').trim().split(',');
+  const cols = String(headerLine || "")
+    .trim()
+    .split(",");
   const map = new Map();
   cols.forEach((c, idx) => {
     if (c) map.set(c.trim(), idx);
@@ -78,8 +121,10 @@ export function buildHeaderIndex(headerLine) {
 }
 
 export function parseTickCsvRow(line, headerMap = null) {
-  const parts = String(line || '').trim().split(',');
-  if (parts.length < 32 || parts[0] === 'ts_ms') return null;
+  const parts = String(line || "")
+    .trim()
+    .split(",");
+  if (parts.length < 32 || parts[0] === "ts_ms") return null;
 
   const get = (name, fallbackIdx) => {
     const idx = headerMap ? headerMap.get(name) : fallbackIdx;
@@ -101,22 +146,22 @@ export function parseTickCsvRow(line, headerMap = null) {
   }
 
   const row = {
-    ts_ms: Number(get('ts_ms', 0)),
-    symbol: get('symbol', 1),
-    ltp: Number(get('ltp', 2)),
-    prev_close: Number(get('prev_close', 3)),
-    open: Number(get('open', 4)),
-    high: Number(get('high', 5)),
-    low: Number(get('low', 6)),
-    vtt: Number(get('vtt', 7)),
-    atp: Number(get('atp', 8)),
-    oi: Number(get('oi', 9)),
-    tbq: Number(get('tbq', 10)),
-    tsq: Number(get('tsq', 11)),
-    oi_base: Number(get('oi_base', 32) || 0),
+    ts_ms: Number(get("ts_ms", 0)),
+    symbol: get("symbol", 1),
+    ltp: Number(get("ltp", 2)),
+    prev_close: Number(get("prev_close", 3)),
+    open: Number(get("open", 4)),
+    high: Number(get("high", 5)),
+    low: Number(get("low", 6)),
+    vtt: Number(get("vtt", 7)),
+    atp: Number(get("atp", 8)),
+    oi: Number(get("oi", 9)),
+    tbq: Number(get("tbq", 10)),
+    tsq: Number(get("tsq", 11)),
+    oi_base: Number(get("oi_base", 32) || 0),
     depth: { buy, sell },
   };
-  const extras = decodeExtras(get('extras_json', 33));
+  const extras = decodeExtras(get("extras_json", 33));
   if (extras) row.extras = extras;
   return row;
 }
@@ -125,15 +170,16 @@ export function readTapeRows(filePath) {
   if (!fs.existsSync(filePath)) return [];
   const rawBuf = fs.readFileSync(filePath);
   if (!rawBuf.length) return [];
-  const text = rawBuf[0] === 0x1f && rawBuf[1] === 0x8b
-    ? zlib.gunzipSync(rawBuf).toString('utf8')
-    : rawBuf.toString('utf8');
+  const text =
+    rawBuf[0] === 0x1f && rawBuf[1] === 0x8b
+      ? zlib.gunzipSync(rawBuf).toString("utf8")
+      : rawBuf.toString("utf8");
 
   const rows = [];
   let headerMap = null;
   for (const line of text.split(/\r?\n/)) {
     if (!line) continue;
-    if (line.startsWith('ts_ms,')) {
+    if (line.startsWith("ts_ms,")) {
       headerMap = buildHeaderIndex(line);
       continue;
     }
@@ -155,6 +201,7 @@ export class TickRecorder {
     flushIntervalMs = 2000,
     enforceMarketHours = true,
     ignoreAutoRecord = false,
+    recordUntilHour = 12, // Record only until 12:00 PM IST
   } = {}) {
     this.tapesDir = tapesDir;
     this.configPath = configPath;
@@ -162,6 +209,7 @@ export class TickRecorder {
     this.flushIntervalMs = Math.max(100, Number(flushIntervalMs));
     this.enforceMarketHours = enforceMarketHours;
     this.ignoreAutoRecord = ignoreAutoRecord;
+    this.recordUntilHour = recordUntilHour;
 
     this.currentDate = null;
     this.gzipStream = null;
@@ -172,6 +220,10 @@ export class TickRecorder {
     this.lastTickAt = null;
     this.lastError = null;
     this._closingPromise = null;
+
+    // Recording tracker for gap detection and backfill
+    this.tracker = new RecordingTracker();
+    this.sessionActive = false;
   }
 
   getFilePath(dateStr = getISTParts().dateStr) {
@@ -193,10 +245,16 @@ export class TickRecorder {
     const filePath = this.getFilePath(dateStr);
     const exists = fs.existsSync(filePath) && fs.statSync(filePath).size > 0;
 
-    const fileStream = fs.createWriteStream(filePath, { flags: exists ? 'a' : 'w' });
+    const fileStream = fs.createWriteStream(filePath, {
+      flags: exists ? "a" : "w",
+    });
     const gzipStream = zlib.createGzip();
-    fileStream.on('error', (err) => { this.lastError = err.message; });
-    gzipStream.on('error', (err) => { this.lastError = err.message; });
+    fileStream.on("error", (err) => {
+      this.lastError = err.message;
+    });
+    gzipStream.on("error", (err) => {
+      this.lastError = err.message;
+    });
     gzipStream.pipe(fileStream);
 
     this.fileStream = fileStream;
@@ -219,7 +277,7 @@ export class TickRecorder {
       const tsMs = Number(tick.ts_ms) || Date.now();
       if (this.enforceMarketHours) {
         const status = getMarketStatus(new Date(tsMs));
-        if (status.phase !== 'LIVE') return false;
+        if (status.phase !== "LIVE") return false;
       }
 
       const dateStr = getISTParts(new Date(tsMs)).dateStr;
@@ -276,7 +334,7 @@ export class TickRecorder {
 
   _flushBufferToGzip() {
     if (this.buffer.length === 0 || !this.gzipStream) return;
-    const chunk = this.buffer.join('\n') + '\n';
+    const chunk = this.buffer.join("\n") + "\n";
     this.buffer.length = 0;
     this.gzipStream.write(chunk);
   }
@@ -302,12 +360,31 @@ export class TickRecorder {
     this.fileStream = null;
     this.currentDate = null;
 
-    this._closingPromise = new Promise((resolve) => {
-      const done = () => resolve();
-      fsStream.once('finish', done);
-      fsStream.once('error', done);
-      gz.once('error', done);
-      gz.end();
+    this._closingPromise = new Promise((resolve, reject) => {
+      let streamError = null;
+      const done = (err) => {
+        if (err) streamError = err;
+        // Wait for both streams to finish
+        setTimeout(() => {
+          if (streamError) {
+            this.lastError = `Stream close error: ${streamError.message}`;
+            reject(streamError);
+          } else {
+            resolve();
+          }
+        }, 100);
+      };
+
+      fsStream.once("finish", () => done());
+      fsStream.once("error", (err) => done(err));
+      gz.once("error", (err) => done(err));
+
+      // Ensure gzip is properly finalized before closing
+      gz.end(() => {
+        console.log(
+          `✓ Tape recording closed successfully for ${this.currentDate || "unknown date"}`,
+        );
+      });
     }).finally(() => {
       this._closingPromise = null;
     });
@@ -326,20 +403,35 @@ export class TickRecorder {
   }
 
   cleanup(retentionDays, nowMs = Date.now()) {
-    const days = retentionDays ?? loadReplayConfig(this.configPath).retentionDays ?? 60;
-    return cleanupOldFiles(this.tapesDir, days, '.csv.gz', nowMs);
+    const days =
+      retentionDays ?? loadReplayConfig(this.configPath).retentionDays ?? 60;
+    return cleanupOldFiles(this.tapesDir, days, ".csv.gz", nowMs);
   }
 
   status() {
     const cfg = loadReplayConfig(this.configPath);
+    const currentStatus = this.currentDate
+      ? this.tracker.getStatus(this.currentDate)
+      : null;
+
     return {
       autoRecord: cfg.autoRecord !== false,
       retentionDays: cfg.retentionDays ?? 60,
+      recordUntilHour: this.recordUntilHour,
       currentDate: this.currentDate,
+      sessionActive: this.sessionActive,
       recordedCount: this.recordedCount,
       lastTickAt: this.lastTickAt,
       lastError: this.lastError,
       tapesCount: this.listDates().length,
+      currentSession: currentStatus,
     };
+  }
+
+  /**
+   * Get recording tracker for gap analysis
+   */
+  getTracker() {
+    return this.tracker;
   }
 }

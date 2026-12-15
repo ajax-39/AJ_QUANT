@@ -20,7 +20,8 @@ import { UpstoxAuth } from "./upstox-auth.mjs";
 import { UpstoxInstrumentMapper } from "./upstox-instruments.mjs";
 import { UpstoxProvider } from "./upstox.mjs";
 import { UpstoxLiveFeed } from "./upstox-ws.mjs";
-import { TickRecorder } from "./replay/tick-recorder.mjs";
+import { MarketHub } from "./market-hub.mjs";
+import { TickRecorder } from "./replay/tick-recorder-plain-csv.mjs";
 import { BaselineRecorder } from "./replay/baseline-recorder.mjs";
 import { createReplayApi } from "./replay/replay-api.mjs";
 import { sendJson, sendBytes } from "./http-response.mjs";
@@ -48,6 +49,11 @@ export function createUtilityApi(
   market,
   cacheDir,
   {
+    hub: providedHub = null,
+    upstoxAuth: providedUpstoxAuth = null,
+    upstoxMapper: providedUpstoxMapper = null,
+    upstoxProvider: providedUpstoxProvider = null,
+    upstoxLiveFeed: providedUpstoxLiveFeed = null,
     authorizeWrite,
     authorizeUserWrite = authorizeWrite,
     onMarketAnalysis,
@@ -70,49 +76,70 @@ export function createUtilityApi(
           fetchChart: fetchYahooChart,
           normalize: normalizeYahooStock,
         });
-  const upstoxAuth = new UpstoxAuth({
-    credentialsDir: path.join(cacheDir, "credentials"),
-  });
-  const upstoxMapper = new UpstoxInstrumentMapper({
-    cacheDir: path.join(cacheDir, "providers", "upstox"),
-  });
-  const upstoxProvider = new UpstoxProvider({
-    auth: upstoxAuth,
-    mapper: upstoxMapper,
-  });
+  const upstoxAuth =
+    providedUpstoxAuth ||
+    new UpstoxAuth({
+      credentialsDir: path.join(cacheDir, "credentials"),
+    });
+  const upstoxMapper =
+    providedUpstoxMapper ||
+    new UpstoxInstrumentMapper({
+      cacheDir: path.join(cacheDir, "providers", "upstox"),
+    });
+  const upstoxProvider =
+    providedUpstoxProvider ||
+    new UpstoxProvider({
+      auth: upstoxAuth,
+      mapper: upstoxMapper,
+    });
   const tickRecorder = new TickRecorder();
   const baselineRecorder = new BaselineRecorder();
   const replayApi = createReplayApi({ market, tickRecorder, baselineRecorder });
-  const upstoxLiveFeed = new UpstoxLiveFeed({
-    auth: upstoxAuth,
-    mapper: upstoxMapper,
-    onUpdates: (updates) => {
-      market.applyLiveUpdates(updates);
-      for (const u of updates) {
-        if (u.isIndex && u.symbol === "NIFTY") benchmark.applyLiveBar(u.bar);
-      }
-      try {
-        tickRecorder.recordUpdates(updates);
-      } catch {
-        // Replay recording errors must never disturb live market updates
-      }
-    },
+  const upstoxLiveFeed =
+    providedUpstoxLiveFeed ||
+    new UpstoxLiveFeed({
+      auth: upstoxAuth,
+      mapper: upstoxMapper,
+    });
+  const hub = (
+    providedHub ||
+    new MarketHub({
+      market,
+      benchmark,
+      liveFeed:
+        market.providerId === "upstox" ? upstoxLiveFeed : market.liveFeed,
+    })
+  )
+    .setBenchmark(benchmark)
+    .bind();
+  hub.on("live_ticks", (updates) => {
+    try {
+      tickRecorder.recordUpdates(updates);
+    } catch {
+      // Replay recording errors must never disturb live market updates
+    }
   });
   if (market.providerId === "upstox") {
     benchmark.setProvider(upstoxProvider);
     market.liveFeed = upstoxLiveFeed;
-    upstoxLiveFeed.start(market.universe.map((d) => d[0])).catch(() => {});
+    hub.startLiveFeed().catch(() => {});
   }
-  market.ready.then(() => {
-    try {
-      baselineRecorder.observeMarket(market, upstoxMapper, benchmark);
-    } catch {
-      // Isolated
-    }
-  }).catch(() => {});
-  process.once("SIGINT", () => { tickRecorder.close().catch(() => {}); });
-  process.once("SIGTERM", () => { tickRecorder.close().catch(() => {}); });
-  market.onSnapshot = async (snapshot) => {
+  market.ready
+    .then(() => {
+      try {
+        baselineRecorder.observeMarket(market, upstoxMapper, benchmark);
+      } catch {
+        // Isolated
+      }
+    })
+    .catch(() => {});
+  process.once("SIGINT", () => {
+    tickRecorder.close().catch(() => {});
+  });
+  process.once("SIGTERM", () => {
+    tickRecorder.close().catch(() => {});
+  });
+  hub.onSnapshotPersist(async (snapshot) => {
     try {
       baselineRecorder.observeMarket(market, upstoxMapper, benchmark);
     } catch {
@@ -145,7 +172,7 @@ export function createUtilityApi(
           : [],
       ),
     );
-  };
+  });
   const options = (url) => {
     const q = url.searchParams,
       result = { window: q.get("window") || "day" };
@@ -313,9 +340,7 @@ export function createUtilityApi(
               ? await upstoxAuth.clear()
               : await upstoxAuth.save(input);
           if (market.providerId === "upstox" && upstoxAuth.isConnected()) {
-            upstoxLiveFeed
-              .start(market.universe.map((d) => d[0]))
-              .catch(() => {});
+            hub.startLiveFeed().catch(() => {});
           }
           await sendJson(req, res, status);
         } else await sendJson(req, res, upstoxAuth.status());
@@ -341,23 +366,22 @@ export function createUtilityApi(
         if (!["yahoo", "upstox"].includes(target))
           throw fail("Choose yahoo or upstox.", 400);
         if (target === "upstox") {
-          await market.setProvider(upstoxProvider, {
+          await hub.switchProvider(upstoxProvider, {
             liveFeed: upstoxLiveFeed,
+            benchmarkProvider: upstoxProvider,
+            refresh: true,
           });
-          benchmark.setProvider(upstoxProvider);
-          market.refresh().catch(() => {});
-          upstoxLiveFeed
-            .start(market.universe.map((d) => d[0]))
-            .catch(() => {});
         } else {
-          await market.setProvider(yahooProvider, { liveFeed: null });
-          benchmark.setProvider(null);
-          market.ensureFresh().catch(() => {});
+          await hub.switchProvider(yahooProvider, {
+            liveFeed: null,
+            benchmarkProvider: null,
+            ensureFresh: true,
+          });
         }
         await sendJson(req, res, {
           activeCandles: market.providerId,
           activeCandlesName: market.provider.descriptor.name,
-          status: market.status(),
+          status: hub.getStatus(),
         });
         return true;
       }

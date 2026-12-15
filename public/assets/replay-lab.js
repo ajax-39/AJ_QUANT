@@ -1,15 +1,37 @@
-/* Replay Lab UI Controller — completely isolated from live MarketService polling */
+/* Replay Lab UI Controller — AJAX_QUANT pattern with Bullish/Bearish split columns */
 
 const METRICS = [
-  { id: 'change', label: 'Chg%', def: true, val: (s) => fmtPct(s.change) },
-  { id: 'dirStr', label: 'Dir Str', def: true, val: (s) => (s.directionalStrength != null ? num(s.directionalStrength, 2) + 'x' : '—') },
-  { id: 'eff', label: 'Eff (ER)', def: true, val: (s) => num(s.efficiency, 2) },
-  { id: 'rvol', label: 'Rel Vol', def: true, val: (s) => num(s.relativeVolume, 2) + 'x' },
-  { id: 'zone', label: 'OB Zone', def: true, val: (s) => (s.zone ? `${num(s.zone.low, 1)}–${num(s.zone.high, 1)}` : 'No OB') },
-  { id: 'price', label: 'LTP', def: false, val: (s) => '₹' + num(s.price, 2) },
-  { id: 'vwap', label: 'VWAP', def: false, val: (s) => '₹' + num(s.vwap, 2) },
-  { id: 'atr', label: 'ATR', def: false, val: (s) => num(s.atr, 2) },
-  { id: 'rr', label: 'R:R', def: false, val: (s) => (s.rr ? num(s.rr, 1) + 'x' : '—') },
+  { id: "change", label: "Chg%", def: true, val: (s) => fmtPct(s.change) },
+  {
+    id: "dirStr",
+    label: "Dir Str",
+    def: true,
+    val: (s) =>
+      s.directionalStrength != null ? num(s.directionalStrength, 2) + "x" : "—",
+  },
+  { id: "eff", label: "Eff (ER)", def: true, val: (s) => num(s.efficiency, 2) },
+  {
+    id: "rvol",
+    label: "Rel Vol",
+    def: true,
+    val: (s) => num(s.relativeVolume, 2) + "x",
+  },
+  {
+    id: "zone",
+    label: "OB Zone",
+    def: true,
+    val: (s) =>
+      s.zone ? `${num(s.zone.low, 1)}–${num(s.zone.high, 1)}` : "No OB",
+  },
+  { id: "price", label: "LTP", def: false, val: (s) => "₹" + num(s.price, 2) },
+  { id: "vwap", label: "VWAP", def: false, val: (s) => "₹" + num(s.vwap, 2) },
+  { id: "atr", label: "ATR", def: false, val: (s) => num(s.atr, 2) },
+  {
+    id: "rr",
+    label: "R:R",
+    def: false,
+    val: (s) => (s.rr ? num(s.rr, 1) + "x" : "—"),
+  },
 ];
 
 const state = {
@@ -20,17 +42,19 @@ const state = {
   storage: { mb: 0, tapeFiles: 0, baselineFiles: 0 },
   recorder: null,
   loaded: false,
-  date: '',
+  date: "",
   checkpoints: [],
   currentIndex: 0,
   playing: false,
   playTimer: null,
   speed: 10,
-  directionFilter: 'all',
-  search: '',
+  limit: 5,
+  search: "",
   lastResult: null,
   prevRanks: { bull: {}, bear: {} },
-  selectedMetrics: Object.fromEntries(METRICS.map((m) => [m.id, m.def])),
+  selectedMetrics: METRICS.filter((m) => m.def)
+    .slice(0, 5)
+    .map((m) => m.id),
   audit: null,
 };
 
@@ -39,31 +63,35 @@ function $(id) {
 }
 
 function esc(s) {
-  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;',
-  }[c]));
+  return String(s == null ? "" : s).replace(
+    /[&<>"']/g,
+    (c) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[c],
+  );
 }
 
 function num(v, d = 2) {
   const n = Number(v);
-  return Number.isFinite(n) ? n.toFixed(d) : '—';
+  return Number.isFinite(n) ? n.toFixed(d) : "—";
 }
 
 function fmtPct(v) {
-  if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
   const n = Number(v);
-  const cls = n >= 0 ? 'replay-bull-txt' : 'replay-bear-txt';
-  return `<span class="${cls}">${n >= 0 ? '+' : ''}${n.toFixed(2)}%</span>`;
+  const cls = n >= 0 ? "replay-bull-txt" : "replay-bear-txt";
+  return `<span class="${cls}">${n >= 0 ? "+" : ""}${n.toFixed(2)}%</span>`;
 }
 
 async function apiJson(url, opts = {}) {
   const res = await fetch(url, {
-    credentials: 'same-origin',
-    headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
+    credentials: "same-origin",
+    headers: opts.body ? { "Content-Type": "application/json" } : undefined,
     ...opts,
   });
   const data = await res.json().catch(() => ({}));
@@ -72,7 +100,7 @@ async function apiJson(url, opts = {}) {
 }
 
 function renderShell() {
-  const root = $('replay-view');
+  const root = $("replay-view");
   if (!root || state.mounted) return;
   state.mounted = true;
 
@@ -95,10 +123,23 @@ function renderShell() {
         </div>
         <div class="replay-toolbar-spacer"></div>
         <div class="replay-toolbar-group">
-          <button id="rl-preview-board" class="replay-btn" type="button" disabled title="Inspect this checkpoint in Order Blocks view">Inspect in Order Blocks</button>
-          <button id="rl-preview-terminal" class="replay-btn" type="button" disabled title="Inspect this checkpoint in Terminal view">Inspect in Terminal</button>
-          <button id="rl-audit-btn" class="replay-btn" type="button" disabled>Run 5-Min Full-Day Audit</button>
+          <span class="replay-label">Engine</span>
+          <select id="rl-engine" class="replay-select">
+            <option value="orderblock">OrderBlock</option>
+          </select>
+          <span class="replay-label">Show</span>
+          <select id="rl-limit" class="replay-select">
+            <option value="5" selected>Top 5</option>
+            <option value="10">Top 10</option>
+            <option value="20">Top 20</option>
+          </select>
+          <button id="rl-metrics-btn" class="replay-btn" type="button">Customize 5 Params</button>
         </div>
+      </div>
+
+      <div id="rl-metrics-panel" class="replay-metrics-panel" hidden>
+        <strong style="font-size:11px;color:var(--muted);margin-right:8px;">OrderBlock Params (pick 5):</strong>
+        <div id="rl-metrics-chips" class="replay-metrics-chips"></div>
       </div>
 
       <div class="replay-scrubber-bar">
@@ -128,16 +169,14 @@ function renderShell() {
 
       <div class="replay-filter-bar">
         <div class="replay-toolbar-group">
-          <span class="replay-label">Side</span>
-          <select id="rl-dir-filter" class="replay-select">
-            <option value="all">All (Bull &amp; Bear)</option>
-            <option value="bullish">Bullish Only</option>
-            <option value="bearish">Bearish Only</option>
-          </select>
           <input id="rl-search" class="replay-input" type="search" placeholder="Filter symbol..." />
         </div>
         <div class="replay-toolbar-spacer"></div>
-        <div id="rl-metrics-bar" class="replay-metrics-bar"></div>
+        <div class="replay-toolbar-group">
+          <button id="rl-preview-board" class="replay-btn" type="button" disabled title="Inspect this checkpoint in Order Blocks view">Inspect in Order Blocks</button>
+          <button id="rl-preview-terminal" class="replay-btn" type="button" disabled title="Inspect this checkpoint in Terminal view">Inspect in Terminal</button>
+          <button id="rl-audit-btn" class="replay-btn" type="button" disabled>Run 5-Min Full-Day Audit</button>
+        </div>
       </div>
 
       <div id="rl-boards-area" class="replay-boards-grid">
@@ -157,30 +196,48 @@ function renderShell() {
 }
 
 function renderMetricToggles() {
-  const bar = $('rl-metrics-bar');
-  if (!bar) return;
-  bar.innerHTML = '<span class="replay-label">Columns:</span>' + METRICS.map((m) => `
-    <label class="replay-metric-chip">
-      <input type="checkbox" data-metric="${m.id}" ${state.selectedMetrics[m.id] ? 'checked' : ''} />
-      <span>${esc(m.label)}</span>
-    </label>
-  `).join('');
+  const chips = $("rl-metrics-chips");
+  if (!chips) return;
 
-  bar.querySelectorAll('input[data-metric]').forEach((cb) => {
-    cb.addEventListener('change', () => {
-      state.selectedMetrics[cb.dataset.metric] = cb.checked;
-      renderBoards();
+  const activeIds = state.selectedMetrics;
+  chips.innerHTML = METRICS.map((m) => {
+    const on = activeIds.includes(m.id);
+    return `<label class="replay-metric-chip ${on ? "active" : ""}">
+      <input type="checkbox" data-metric="${m.id}" ${on ? "checked" : ""} />
+      <span>${esc(m.label)}</span>
+    </label>`;
+  }).join("");
+
+  chips.querySelectorAll("input[data-metric]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const id = cb.dataset.metric;
+      let newList = state.selectedMetrics.slice();
+      const idx = newList.indexOf(id);
+
+      if (idx !== -1) {
+        // Deselect: but keep at least 1 metric
+        if (newList.length <= 1) return;
+        newList.splice(idx, 1);
+      } else {
+        // Select: max 5 metrics
+        if (newList.length >= 5) newList.shift();
+        newList.push(id);
+      }
+
+      state.selectedMetrics = newList;
+      renderMetricToggles();
+      if (state.lastResult) renderBoards();
     });
   });
 }
 
 function bindEvents() {
-  $('rl-refresh-dates')?.addEventListener('click', refreshMetadata);
-  $('rl-load-btn')?.addEventListener('click', loadSelectedTape);
-  $('rl-autorecord')?.addEventListener('change', async (e) => {
+  $("rl-refresh-dates")?.addEventListener("click", refreshMetadata);
+  $("rl-load-btn")?.addEventListener("click", loadSelectedTape);
+  $("rl-autorecord")?.addEventListener("change", async (e) => {
     try {
-      const res = await apiJson('/api/replay/config', {
-        method: 'POST',
+      const res = await apiJson("/api/replay/config", {
+        method: "POST",
         body: JSON.stringify({ autoRecord: e.target.checked }),
       });
       state.config = res.config;
@@ -190,13 +247,21 @@ function bindEvents() {
     }
   });
 
-  $('rl-reset-btn')?.addEventListener('click', () => stepTo(0));
-  $('rl-prev-btn')?.addEventListener('click', () => stepTo(Math.max(0, state.currentIndex - 1)));
-  $('rl-next-btn')?.addEventListener('click', () => stepTo(Math.min(state.checkpoints.length - 1, state.currentIndex + 1)));
-  $('rl-end-btn')?.addEventListener('click', () => stepTo(state.checkpoints.length - 1));
-  $('rl-play-btn')?.addEventListener('click', togglePlay);
-  $('rl-slider')?.addEventListener('change', (e) => stepTo(Number(e.target.value)));
-  $('rl-speed')?.addEventListener('change', (e) => {
+  $("rl-reset-btn")?.addEventListener("click", () => stepTo(0));
+  $("rl-prev-btn")?.addEventListener("click", () =>
+    stepTo(Math.max(0, state.currentIndex - 1)),
+  );
+  $("rl-next-btn")?.addEventListener("click", () =>
+    stepTo(Math.min(state.checkpoints.length - 1, state.currentIndex + 1)),
+  );
+  $("rl-end-btn")?.addEventListener("click", () =>
+    stepTo(state.checkpoints.length - 1),
+  );
+  $("rl-play-btn")?.addEventListener("click", togglePlay);
+  $("rl-slider")?.addEventListener("change", (e) =>
+    stepTo(Number(e.target.value)),
+  );
+  $("rl-speed")?.addEventListener("change", (e) => {
     state.speed = Number(e.target.value || 10);
     if (state.playing) {
       pausePlay();
@@ -204,79 +269,107 @@ function bindEvents() {
     }
   });
 
-  $('rl-dir-filter')?.addEventListener('change', (e) => {
-    state.directionFilter = e.target.value;
-    renderBoards();
-  });
-  $('rl-search')?.addEventListener('input', (e) => {
-    state.search = e.target.value.trim().toUpperCase();
-    renderBoards();
+  $("rl-limit")?.addEventListener("change", (e) => {
+    state.limit = Number(e.target.value || 5);
+    if (state.lastResult) renderBoards();
   });
 
-  $('rl-audit-btn')?.addEventListener('click', runFullDayAudit);
-  $('rl-preview-board')?.addEventListener('click', () => previewInWorkspace('orderblocks'));
-  $('rl-preview-terminal')?.addEventListener('click', () => previewInWorkspace('terminal'));
+  $("rl-search")?.addEventListener("input", (e) => {
+    state.search = e.target.value.trim().toUpperCase();
+    if (state.lastResult) renderBoards();
+  });
+
+  $("rl-metrics-btn")?.addEventListener("click", () => {
+    const panel = $("rl-metrics-panel");
+    if (panel) panel.hidden = !panel.hidden;
+  });
+
+  $("rl-audit-btn")?.addEventListener("click", runFullDayAudit);
+  $("rl-preview-board")?.addEventListener("click", () =>
+    previewInWorkspace("orderblocks"),
+  );
+  $("rl-preview-terminal")?.addEventListener("click", () =>
+    previewInWorkspace("terminal"),
+  );
 }
 
 async function refreshMetadata() {
   try {
     const [datesRes, statusRes] = await Promise.all([
-      apiJson('/api/replay/dates'),
-      apiJson('/api/replay/status'),
+      apiJson("/api/replay/dates"),
+      apiJson("/api/replay/status"),
     ]);
     state.dates = datesRes.tapes || [];
     state.baselines = datesRes.baselines || [];
     state.config = datesRes.config || { autoRecord: true };
-    state.storage = datesRes.storage || { mb: 0, tapeFiles: 0, baselineFiles: 0 };
+    state.storage = datesRes.storage || {
+      mb: 0,
+      tapeFiles: 0,
+      baselineFiles: 0,
+    };
     state.recorder = statusRes.recorder || null;
 
-    const sel = $('rl-date-select');
+    const sel = $("rl-date-select");
     if (sel) {
       const prev = sel.value;
       if (state.dates.length === 0) {
         sel.innerHTML = '<option value="">No recorded tapes yet</option>';
       } else {
-        sel.innerHTML = state.dates.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
+        sel.innerHTML = state.dates
+          .map((d) => `<option value="${esc(d)}">${esc(d)}</option>`)
+          .join("");
         if (prev && state.dates.includes(prev)) sel.value = prev;
       }
     }
 
-    const autoCb = $('rl-autorecord');
+    const autoCb = $("rl-autorecord");
     if (autoCb) autoCb.checked = state.config.autoRecord !== false;
 
-    const recBadge = $('rl-rec-badge');
+    const recBadge = $("rl-rec-badge");
     if (recBadge && state.recorder) {
       const count = state.recorder.recordedCount || 0;
       const on = state.recorder.autoRecord !== false;
-      recBadge.className = `replay-pill ${on ? 'ok' : 'warn'}`;
-      recBadge.textContent = on ? `Recording ON (${count.toLocaleString()} ticks)` : 'Recording OFF';
+      recBadge.className = `replay-pill ${on ? "ok" : "warn"}`;
+      recBadge.textContent = on
+        ? `Recording ON (${count.toLocaleString()} ticks)`
+        : "Recording OFF";
     }
 
-    const storeBadge = $('rl-storage-badge');
+    const storeBadge = $("rl-storage-badge");
     if (storeBadge) {
       storeBadge.textContent = `${state.storage.mb} MB · ${state.storage.tapeFiles} tapes`;
     }
   } catch (err) {
-    console.warn('Replay metadata refresh failed:', err);
+    console.warn("Replay metadata refresh failed:", err);
   }
 }
 
 function setControlsEnabled(enabled) {
-  ['rl-reset-btn', 'rl-prev-btn', 'rl-play-btn', 'rl-next-btn', 'rl-end-btn', 'rl-slider', 'rl-audit-btn', 'rl-preview-board', 'rl-preview-terminal'].forEach((id) => {
+  [
+    "rl-reset-btn",
+    "rl-prev-btn",
+    "rl-play-btn",
+    "rl-next-btn",
+    "rl-end-btn",
+    "rl-slider",
+    "rl-audit-btn",
+    "rl-preview-board",
+    "rl-preview-terminal",
+  ].forEach((id) => {
     const el = $(id);
     if (el) el.disabled = !enabled;
   });
 }
 
 async function loadSelectedTape() {
-  const date = $('rl-date-select')?.value;
+  const date = $("rl-date-select")?.value;
   if (!date) return;
   pausePlay();
-  const btn = $('rl-load-btn');
+  const btn = $("rl-load-btn");
   if (btn) btn.disabled = true;
   try {
-    const res = await apiJson('/api/replay/load', {
-      method: 'POST',
+    const res = await apiJson("/api/replay/load", {
+      method: "POST",
       body: JSON.stringify({ date }),
     });
     state.loaded = true;
@@ -285,9 +378,9 @@ async function loadSelectedTape() {
     state.currentIndex = 0;
     state.prevRanks = { bull: {}, bear: {} };
     state.audit = null;
-    if ($('rl-audit-area')) $('rl-audit-area').hidden = true;
+    if ($("rl-audit-area")) $("rl-audit-area").hidden = true;
 
-    const slider = $('rl-slider');
+    const slider = $("rl-slider");
     if (slider) {
       slider.min = 0;
       slider.max = Math.max(0, state.checkpoints.length - 1);
@@ -304,19 +397,24 @@ async function loadSelectedTape() {
 
 async function stepTo(index) {
   if (!state.loaded) return;
-  const targetIdx = Math.max(0, Math.min(state.checkpoints.length - 1, Number(index)));
+  const targetIdx = Math.max(
+    0,
+    Math.min(state.checkpoints.length - 1, Number(index)),
+  );
   try {
-    const res = await apiJson('/api/replay/step', {
-      method: 'POST',
-      body: JSON.stringify({ checkpoint: targetIdx, window: 'day' }),
+    const res = await apiJson("/api/replay/step", {
+      method: "POST",
+      body: JSON.stringify({ checkpoint: targetIdx, window: "day" }),
     });
     state.currentIndex = res.checkpointIdx;
     state.lastResult = res;
 
-    if ($('rl-slider')) $('rl-slider').value = state.currentIndex;
-    if ($('rl-time-badge')) $('rl-time-badge').textContent = `${res.checkpoint.hhmm} IST`;
-    if ($('rl-tick-counter')) {
-      $('rl-tick-counter').textContent = `${(res.ticksProcessed || 0).toLocaleString()} / ${(res.totalTicks || 0).toLocaleString()} ticks`;
+    if ($("rl-slider")) $("rl-slider").value = state.currentIndex;
+    if ($("rl-time-badge"))
+      $("rl-time-badge").textContent = `${res.checkpoint.hhmm} IST`;
+    if ($("rl-tick-counter")) {
+      $("rl-tick-counter").textContent =
+        `${(res.ticksProcessed || 0).toLocaleString()} / ${(res.totalTicks || 0).toLocaleString()} ticks`;
     }
 
     renderBoards();
@@ -334,7 +432,7 @@ function togglePlay() {
 function startPlay() {
   if (!state.loaded || state.playing) return;
   state.playing = true;
-  if ($('rl-play-btn')) $('rl-play-btn').textContent = '⏸ Pause';
+  if ($("rl-play-btn")) $("rl-play-btn").textContent = "⏸ Pause";
 
   const intervalMs = Math.max(80, Math.round(3000 / Math.max(1, state.speed)));
   const tick = async () => {
@@ -356,58 +454,94 @@ function pausePlay() {
   state.playing = false;
   clearTimeout(state.playTimer);
   state.playTimer = null;
-  if ($('rl-play-btn')) $('rl-play-btn').textContent = '▶ Play';
+  if ($("rl-play-btn")) $("rl-play-btn").textContent = "▶ Play";
 }
 
 function renderBoards() {
-  const area = $('rl-boards-area');
+  const area = $("rl-boards-area");
   if (!area || !state.lastResult?.board) return;
 
-  const stocks = (state.lastResult.board.stocks || []).filter((s) => s.analysis?.available);
-  const filtered = state.search ? stocks.filter((s) => s.symbol.includes(state.search)) : stocks;
+  const stocks = (state.lastResult.board.stocks || []).filter(
+    (s) => s.analysis?.available,
+  );
+  const filtered = state.search
+    ? stocks.filter((s) => s.symbol.includes(state.search))
+    : stocks;
 
   const bull = filtered
-    .filter((s) => s.direction === 'bullish')
-    .sort((a, b) => (a.rank || 999) - (b.rank || 999) || (b.score || 0) - (a.score || 0));
+    .filter((s) => s.direction === "bullish")
+    .sort(
+      (a, b) =>
+        (a.rank || 999) - (b.rank || 999) || (b.score || 0) - (a.score || 0),
+    )
+    .slice(0, state.limit);
+
   const bear = filtered
-    .filter((s) => s.direction === 'bearish')
-    .sort((a, b) => (a.rank || 999) - (b.rank || 999) || (b.score || 0) - (a.score || 0));
+    .filter((s) => s.direction === "bearish")
+    .sort(
+      (a, b) =>
+        (a.rank || 999) - (b.rank || 999) || (b.score || 0) - (a.score || 0),
+    )
+    .slice(0, state.limit);
 
-  const cols = METRICS.filter((m) => state.selectedMetrics[m.id]);
+  const cols = METRICS.filter((m) => state.selectedMetrics.includes(m.id));
 
-  const buildTable = (list, side) => {
+  const buildCard = (list, side) => {
     const prevMap = state.prevRanks[side] || {};
     const nextMap = {};
-    list.forEach((s, idx) => { nextMap[s.symbol] = idx + 1; });
+    list.forEach((s, idx) => {
+      nextMap[s.symbol] = idx + 1;
+    });
 
-    const rowsHtml = list.length === 0
-      ? `<tr><td colspan="${cols.length + 3}" class="replay-empty">No ${side} signals at this checkpoint.</td></tr>`
-      : list.map((s, idx) => {
-          const rank = idx + 1;
-          const prev = prevMap[s.symbol];
-          let delta = '';
-          if (prev != null && prev !== rank) {
-            delta = prev > rank
-              ? `<span class="replay-rank-delta replay-bull-txt">▲${prev - rank}</span>`
-              : `<span class="replay-rank-delta replay-bear-txt">▼${rank - prev}</span>`;
-          }
-          return `
+    const rowsHtml =
+      list.length === 0
+        ? `<tr><td colspan="${cols.length + 3}" class="replay-empty">No ${side === "bull" ? "bullish" : "bearish"} signals at this checkpoint.</td></tr>`
+        : list
+            .map((s, idx) => {
+              const rank = idx + 1;
+              const prev = prevMap[s.symbol];
+              let delta = "";
+
+              if (Object.keys(prevMap).length === 0) {
+                // First checkpoint - show equals
+                delta = `<span class="replay-rank-delta" style="color:var(--muted)">=</span>`;
+              } else if (prev == null) {
+                // New entry
+                delta = `<span class="replay-rank-delta" style="color:#06b6d4;background:rgba(6,182,212,0.15);padding:2px 6px;border-radius:4px;font-size:10px;">NEW</span>`;
+              } else if (prev > rank) {
+                // Moved up
+                delta = `<span class="replay-rank-delta replay-bull-txt">▲${prev - rank}</span>`;
+              } else if (prev < rank) {
+                // Moved down
+                delta = `<span class="replay-rank-delta replay-bear-txt">▼${rank - prev}</span>`;
+              } else {
+                // Same position
+                delta = `<span class="replay-rank-delta" style="color:var(--muted)">=</span>`;
+              }
+
+              return `
             <tr data-replay-sym="${esc(s.symbol)}">
-              <td>${rank}${delta}</td>
+              <td><strong>${rank}</strong> ${delta}</td>
               <td><strong>${esc(s.symbol)}</strong></td>
               <td>${num(s.score, 1)}</td>
-              ${cols.map((m) => `<td>${m.val(s)}</td>`).join('')}
+              ${cols.map((m) => `<td>${m.val(s)}</td>`).join("")}
             </tr>
           `;
-        }).join('');
+            })
+            .join("");
 
     state.prevRanks[side] = nextMap;
+
+    const sideLabel = side === "bull" ? "Bullish Leaders" : "Bearish Leaders";
+    const totalCount = filtered.filter(
+      (s) => s.direction === (side === "bull" ? "bullish" : "bearish"),
+    ).length;
 
     return `
       <div class="replay-board-card">
         <div class="replay-board-header ${side}">
-          <span>${side === 'bull' ? '▲ Bullish Leaders' : '▼ Bearish Leaders'} (${list.length})</span>
-          <span class="replay-pill">${esc(state.lastResult.checkpoint.hhmm)} IST</span>
+          <span>${side === "bull" ? "▲" : "▼"} ${sideLabel}</span>
+          <span class="replay-pill">Showing ${list.length} of ${totalCount}</span>
         </div>
         <div class="replay-table-wrap">
           <table class="replay-table">
@@ -416,7 +550,7 @@ function renderBoards() {
                 <th>#</th>
                 <th>Symbol</th>
                 <th>Score</th>
-                ${cols.map((m) => `<th>${esc(m.label)}</th>`).join('')}
+                ${cols.map((m) => `<th>${esc(m.label)}</th>`).join("")}
               </tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
@@ -426,34 +560,33 @@ function renderBoards() {
     `;
   };
 
-  let html = '';
-  if (state.directionFilter === 'all' || state.directionFilter === 'bullish') {
-    html += buildTable(bull, 'bull');
-  }
-  if (state.directionFilter === 'all' || state.directionFilter === 'bearish') {
-    html += buildTable(bear, 'bear');
-  }
-  area.innerHTML = html;
+  area.innerHTML = buildCard(bull, "bull") + buildCard(bear, "bear");
 
-  area.querySelectorAll('tr[data-replay-sym]').forEach((tr) => {
-    tr.addEventListener('click', () => inspectReplaySymbol(tr.dataset.replaySym));
+  area.querySelectorAll("tr[data-replay-sym]").forEach((tr) => {
+    tr.addEventListener("click", () =>
+      inspectReplaySymbol(tr.dataset.replaySym),
+    );
   });
 }
 
 async function inspectReplaySymbol(symbol) {
   if (!state.lastResult?.board) return;
   try {
-    const detail = await apiJson(`/api/replay/detail?symbol=${encodeURIComponent(symbol)}&window=day`);
-    window.dispatchEvent(new CustomEvent('orderbook-replay-inspect', {
-      detail: {
-        mode: 'stock',
-        symbol,
-        stockDetail: detail,
-        board: state.lastResult.board,
-        date: state.date,
-        hhmm: state.lastResult.checkpoint.hhmm,
-      },
-    }));
+    const detail = await apiJson(
+      `/api/replay/detail?symbol=${encodeURIComponent(symbol)}&window=day`,
+    );
+    window.dispatchEvent(
+      new CustomEvent("orderbook-replay-inspect", {
+        detail: {
+          mode: "stock",
+          symbol,
+          stockDetail: detail,
+          board: state.lastResult.board,
+          date: state.date,
+          hhmm: state.lastResult.checkpoint.hhmm,
+        },
+      }),
+    );
   } catch (err) {
     alert(err.message);
   }
@@ -461,29 +594,31 @@ async function inspectReplaySymbol(symbol) {
 
 function previewInWorkspace(targetView) {
   if (!state.lastResult?.board) return;
-  window.dispatchEvent(new CustomEvent('orderbook-replay-inspect', {
-    detail: {
-      mode: 'board',
-      targetView,
-      board: state.lastResult.board,
-      date: state.date,
-      hhmm: state.lastResult.checkpoint.hhmm,
-    },
-  }));
+  window.dispatchEvent(
+    new CustomEvent("orderbook-replay-inspect", {
+      detail: {
+        mode: "board",
+        targetView,
+        board: state.lastResult.board,
+        date: state.date,
+        hhmm: state.lastResult.checkpoint.hhmm,
+      },
+    }),
+  );
 }
 
 async function runFullDayAudit() {
   if (!state.loaded) return;
-  const btn = $('rl-audit-btn');
-  const card = $('rl-audit-area');
+  const btn = $("rl-audit-btn");
+  const card = $("rl-audit-area");
   if (btn) {
     btn.disabled = true;
-    btn.textContent = 'Running Audit...';
+    btn.textContent = "Running Audit...";
   }
   try {
-    const res = await apiJson('/api/replay/audit', {
-      method: 'POST',
-      body: JSON.stringify({ window: 'day' }),
+    const res = await apiJson("/api/replay/audit", {
+      method: "POST",
+      body: JSON.stringify({ window: "day" }),
     });
     state.audit = res;
     renderAudit(res);
@@ -493,13 +628,13 @@ async function runFullDayAudit() {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = 'Run 5-Min Full-Day Audit';
+      btn.textContent = "Run 5-Min Full-Day Audit";
     }
   }
 }
 
 function renderAudit(audit) {
-  const card = $('rl-audit-area');
+  const card = $("rl-audit-area");
   if (!card || !audit) return;
   const sum = audit.summary?.orderblock || {};
   const records = audit.records || [];
@@ -510,7 +645,7 @@ function renderAudit(audit) {
       <span class="replay-pill">${records.length} Top-3 picks evaluated</span>
     </div>
     <div class="replay-kpi-row">
-      <div class="replay-kpi-box"><div class="k-label">Close Win Rate</div><div class="k-val">${sum.winRateClose != null ? sum.winRateClose + '%' : '—'}</div></div>
+      <div class="replay-kpi-box"><div class="k-label">Close Win Rate</div><div class="k-val">${sum.winRateClose != null ? sum.winRateClose + "%" : "—"}</div></div>
       <div class="replay-kpi-box"><div class="k-label">Avg +15m</div><div class="k-val">${fmtPct(sum.avgRet15m)}</div></div>
       <div class="replay-kpi-box"><div class="k-label">Avg +30m</div><div class="k-val">${fmtPct(sum.avgRet30m)}</div></div>
       <div class="replay-kpi-box"><div class="k-label">Avg +60m</div><div class="k-val">${fmtPct(sum.avgRet60m)}</div></div>
@@ -526,10 +661,12 @@ function renderAudit(audit) {
           </tr>
         </thead>
         <tbody>
-          ${records.map((r) => `
+          ${records
+            .map(
+              (r) => `
             <tr>
               <td>${esc(r.checkpoint)}</td>
-              <td class="${r.side === 'BULL' ? 'replay-bull-txt' : 'replay-bear-txt'}">${esc(r.side)}</td>
+              <td class="${r.side === "BULL" ? "replay-bull-txt" : "replay-bear-txt"}">${esc(r.side)}</td>
               <td>${r.rank}</td>
               <td><strong>${esc(r.symbol)}</strong></td>
               <td>${num(r.score, 1)}</td>
@@ -541,7 +678,9 @@ function renderAudit(audit) {
               <td>${fmtPct(r.mfe)}</td>
               <td>${fmtPct(r.mae)}</td>
             </tr>
-          `).join('')}
+          `,
+            )
+            .join("")}
         </tbody>
       </table>
     </div>
@@ -550,13 +689,16 @@ function renderAudit(audit) {
 
 // Initialize when Replay Lab view becomes visible
 function checkAndInit() {
-  if (document.body.dataset.view === 'replay') {
+  if (document.body.dataset.view === "replay") {
     renderShell();
     refreshMetadata();
   }
 }
 
-window.addEventListener('hashchange', checkAndInit);
+window.addEventListener("hashchange", checkAndInit);
 const observer = new MutationObserver(() => checkAndInit());
-observer.observe(document.body, { attributes: true, attributeFilter: ['data-view'] });
+observer.observe(document.body, {
+  attributes: true,
+  attributeFilter: ["data-view"],
+});
 checkAndInit();

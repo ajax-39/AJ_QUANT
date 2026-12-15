@@ -17,3 +17,40 @@ test('closing recovery fetches a stock received shortly before the settlement ga
 test('off-hours retries are spaced, bounded and respect provider cooldown; hidden and closed pages poll slowly',()=>{const now=at('2026-11-27T16:00:00'),status={...closed(),failed:1},state={date:'2026-11-27',attempts:1,lastAttemptAt:now};assert.equal(marketFetchPlan(status,now+1000,state).nextCheckAt,now+15*60000);assert.equal(marketFetchPlan(status,now+16*60000,{...state,attempts:3}).mode,'recovery-paused');assert.equal(marketPollDelay({marketHours:false},now),60000);assert.equal(marketPollDelay({marketHours:true},now),5000);assert.equal(marketPollDelay({refreshing:true},now),2500);assert.equal(marketPollDelay({marketHours:true},now,true),60000);});
 test('production service coalesces callers and retries only missing stocks off-hours, retaining retry budget across restarts',async()=>{const directory=await mkdtemp(path.join(os.tmpdir(),'orderblock-ist-'));let now=at('2026-11-27T16:00:00'),calls=[],missing=true;const provider={descriptor:{id:'fixture',name:'Fixture'},cacheVersion:1,async stock([symbol]){calls.push(symbol);if(symbol==='B'&&missing)throw Error('Provider unavailable');return {stock:{symbol,sessionDate:'2026-11-27',fetchedAt:now,bars:[{time:at('2026-11-27T15:29:00'),open:100,high:101,low:99,close:100,volume:10}]}};}};const make=()=>new MarketService({cacheDir:directory,universe:[['A','A','IT'],['B','B','IT']],provider,now:()=>now,paceMs:0});try{const service=make();await service.ready;await Promise.all(Array.from({length:12},()=>service.ensureFresh()));assert.deepEqual(calls.sort(),['A','B']);calls=[];await service.ensureFresh();assert.deepEqual(calls,[]);now+=15*60000;await service.ensureFresh();assert.deepEqual(calls,['B']);const restarted=make();await restarted.ready;assert.equal(restarted.fetchState.attempts,2);calls=[];now+=15*60000;await restarted.ensureFresh();assert.deepEqual(calls,['B']);calls=[];now+=30*60000;await restarted.ensureFresh();assert.deepEqual(calls,[]);missing=false;now=at('2026-11-30T09:15:03');await restarted.ensureFresh();assert.deepEqual(calls.sort(),['A','B']);}finally{await rm(directory,{recursive:true,force:true});}});
 test('scheduler uses one future wake-up rather than a permanent three-second loop and stops cleanly',async()=>{const now=at('2026-11-29T12:00:00'),wake=at('2026-11-30T09:15:03');let callback,delay,cleared=false,requests=0;const market={ready:Promise.resolve(),async ensureFresh(){requests++;},status:()=>({fetchPolicy:{nextCheckAt:wake}})};const stop=startMarketScheduler(market,{now:()=>now,setTimer:(fn,ms)=>{callback=fn;delay=ms;return 12;},clearTimer:id=>{assert.equal(id,12);cleared=true;}});await new Promise(resolve=>setImmediate(resolve));assert.equal(requests,1);assert.equal(delay,wake-now);stop();assert.equal(cleared,true);await callback();assert.equal(requests,1);});
+
+test('live feed connected with backfilled session suppresses REST scans until market close',()=>{
+  const openMs=at('2026-11-27T09:30:00'); // mid-session, market open
+  const target=at('2026-11-27T15:30:00'); // market close (3:30 PM IST)
+  const liveStatus={
+    available:218,
+    sessionDate:'2026-11-27',
+    coverage:{complete:true},
+    latestFetchedAt:openMs-5000,
+    oldestFetchedAt:openMs-5000,
+    liveFeed:{connected:true},
+    failed:0,
+  };
+  const plan=marketFetchPlan(liveStatus,openMs);
+  assert.equal(plan.mode,'live-feed');
+  assert.equal(plan.shouldFetch,false);
+  // next check should be at or after close+settle
+  assert.ok(plan.nextCheckAt>=target,'scheduler should sleep until close');
+
+  // Without live feed connected, same status still triggers REST
+  const noFeed={...liveStatus,liveFeed:{connected:false}};
+  const planNoFeed=marketFetchPlan(noFeed,openMs);
+  assert.equal(planNoFeed.mode,'market');
+  assert.equal(planNoFeed.shouldFetch,true);
+
+  // With live feed but no backfill yet (available=0), still triggers REST backfill
+  const noData={...liveStatus,available:0};
+  const planNoData=marketFetchPlan(noData,openMs);
+  assert.equal(planNoData.mode,'market');
+  assert.equal(planNoData.shouldFetch,true);
+
+  // With live feed but wrong session date, still triggers REST
+  const staleDate={...liveStatus,sessionDate:'2026-11-26'};
+  const planStale=marketFetchPlan(staleDate,openMs);
+  assert.equal(planStale.mode,'market');
+  assert.equal(planStale.shouldFetch,true);
+});

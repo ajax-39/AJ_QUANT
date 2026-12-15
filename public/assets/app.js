@@ -9,8 +9,9 @@ import {
 } from "./scanner-options.js";
 import { hydrateChartStock, peekChartStock } from "./chart-data.js";
 import { marketPageState, setPageState } from "./loading-ui.js";
-import { refreshOnConnect, marketPollDelay } from "./refresh-policy.js";
+import { refreshOnConnect } from "./refresh-policy.js";
 import { MARKET_MEDIA_TYPE, readMarketResponse } from "./market-wire.js";
+import { dataHub } from "./data-hub.js";
 import {
   createDetailNavigation,
   detailNavigationState,
@@ -290,7 +291,7 @@ function initSectors() {
   $("sector-filter").value = sector;
 }
 function haltYahoo() {
-  clearTimeout(yahooTimer);
+  dataHub.stop();
   yahooGeneration++;
   analysisGeneration++;
   document.body.dataset.analyzing = "false";
@@ -487,7 +488,7 @@ async function connectYahoo() {
   const generation = yahooGeneration;
   yahooInitialLoading = true;
   render();
-  initialResponse("overview", "/api/yahoo/overview")
+  initialResponse("overview", "/api/market/overview")
     .then((response) => (response.ok ? response.json() : null))
     .then((data) => {
       if (
@@ -526,6 +527,7 @@ async function connectYahoo() {
     yahooRevision = data.revision;
     yahooStatus = data.status;
     yahooLastRead = Date.now();
+    dataHub.syncBoard(data, { window: scannerOptions.window });
     if (!(await recalculate())) return;
     initSectors();
     render();
@@ -537,9 +539,9 @@ async function connectYahoo() {
   }
   if (refreshOnConnect(yahooStatus))
     try {
-      const response = await fetch("/api/yahoo/refresh");
+      const response = await fetch("/api/market/refresh");
       if (!response.ok)
-        throw new Error("The local Yahoo service is unavailable.");
+        throw new Error("The local data service is unavailable.");
       const status = await response.json();
       if (generation !== yahooGeneration) return;
       yahooStatus = status;
@@ -548,90 +550,60 @@ async function connectYahoo() {
       yahooError = error.message;
       render();
     }
-  await pollYahoo(generation);
+  dataHub.setWindow(scannerOptions.window);
+  await dataHub.start({ window: scannerOptions.window });
 }
-async function pollYahoo(generation) {
+let hubGeneration = 0;
+dataHub.addEventListener("status", (event) => {
+  const { status } = event.detail || {};
+  if (source !== "yahoo" || !status) return;
+  yahooStatus = status;
+  yahooError = "";
+  $("session-market").textContent =
+    status.session?.label ||
+    (status.marketHours ? "Latest available candles" : "Last session");
+  workspace?.sessionChanged();
+  $("source-terminal")?.contentWindow?.postMessage(
+    {
+      type: "orderbook-status",
+      status: { marketHours: status.marketHours, session: status.session },
+    },
+    location.origin,
+  );
   if (
-    source !== "yahoo" ||
-    generation !== yahooGeneration ||
-    yahooPollGeneration === generation
+    ["orderblocks", "liquidity", "watchlist"].includes(view) &&
+    !snapshot.length
   )
-    return;
-  yahooPollGeneration = generation;
-  try {
-    const response = await fetch("/api/yahoo/status");
-    if (!response.ok)
-      throw new Error(
-        "The local data service is not responding. Start Orderblock with start.cmd.",
-      );
-    let status = await response.json();
-    if (source !== "yahoo" || generation !== yahooGeneration) return;
-    yahooStatus = status;
-    yahooError = "";
-    $("session-market").textContent =
-      status.session?.label ||
-      (status.marketHours ? "Latest available candles" : "Last session");
-    workspace?.sessionChanged();
-    $("source-terminal")?.contentWindow?.postMessage(
-      {
-        type: "orderbook-status",
-        status: { marketHours: status.marketHours, session: status.session },
-      },
-      location.origin,
-    );
-    if (
-      status.revision !== yahooRevision &&
-      (!market.length ||
-        !status.refreshing ||
-        Date.now() - yahooLastRead > 1800)
-    ) {
-      const response = await fetch(
-        "/api/market/board?window=" + scannerOptions.window,
-      );
-      if (!response.ok)
-        throw new Error("Could not load Yahoo candles from the local service.");
-      const data = await readMarketResponse(response);
-      if (source !== "yahoo" || generation !== yahooGeneration) return;
-      const unchanged =
-        !!snapshot.length &&
-        !!data.analysis?.contentKey &&
-        boardAnalysis?.contentKey === data.analysis.contentKey;
-      boardToken = data.token || "";
-      boardAnalysis = data.analysis || null;
-      market = data.stocks;
-      yahooRevision = data.revision;
-      yahooLastRead = Date.now();
-      if (unchanged) {
-        for (const stock of snapshot) stock.boardToken = boardToken;
-        renderYahooStatus();
-      } else {
-        if (!(await recalculate())) return;
-        initSectors();
-        render();
-      }
-    } else if (
-      ["orderblocks", "liquidity", "watchlist"].includes(view) &&
-      !snapshot.length
-    )
-      render();
-    else renderYahooStatus();
-  } catch (error) {
-    if (source !== "yahoo" || generation !== yahooGeneration) return;
-    yahooError = error.message;
     render();
-  } finally {
-    if (yahooPollGeneration === generation) yahooPollGeneration = null;
+  else renderYahooStatus();
+});
+dataHub.addEventListener("board", async (event) => {
+  const { data } = event.detail || {};
+  if (source !== "yahoo" || !data) return;
+  const unchanged =
+    !!snapshot.length &&
+    !!data.analysis?.contentKey &&
+    boardAnalysis?.contentKey === data.analysis.contentKey;
+  boardToken = data.token || "";
+  boardAnalysis = data.analysis || null;
+  market = data.stocks;
+  yahooRevision = data.revision;
+  yahooLastRead = Date.now();
+  if (unchanged) {
+    for (const stock of snapshot) stock.boardToken = boardToken;
+    renderYahooStatus();
+  } else {
+    if (!(await recalculate())) return;
+    initSectors();
+    render();
   }
-  if (source === "yahoo" && generation === yahooGeneration)
-    yahooTimer = setTimeout(
-      () => pollYahoo(generation),
-      marketPollDelay(
-        yahooStatus,
-        yahooStatus?.serverTime ?? Date.now(),
-        document.hidden,
-      ),
-    );
-}
+});
+dataHub.addEventListener("error", (event) => {
+  const { error } = event.detail || {};
+  if (source !== "yahoo" || !error) return;
+  yahooError = error.message;
+  render();
+});
 function renderOverview() {
   const bullish = snapshot.filter(
       (s) => s.direction === "bullish" && !s.choppy,
@@ -1629,19 +1601,12 @@ $("connect-upstox").onclick = () => switchProvider("upstox");
 $("refresh-yahoo").onclick = async () => {
   try {
     const administrator =
-        window.OrderbookAccountData?.account.user.role === "admin",
-      response = await fetch(
-        "/api/yahoo/refresh",
-        administrator ? { method: "POST" } : {},
-      );
-    if (!response.ok) throw Error("Refresh unavailable");
-    yahooStatus = await response.json();
+      window.OrderbookAccountData?.account.user.role === "admin";
+    yahooStatus = await dataHub.refresh({ administrator });
     yahooError = "";
-    clearTimeout(yahooTimer);
-    await pollYahoo(yahooGeneration);
   } catch {
     yahooError =
-      "Could not refresh Yahoo data. Check the local server and internet connection.";
+      "Could not refresh market data. Check the local server and internet connection.";
     renderYahooStatus();
   }
 };
@@ -1970,7 +1935,10 @@ async function reloadBoard(selection = recordingSelection) {
     if (!(await recalculate())) return;
     initSectors();
     render();
-    if (!selection) pollYahoo(generation);
+    if (!selection) {
+      dataHub.syncBoard(data, { window: scannerOptions.window });
+      await dataHub.start({ window: scannerOptions.window });
+    }
     return true;
   } catch (error) {
     if (generation === yahooGeneration) {
@@ -2091,8 +2059,7 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && source === "yahoo") {
-    clearTimeout(yahooTimer);
-    pollYahoo(yahooGeneration);
+    dataHub.pollNow();
   }
 });
 

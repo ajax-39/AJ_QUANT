@@ -15,6 +15,7 @@ import { stat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MarketService } from "./server/market-service.mjs";
+import { MarketHub } from "./server/market-hub.mjs";
 import { UpstoxAuth } from "./server/upstox-auth.mjs";
 import { UpstoxInstrumentMapper } from "./server/upstox-instruments.mjs";
 import { UpstoxProvider } from "./server/upstox.mjs";
@@ -40,23 +41,22 @@ const upstoxMapper = new UpstoxInstrumentMapper({
   cacheDir: path.join(cacheDir, "providers", "upstox"),
 });
 
+const upstoxProvider = new UpstoxProvider({
+  auth: upstoxAuth,
+  mapper: upstoxMapper,
+});
+const upstoxLiveFeed = new UpstoxLiveFeed({
+  auth: upstoxAuth,
+  mapper: upstoxMapper,
+});
+
 // Check if Upstox is configured and use it as default, otherwise fall back to Yahoo
 let defaultProvider;
 let defaultLiveFeed = null;
 if (upstoxAuth.isConnected()) {
   console.log("Upstox credentials detected. Using Upstox as default provider.");
-  defaultProvider = new UpstoxProvider({
-    auth: upstoxAuth,
-    mapper: upstoxMapper,
-  });
-  // Initialize the live feed - it will be started after market is ready
-  defaultLiveFeed = new UpstoxLiveFeed({
-    auth: upstoxAuth,
-    mapper: upstoxMapper,
-    onUpdates: (updates) => {
-      // This callback will be set up in utility-api
-    },
-  });
+  defaultProvider = upstoxProvider;
+  defaultLiveFeed = upstoxLiveFeed;
 } else {
   console.log(
     "No Upstox credentials found. Using Yahoo Finance as default provider.",
@@ -73,11 +73,20 @@ const market = new MarketService({
   provider: defaultProvider,
   liveFeed: defaultLiveFeed,
 });
+const hub = new MarketHub({
+  market,
+  liveFeed: defaultLiveFeed,
+}).bind();
 const auth = createAuthentication(path.join(root, "..", ".cache"), {
   origin: process.env.ORDERBOOK_PUBLIC_ORIGIN || "http://127.0.0.1:" + port,
 });
 await auth.ready;
 const utilityApi = createUtilityApi(market, path.join(root, "..", ".cache"), {
+  hub,
+  upstoxAuth,
+  upstoxMapper,
+  upstoxProvider,
+  upstoxLiveFeed,
   authorizeWrite: (req) => auth.authorize(req, { admin: true, write: true }),
   authorizeUserWrite: (req) => auth.authorize(req, { write: true }),
   onMarketAnalysis: (rows, status) => auth.accounts.observeMarket(rows, status),
@@ -160,33 +169,37 @@ const server = http.createServer(async (req, res) => {
     const pathname = decodeURIComponent(
       new URL(req.url, "http://localhost").pathname,
     );
-    if (pathname.startsWith("/api/yahoo/")) {
+    const marketDataRoute = {
+      "/api/market/refresh": "refresh",
+      "/api/market/overview": "overview",
+      "/api/market/status": "status",
+      "/api/market/snapshot": "snapshot",
+      "/api/yahoo/refresh": "refresh",
+      "/api/yahoo/overview": "overview",
+      "/api/yahoo/status": "status",
+      "/api/yahoo/market": "snapshot",
+    }[pathname];
+    if (marketDataRoute || pathname.startsWith("/api/yahoo/")) {
       await market.ready;
-      if (pathname === "/api/yahoo/refresh")
-        market.ensureFresh().catch(() => {});
-      if (pathname === "/api/yahoo/overview") {
-        await sendJson(req, res, market.overview());
-        return;
-      }
-      if (
-        ![
-          "/api/yahoo/refresh",
-          "/api/yahoo/status",
-          "/api/yahoo/market",
-        ].includes(pathname)
-      ) {
+      if (!marketDataRoute) {
         res.writeHead(404);
         res.end();
         return;
       }
+      if (marketDataRoute === "refresh")
+        hub.requestRefresh().catch(() => {});
+      if (marketDataRoute === "overview") {
+        await sendJson(req, res, hub.getOverview());
+        return;
+      }
       if (
-        pathname === "/api/yahoo/market" &&
+        marketDataRoute === "snapshot" &&
         String(req.headers.accept || "").includes(MARKET_MEDIA_TYPE)
       ) {
         await sendBytes(
           req,
           res,
-          encodeMarket(market.snapshot()),
+          encodeMarket(hub.getSnapshot()),
           MARKET_MEDIA_TYPE,
           "Accept, Accept-Encoding",
         );
@@ -195,8 +208,8 @@ const server = http.createServer(async (req, res) => {
       await sendJson(
         req,
         res,
-        pathname === "/api/yahoo/market" ? market.snapshot() : market.status(),
-        pathname === "/api/yahoo/market"
+        marketDataRoute === "snapshot" ? hub.getSnapshot() : hub.getStatus(),
+        marketDataRoute === "snapshot"
           ? "Accept, Accept-Encoding"
           : "Accept-Encoding",
       );

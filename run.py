@@ -70,12 +70,30 @@ def check_upstox():
         return "Yahoo Finance (no Upstox credentials)"
     try:
         d = json.loads(creds.read_text(encoding="utf-8"))
-        has_token = bool(
+        token = (
             d.get("accessToken", "").strip()
             or d.get("access_token", "").strip()
             or d.get("analyticsToken", "").strip()
         )
-        if d.get("apiKey", "").strip() and has_token:
+        
+        if not token:
+            return "Yahoo Finance (Upstox key present but no token)"
+        
+        # Check token expiration
+        import base64
+        try:
+            # JWT format: header.payload.signature
+            payload = token.split('.')[1]
+            # Add padding if needed
+            payload += '=' * (4 - len(payload) % 4)
+            decoded = json.loads(base64.urlsafe_b64decode(payload))
+            exp = decoded.get('exp', 0)
+            if exp and time.time() > exp:
+                return "Yahoo Finance (Upstox token expired)"
+        except Exception:
+            pass  # If we can't decode, assume it's valid
+        
+        if d.get("apiKey", "").strip() and token:
             return "Upstox API"
         return "Yahoo Finance (Upstox key present but no token)"
     except Exception:
@@ -86,15 +104,17 @@ def check_tests(skip):
     if skip:
         return "skipped"
     r = subprocess.run(["npm", "test"], cwd=str(ROOT), shell=(os.name == "nt"),
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    stdout = r.stdout or ""
+    stderr = r.stderr or ""
     if r.returncode != 0:
         # Print only the failing lines so the user knows what broke
-        for line in r.stdout.splitlines() + r.stderr.splitlines():
+        for line in stdout.splitlines() + stderr.splitlines():
             if any(k in line for k in ("not ok", "FAIL", "Error", "failing")):
                 print(f"    {line}", flush=True)
         fail("Tests failed. Fix above, or use --skip-tests to bypass.")
     # Count passed tests from output
-    m = re.search(r"(\d+) passing", r.stdout + r.stderr)
+    m = re.search(r"(\d+) passing", stdout + stderr)
     return f"{m.group(1)} passed" if m else "passed"
 
 
