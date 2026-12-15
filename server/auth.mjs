@@ -26,8 +26,15 @@ export function createAuthentication(cacheDir,{origin,env=process.env,now=Date.n
  const verify=verifyGoogleToken||(token=>verifyGoogleIdentity(token,{keys,clientId:google.clientId}));
  const cookie=(name,value,maxAge)=>name+'='+value+'; Path=/; HttpOnly; SameSite=Lax'+(secure?'; Secure':'')+'; Max-Age='+maxAge;
  const session=req=>accounts.session(cookieValue(req,sessionName));
+ const allowTunnel=env.ORDERBOOK_TUNNEL_SHARE==='1';
+ function isAllowedOrigin(req){
+  const origin=req.headers.origin;if(!origin)return false;
+  if(acceptedOrigins.has(origin))return true;
+  if(!allowTunnel)return false;
+  try{const u=new URL(origin),host=(req.headers['x-forwarded-host']||req.headers.host||'').split(',')[0].trim();return u.protocol==='https:'&&u.host===host&&(u.hostname.endsWith('.lhr.life')||u.hostname.endsWith('.trycloudflare.com'));}catch{return false;}
+ }
  function assertOrigin(req){
-  if(!acceptedOrigins.has(req.headers.origin)||req.headers['x-orderbook-request']!=='1'||req.headers['sec-fetch-site']==='cross-site')throw accountError('Use this application to make account changes.',403);
+  if(!isAllowedOrigin(req)||req.headers['x-orderbook-request']!=='1'||req.headers['sec-fetch-site']==='cross-site')throw accountError('Use this application to make account changes.',403);
  }
  function authorize(req,{admin=false,write=false}={}){
   const current=session(req);if(!current)throw accountError('Please sign in to continue.',401);

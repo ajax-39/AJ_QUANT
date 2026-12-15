@@ -155,22 +155,120 @@ def start_tunnel(port):
               "(winget install --id Cloudflare.cloudflared)", flush=True)
         return None
 
-    proc = subprocess.Popen(
-        [cf, "tunnel", "--url", f"http://localhost:{port}"],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1,
-    )
+    state = {"proc": None, "stopped": False}
+    print("  Share link  connecting to Cloudflare...", flush=True)
+
+    def _wait_dns(host, timeout=20):
+        # Query 1.1.1.1 DoH directly so we don't poison Windows's local negative DNS cache
+        doh_url = f"https://1.1.1.1/dns-query?name={host}&type=A"
+        deadline = time.time() + timeout
+        time.sleep(3)
+        while time.time() < deadline and not state["stopped"]:
+            try:
+                req = urllib.request.Request(doh_url, headers={"Accept": "application/dns-json"})
+                with urllib.request.urlopen(req, timeout=3) as r:
+                    data = json.loads(r.read())
+                    if data.get("Status") == 0 and data.get("Answer"):
+                        return True
+            except Exception:
+                pass
+            time.sleep(1.5)
+        return False
+
+    def _start_ssh_fallback():
+        ssh = shutil.which("ssh")
+        if not ssh:
+            print(
+                f"\n  Share link  unavailable (no ssh found). App is running at http://localhost:{port}.\n",
+                flush=True,
+            )
+            return
+        print("  Share link  trying localhost.run SSH fallback...", flush=True)
+        null_hosts = "NUL" if os.name == "nt" else "/dev/null"
+        proc = subprocess.Popen(
+            [
+                ssh, "-T",
+                "-o", "StrictHostKeyChecking=no",
+                "-o", f"UserKnownHostsFile={null_hosts}",
+                "-o", "ServerAliveInterval=30",
+                "-R", f"80:127.0.0.1:{port}",
+                "nokey@localhost.run",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", bufsize=1,
+        )
+        state["proc"] = proc
+        pat_lhr = re.compile(r"https://[a-zA-Z0-9.-]+\.lhr\.life")
+        announced_lhr = False
+        for line in proc.stdout:
+            if state["stopped"]:
+                break
+            m = pat_lhr.search(line)
+            if m and not announced_lhr:
+                announced_lhr = True
+                print(f"\n  Share link  {m.group(0)}\n", flush=True)
+        proc.wait()
+        if not announced_lhr and not state["stopped"]:
+            print(
+                f"\n  Share link  unavailable. App is running locally at http://localhost:{port}.\n",
+                flush=True,
+            )
 
     def _watch():
-        pat = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
-        for line in proc.stdout:
-            m = pat.search(line)
-            if m:
-                print(f"\n  Share link  {m.group(0)}", flush=True)
-                break
+        pat = re.compile(r"https://([a-zA-Z0-9-]+\.trycloudflare\.com)")
+        for attempt in range(1, 3):
+            if state["stopped"]:
+                return
+            proc = subprocess.Popen(
+                [cf, "tunnel", "--url", f"http://127.0.0.1:{port}"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", bufsize=1,
+            )
+            state["proc"] = proc
+            url = None
+            host = None
+            registered = False
+            announced = False
+            last_err = ""
+            for line in proc.stdout:
+                if state["stopped"]:
+                    break
+                if not url:
+                    m = pat.search(line)
+                    if m:
+                        url = m.group(0)
+                        host = m.group(1)
+                        print("  Share link  waiting for tunnel & DNS...", flush=True)
+                if url and not registered and "Registered tunnel connection" in line:
+                    registered = True
+                if url and registered and not announced:
+                    announced = True
+                    if _wait_dns(host, timeout=18):
+                        print(f"\n  Share link  {url}\n", flush=True)
+                    else:
+                        print(
+                            f"  Share link  Cloudflare DNS ({host}) did not propagate; switching to fallback...",
+                            flush=True,
+                        )
+                        proc.terminate()
+                        _start_ssh_fallback()
+                        return
+                elif not url and ("ERR" in line or "failed" in line.lower() or "429" in line):
+                    last_err = line.strip()
+            proc.wait()
+            if announced or state["stopped"]:
+                return
+            if attempt < 2:
+                reason = last_err or f"exit code {proc.returncode}"
+                print(f"  Share link  Cloudflare retry ({reason})", flush=True)
+                time.sleep(3)
+            else:
+                print(f"  Share link  Cloudflare unavailable ({last_err or 'failed'}); switching to fallback...", flush=True)
+                _start_ssh_fallback()
 
     threading.Thread(target=_watch, daemon=True).start()
-    return proc
+    return state
 
 
 # ── main ─────────────────────────────────────────────────────────────────────
@@ -208,6 +306,8 @@ def main():
     env = os.environ.copy()
     if args.port != DEFAULT_PORT:
         env["PORT"] = str(args.port)
+    if not args.no_share:
+        env["ORDERBOOK_TUNNEL_SHARE"] = "1"
 
     server = subprocess.Popen(["node", "--no-warnings", "server.mjs"], cwd=str(ROOT), env=env)
     cf     = None if args.no_share else start_tunnel(args.port)
@@ -216,10 +316,15 @@ def main():
         sys.exit(server.wait())
     except KeyboardInterrupt:
         print("\n  Stopping...", flush=True)
-        for p in (cf, server):
+        if isinstance(cf, dict):
+            cf["stopped"] = True
+            cf_proc = cf.get("proc")
+        else:
+            cf_proc = cf
+        for p in (cf_proc, server):
             if p:
                 p.terminate()
-        for p in (cf, server):
+        for p in (cf_proc, server):
             if p:
                 try:    p.wait(timeout=5)
                 except: p.kill()
