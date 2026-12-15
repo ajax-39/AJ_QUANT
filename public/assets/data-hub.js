@@ -19,6 +19,7 @@ class DataHub extends EventTarget {
       Math.random().toString(36).slice(2) + Date.now().toString(36);
     this.status = null;
     this.board = null;
+    this.engineBoards = new Map();
     this.revision = -1;
     this.lastRead = 0;
     this.window = "day";
@@ -185,6 +186,18 @@ class DataHub extends EventTarget {
       return;
     }
 
+    if (msg.type === "engine-board" && !this.isLeader) {
+      if (msg.key && msg.data) {
+        this.engineBoards.set(msg.key, { revision: msg.data.revision, data: msg.data });
+        this.dispatchEvent(
+          new CustomEvent("engine-board", {
+            detail: { engine: msg.engine, sort: msg.sort, data: msg.data },
+          }),
+        );
+      }
+      return;
+    }
+
     if (msg.type === "board" && !this.isLeader) {
       if (msg.window && msg.window !== this.window) return;
       this.board = msg.data;
@@ -273,6 +286,37 @@ class DataHub extends EventTarget {
     await this.poll(this.generation);
   }
 
+  async getEngineBoard(engineId, { sort = "SETUP_SCORE", force = false } = {}) {
+    const key = `${engineId}|${sort}`;
+    const cached = this.engineBoards.get(key);
+    if (!force && cached && this.revision !== -1 && cached.revision === this.revision) {
+      return cached.data;
+    }
+    const params = new URLSearchParams({ sort });
+    const response = await fetch(`/api/engines/${encodeURIComponent(engineId)}/board?${params}`);
+    if (!response.ok) {
+      throw new Error(`Could not load ${engineId} board.`);
+    }
+    const data = await response.json();
+    this.engineBoards.set(key, { revision: data.revision ?? this.revision, data });
+    if (this.isLeader) {
+      this._broadcast({
+        type: "engine-board",
+        key,
+        engine: engineId,
+        sort,
+        data,
+        tabId: this.tabId,
+      });
+    }
+    this.dispatchEvent(
+      new CustomEvent("engine-board", {
+        detail: { engine: engineId, sort, data },
+      }),
+    );
+    return data;
+  }
+
   async fetchBoard(generation = this.generation) {
     const response = await fetch("/api/market/board?window=" + this.window);
     if (!response.ok) {
@@ -311,10 +355,22 @@ class DataHub extends EventTarget {
 
     this.pollGeneration = generation;
     try {
-      const response = await fetch("/api/market/status");
-      if (!response.ok) {
+      let response;
+      try {
+        response = await fetch("/api/market/status");
+      } catch {
         throw new Error(
           "The local data service is not responding. Start Orderblock with start.cmd.",
+        );
+      }
+      if (response.status === 401) {
+        throw new Error(
+          "Authentication required. Please sign in to load market data.",
+        );
+      }
+      if (!response.ok) {
+        throw new Error(
+          `The local data service returned an error (${response.status}).`,
         );
       }
       const status = await response.json();

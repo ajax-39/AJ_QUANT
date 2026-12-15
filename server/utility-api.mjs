@@ -21,6 +21,9 @@ import { UpstoxInstrumentMapper } from "./upstox-instruments.mjs";
 import { UpstoxProvider } from "./upstox.mjs";
 import { UpstoxLiveFeed } from "./upstox-ws.mjs";
 import { MarketHub } from "./market-hub.mjs";
+import { EngineRegistry } from "./engines/engine-registry.mjs";
+import { OrderBlockEngine } from "./engines/orderblock/orderblock-engine.mjs";
+import { TredyeService } from "./engines/tredye/tredye-service.mjs";
 import { TickRecorder } from "./replay/tick-recorder-plain-csv.mjs";
 import { BaselineRecorder } from "./replay/baseline-recorder.mjs";
 import { createReplayApi } from "./replay/replay-api.mjs";
@@ -119,6 +122,10 @@ export function createUtilityApi(
       // Replay recording errors must never disturb live market updates
     }
   });
+  const engines = new EngineRegistry()
+    .register(new OrderBlockEngine({ boardService: boards }))
+    .register(new TredyeService({ market }))
+    .bindHub(hub);
   if (market.providerId === "upstox") {
     benchmark.setProvider(upstoxProvider);
     market.liveFeed = upstoxLiveFeed;
@@ -210,6 +217,13 @@ export function createUtilityApi(
   return async (req, res, url) => {
     const p = url.pathname,
       q = url.searchParams;
+    if (
+      p === "/api/market/status" ||
+      p === "/api/market/overview" ||
+      p === "/api/market/refresh" ||
+      p === "/api/market/snapshot"
+    )
+      return false;
     if (
       !p.startsWith("/api/market/") &&
       !p.startsWith("/api/replay/") &&
@@ -412,6 +426,26 @@ export function createUtilityApi(
         )
           throw fail("Invalid change-feed cursor or page size");
         await sendJson(req, res, await insights.list({ after, limit }));
+        return true;
+      }
+      if (p === "/api/engines") {
+        await sendJson(req, res, { engines: engines.list() });
+        return true;
+      }
+      if (p === "/api/engines/tredye/board") {
+        await sendJson(
+          req,
+          res,
+          await engines.board("tredye", { sort: q.get("sort") || "SETUP_SCORE" }),
+        );
+        return true;
+      }
+      if (p === "/api/engines/orderblock/board") {
+        await sendJson(
+          req,
+          res,
+          await enrich(await boards.board(options(url))),
+        );
         return true;
       }
       if (p === "/api/market/board") {

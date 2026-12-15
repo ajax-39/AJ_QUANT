@@ -46,12 +46,14 @@ export function startMarketScheduler(
       if (stopped) return;
 
       // Check if daily fetch is needed (only for production markets with refresh method)
+      const shouldFetch = market.status?.()?.fetchPolicy?.shouldFetch !== false;
       const needsDailyFetch =
-        typeof market.refresh === "function" && checkDailyFetch();
+        typeof market.refresh === "function" && shouldFetch && checkDailyFetch();
       if (needsDailyFetch) {
         console.log("Triggering daily 9 AM data fetch...");
         await market.refresh();
       } else {
+        if (!shouldFetch) dailyFetchDone = true;
         await market.ensureFresh();
       }
     } catch (error) {

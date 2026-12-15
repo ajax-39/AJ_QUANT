@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { BoardService } from "../board-service.mjs";
+import { TredyeService } from "../engines/tredye/tredye-service.mjs";
 import { MinuteCandleAggregator } from "../upstox-ws.mjs";
 import {
   BaselineRecorder,
@@ -76,12 +77,14 @@ export class TapeSimulator {
     this.currentCheckpointIdx = -1;
     this.lastBoard = null;
     this.lastSnapshot = null;
+    this.tredye = new TredyeService({ market: { provider: { descriptor: { id: "replay", name: "Replay Lab" } }, snapshot: () => this.lastSnapshot } });
 
     const replayMarketStub = {
       provider: { descriptor: { id: "replay", name: "Replay Lab" } },
       snapshot: () => this.lastSnapshot,
     };
     this.boards = new BoardService(replayMarketStub);
+    this.tredye = new TredyeService({ market: replayMarketStub });
 
     this._playTimer = null;
     this._playing = false;
@@ -153,6 +156,7 @@ export class TapeSimulator {
     this.latestTickBySymbol.clear();
     this.lastBoard = null;
     this.lastSnapshot = null;
+    this.tredye = new TredyeService({ market: { provider: { descriptor: { id: "replay", name: "Replay Lab" } }, snapshot: () => this.lastSnapshot } });
   }
 
   _resolveCheckpointIndex(target) {
@@ -171,6 +175,7 @@ export class TapeSimulator {
     if (row.extras?.isIndex) return;
     const sym = String(row.symbol).toUpperCase();
     this.latestTickBySymbol.set(sym, row);
+    this.tredye.ingestReplayTick(row);
 
     const bar = this.aggregator.ingest({
       symbol: sym,
@@ -243,7 +248,7 @@ export class TapeSimulator {
     };
   }
 
-  async stepTo(target, { window = "day" } = {}) {
+  async stepTo(target, { window = "day", engine = "orderblock", sort = "SETUP_SCORE" } = {}) {
     const targetIdx = this._resolveCheckpointIndex(target);
     const cp = this.checkpoints[targetIdx];
 
@@ -263,7 +268,10 @@ export class TapeSimulator {
 
     const snapshot = this._buildSnapshot(cp, targetIdx);
     this.lastSnapshot = snapshot;
-    const board = await this.boards.board({ window, asOf: cp.ts_ms }, snapshot);
+    const board =
+      engine === "tredye"
+        ? await this.tredye.board({ sort, asOf: cp.ts_ms }, snapshot)
+        : await this.boards.board({ window, asOf: cp.ts_ms }, snapshot);
     this.lastBoard = board;
     this.currentCheckpointIdx = targetIdx;
 

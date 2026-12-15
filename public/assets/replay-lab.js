@@ -49,6 +49,7 @@ const state = {
   playTimer: null,
   speed: 10,
   limit: 5,
+  engine: "orderblock",
   search: "",
   lastResult: null,
   prevRanks: { bull: {}, bear: {} },
@@ -126,6 +127,7 @@ function renderShell() {
           <span class="replay-label">Engine</span>
           <select id="rl-engine" class="replay-select">
             <option value="orderblock">OrderBlock</option>
+            <option value="tredye">Tredye</option>
           </select>
           <span class="replay-label">Show</span>
           <select id="rl-limit" class="replay-select">
@@ -269,6 +271,12 @@ function bindEvents() {
     }
   });
 
+  $("rl-engine")?.addEventListener("change", (e) => {
+    state.engine = e.target.value || "orderblock";
+    state.prevRanks = { bull: {}, bear: {} };
+    if (state.loaded) stepTo(state.currentIndex);
+  });
+
   $("rl-limit")?.addEventListener("change", (e) => {
     state.limit = Number(e.target.value || 5);
     if (state.lastResult) renderBoards();
@@ -404,7 +412,12 @@ async function stepTo(index) {
   try {
     const res = await apiJson("/api/replay/step", {
       method: "POST",
-      body: JSON.stringify({ checkpoint: targetIdx, window: "day" }),
+      body: JSON.stringify({
+        checkpoint: targetIdx,
+        window: "day",
+        engine: state.engine,
+        sort: "SETUP_SCORE",
+      }),
     });
     state.currentIndex = res.checkpointIdx;
     state.lastResult = res;

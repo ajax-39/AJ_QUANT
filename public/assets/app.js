@@ -147,8 +147,12 @@ const headings = {
   feedback: ["Feedback", "Record an issue or idea."],
   settings: ["Settings", "Make this workspace yours."],
   terminal: [
-    "Market X-Ray",
+    "OrderBlock",
     "Read the market. Find the strength. Wait for the zone.",
+  ],
+  tredye: [
+    "Tredye Flow",
+    "5-signal order-flow confluence, aggressor Buy%, rupee CVD & Setup Score.",
   ],
   orderblocks: ["Order blocks", "The strongest stocks, the clearest zones."],
   liquidity: ["Liquidity board", "See where volume is concentrated."],
@@ -366,11 +370,14 @@ function renderYahooStatus() {
           "/" +
           status.coverage.eligible
         : status?.refreshing
-          ? "🔄 Loading stocks..."
+          ? status.total
+            ? `Loading stocks ${status.completed ?? 0}/${status.total}...`
+            : "Loading stocks..."
           : warning
             ? "Check data"
             : "Data ready";
   if (panel) {
+    panel.classList.toggle("has-loading", !!status?.refreshing);
     panel.classList.toggle("has-warning", warning);
     panel.classList.toggle("has-error", !!yahooError);
     panel.title =
@@ -917,12 +924,86 @@ async function syncSourceTerminal(force = false) {
       location.origin,
     );
 }
-window.addEventListener("message", (event) => {
-  if (
-    event.origin !== location.origin ||
-    event.source !== $("source-terminal")?.contentWindow
-  )
+let tredyeSort = "SETUP_SCORE",
+  tredyeSendGeneration = 0,
+  lastTredyeKey = null;
+
+async function syncTredyeTerminal(force = false) {
+  const frame = $("tredye-terminal");
+  if (!frame?.contentWindow || frame.dataset.ready !== "true" || view !== "tredye")
     return;
+  const generation = ++tredyeSendGeneration;
+  let board;
+  try {
+    board = await dataHub.getEngineBoard("tredye", { sort: tredyeSort, force });
+  } catch (error) {
+    toast(error.message || "Tredye board unavailable");
+    return;
+  }
+  if (generation !== tredyeSendGeneration || view !== "tredye") return;
+  const key = `tredye-${tredyeSort}-${board.revision ?? terminalRevision}`;
+  if (!force && lastTredyeKey === key) return;
+  lastTredyeKey = key;
+  const stocks = board.stocks || [];
+  frame.contentWindow.postMessage(
+    { type: "orderbook-engine", engine: "tredye", sort: tredyeSort },
+    location.origin,
+  );
+  frame.contentWindow.postMessage(
+    { type: "orderbook-visibility", visible: true },
+    location.origin,
+  );
+  frame.contentWindow.postMessage(
+    { type: "orderbook-options", options: scannerOptions },
+    location.origin,
+  );
+  frame.contentWindow.postMessage(
+    { type: "orderbook-market-start", key, status: yahooStatus },
+    location.origin,
+  );
+  for (let i = 0; i < stocks.length; i += 16) {
+    if (generation !== tredyeSendGeneration || view !== "tredye") return;
+    frame.contentWindow.postMessage(
+      { type: "orderbook-market-append", key, stocks: stocks.slice(i, i + 16) },
+      location.origin,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  if (generation === tredyeSendGeneration && view === "tredye")
+    frame.contentWindow.postMessage(
+      { type: "orderbook-market-finish", key },
+      location.origin,
+    );
+}
+
+window.addEventListener("message", (event) => {
+  const isSourceFrame = event.source === $("source-terminal")?.contentWindow;
+  const isTredyeFrame = event.source === $("tredye-terminal")?.contentWindow;
+  if (event.origin !== location.origin || (!isSourceFrame && !isTredyeFrame))
+    return;
+  if (isTredyeFrame) {
+    if (event.data?.type === "orderbook-terminal-ready") {
+      $("tredye-terminal").dataset.ready = "true";
+      syncTredyeTerminal(true);
+    }
+    if (
+      event.data?.type === "orderbook-terminal-flow-ready" ||
+      event.data?.type === "orderbook-terminal-painted"
+    ) {
+      $("tredye-terminal").removeAttribute("aria-busy");
+    }
+    if (event.data?.type === "tredye-sort-change" && event.data.sort) {
+      tredyeSort = event.data.sort;
+      lastTredyeKey = null;
+      syncTredyeTerminal(true);
+    }
+    if (
+      event.data?.type === "orderbook-open-stock" &&
+      typeof event.data.symbol === "string"
+    )
+      openStock(event.data.symbol, event.data.context || {});
+    return;
+  }
   if (event.data?.type === "orderbook-set-options") {
     const options = event.data.options;
     if (
@@ -960,6 +1041,7 @@ function render() {
   window.dispatchEvent(new CustomEvent("orderbook-render"));
   workspace?.render(view);
   syncSourceTerminal();
+  syncTredyeTerminal();
   requestAnimationFrame(resizeTerminal);
   renderOverview();
   window.OrderbookMarketTools?.update();
@@ -1001,9 +1083,22 @@ function ensureTerminal() {
     frame.src = frame.dataset.src;
   }
 }
+function ensureTredyeTerminal() {
+  const frame = $("tredye-terminal");
+  if (!frame) return;
+  if (frame.contentWindow?.OrderbookTerminalReady) frame.dataset.ready = "true";
+  if (!frame.getAttribute("src")) {
+    frame.setAttribute("aria-busy", "true");
+    frame.src = frame.dataset.src;
+  }
+}
 for (const link of document.querySelectorAll("[data-view=terminal]")) {
   link.addEventListener("pointerenter", ensureTerminal, { once: true });
   link.addEventListener("focus", ensureTerminal, { once: true });
+}
+for (const link of document.querySelectorAll("[data-view=tredye]")) {
+  link.addEventListener("pointerenter", ensureTredyeTerminal, { once: true });
+  link.addEventListener("focus", ensureTredyeTerminal, { once: true });
 }
 function navigate(next) {
   if ($("data-status-panel")) $("data-status-panel").open = false;
@@ -1011,6 +1106,12 @@ function navigate(next) {
   if (view === "terminal") ensureTerminal();
   else
     $("source-terminal")?.contentWindow?.postMessage(
+      { type: "orderbook-visibility", visible: false },
+      location.origin,
+    );
+  if (view === "tredye") ensureTredyeTerminal();
+  else
+    $("tredye-terminal")?.contentWindow?.postMessage(
       { type: "orderbook-visibility", visible: false },
       location.origin,
     );
@@ -1497,6 +1598,12 @@ document.addEventListener("keydown", (event) => {
         location.origin,
       );
       $("source-terminal").focus();
+    } else if (view === "tredye") {
+      $("tredye-terminal").contentWindow.postMessage(
+        { t: "ob-find" },
+        location.origin,
+      );
+      $("tredye-terminal").focus();
     } else $("stock-search").focus();
   }
   if (
@@ -1830,6 +1937,8 @@ window.addEventListener("beforeunload", () => {
 });
 function resizeTerminal() {
   if (view === "terminal") $("source-terminal").style.height = "100%";
+  if (view === "tredye" && $("tredye-terminal"))
+    $("tredye-terminal").style.height = "100%";
 }
 $("sidebar-toggle").onclick = () => {
   document.body.classList.toggle("sidebar-collapsed");

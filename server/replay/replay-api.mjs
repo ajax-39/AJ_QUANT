@@ -199,7 +199,9 @@ export function createReplayApi({
         const body = await readJsonBody(req);
         const target = body.checkpoint !== undefined ? body.checkpoint : 0;
         const window = body.window || "day";
-        const result = await activeSimulator.stepTo(target, { window });
+        const engine = body.engine || "orderblock";
+        const sort = body.sort || "SETUP_SCORE";
+        const result = await activeSimulator.stepTo(target, { window, engine, sort });
         await sendJson(req, res, result);
         return true;
       }

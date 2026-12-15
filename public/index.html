@@ -76,11 +76,19 @@
         ><a
           href="#terminal"
           data-view="terminal"
-          aria-label="Terminal"
-          title="Terminal"
+          aria-label="OrderBlock"
+          title="OrderBlock"
           ><svg class="nav-icon" aria-hidden="true">
             <use href="/assets/source-icons.svg#candles"></use></svg
-          ><span class="nav-label">Terminal</span></a
+          ><span class="nav-label">OrderBlock</span></a
+        ><a
+          href="#tredye"
+          data-view="tredye"
+          aria-label="Tredye"
+          title="Tredye"
+          ><svg class="nav-icon" aria-hidden="true">
+            <use href="/assets/source-icons.svg#layers"></use></svg
+          ><span class="nav-label">Tredye</span></a
         ><a
           href="#orderblocks"
           data-view="orderblocks"
@@ -383,8 +391,55 @@
         </div>
         <iframe
           id="source-terminal"
-          title="Animated market terminal"
-          data-src="/terminal.html"
+          title="OrderBlock market terminal"
+          data-src="/terminal.html?engine=orderblock"
+        ></iframe>
+      </section>
+      <section id="tredye-view" class="view">
+        <button
+          id="tredye-focus"
+          class="terminal-focus"
+          title="Use full window"
+        >
+          ⛶ Focus view
+        </button>
+        <div
+          class="terminal-placeholder"
+          role="status"
+          aria-label="Loading Tredye scanner"
+        >
+          <div class="terminal-skeleton" aria-hidden="true">
+            <div class="skeleton-pulse"></div>
+            <div class="skeleton-flow">
+              <div class="skeleton-labels">
+                <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i
+                ><i></i><i></i><i></i>
+              </div>
+              <svg viewBox="0 0 500 400" preserveAspectRatio="none">
+                <path
+                  d="M0 200 C80 200 120 80 240 60 S400 30 500 20 M0 200 C100 200 130 130 260 120 S400 70 500 60 M0 200 C100 200 160 180 280 160 S420 150 500 110 M0 200 C100 200 130 270 250 290 S400 330 500 340 M0 200 C80 200 140 340 270 350 S430 380 500 390"
+                /></svg
+              ><i class="skeleton-zero"></i>
+            </div>
+            <div class="skeleton-lanes"></div>
+            <div class="skeleton-ranks">
+              <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i
+              ><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+            </div>
+            <div class="skeleton-heroes">
+              <i><b></b><em></em></i><i><b></b><em></em></i
+              ><i><b></b><em></em></i><i><b></b><em></em></i
+              ><i><b></b><em></em></i><i><b></b><em></em></i>
+            </div>
+          </div>
+          <div class="terminal-load-error" hidden>
+            <strong></strong><span></span>
+          </div>
+        </div>
+        <iframe
+          id="tredye-terminal"
+          title="Tredye market terminal"
+          data-src="/terminal.html?engine=tredye"
         ></iframe>
       </section>
       <section
@@ -911,7 +966,7 @@
         <p class="muted">
           Keyboard: <kbd>/</kbd> search · <kbd>Esc</kbd> close dialog ·
           <kbd>←</kbd> / <kbd>→</kbd> previous / next stock ·
-          <kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd> Home / Terminal / Order blocks
+          <kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd> Home / OrderBlock / Order blocks
           · in Modern: Market / Rankings / Setups · <kbd>?</kbd> help
         </p>
       </div>
