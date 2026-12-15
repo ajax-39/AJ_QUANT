@@ -613,6 +613,9 @@ dataHub.addEventListener("board", async (event) => {
     render();
   }
 });
+dataHub.addEventListener("home-summary", () => {
+  if (view === "home") workspace?.render("home");
+});
 dataHub.addEventListener("error", (event) => {
   const { error } = event.detail || {};
   if (source !== "yahoo" || !error) return;
@@ -666,12 +669,15 @@ function renderOverview() {
             ? "Latest available candles"
             : "Last session · outside regular hours")
         : sourceName;
-  $("data-footnote").textContent =
-    source === "sample"
-      ? "Synthetic OHLCV data."
-      : source === "yahoo"
-        ? activeProviderName + " · latest available OHLCV · estimated analytics"
-        : "Imported OHLCV snapshot.";
+  const footnote = $("data-footnote");
+  if (footnote) {
+    footnote.textContent =
+      source === "sample"
+        ? "Synthetic OHLCV data."
+        : source === "yahoo"
+          ? activeProviderName + " · latest available OHLCV · estimated analytics"
+          : "Imported OHLCV snapshot.";
+  }
   $("replay-controls").hidden = source !== "sample";
   if (source === "sample") $("replay-slider").value = end;
   $("yahoo-controls").hidden = source !== "yahoo";
@@ -950,7 +956,13 @@ async function syncTredyeTerminal(force = false) {
   }
   if (generation !== tredyeSendGeneration || view !== "tredye") return;
   const key = `tredye-${tredyeSort}-${board.revision ?? terminalRevision}`;
-  if (!force && lastTredyeKey === key) return;
+  if (!force && lastTredyeKey === key) {
+    frame.contentWindow.postMessage(
+      { type: "orderbook-visibility", visible: true },
+      location.origin,
+    );
+    return;
+  }
   lastTredyeKey = key;
   const stocks = board.stocks || [];
   frame.contentWindow.postMessage(
@@ -1002,7 +1014,13 @@ async function syncBlockRadarTerminal(force = false) {
   }
   if (generation !== blockradarSendGeneration || view !== "blockradar") return;
   const key = `blockradar-${blockradarFilter}-${board.revision ?? terminalRevision}`;
-  if (!force && lastBlockRadarKey === key) return;
+  if (!force && lastBlockRadarKey === key) {
+    frame.contentWindow.postMessage(
+      { type: "orderbook-visibility", visible: true },
+      location.origin,
+    );
+    return;
+  }
   lastBlockRadarKey = key;
   const stocks = board.stocks || [];
   frame.contentWindow.postMessage(
@@ -1054,7 +1072,13 @@ async function syncMarketLabTerminal(force = false) {
   }
   if (generation !== marketlabSendGeneration || view !== "marketlab") return;
   const key = `marketlab-${marketlabFilter}-${board.revision ?? terminalRevision}`;
-  if (!force && lastMarketLabKey === key) return;
+  if (!force && lastMarketLabKey === key) {
+    frame.contentWindow.postMessage(
+      { type: "orderbook-visibility", visible: true },
+      location.origin,
+    );
+    return;
+  }
   lastMarketLabKey = key;
   const stocks = board.stocks || [];
   frame.contentWindow.postMessage(
@@ -1870,8 +1894,10 @@ $("theme-button").onclick = () =>
   setTheme(
     document.documentElement.dataset.theme === "dark" ? "light" : "dark",
   );
-$("help-button").onclick = $("methodology-button").onclick = () =>
-  $("help-dialog").showModal();
+$("help-button").onclick = () => $("help-dialog").showModal();
+if ($("methodology-button")) {
+  $("methodology-button").onclick = () => $("help-dialog").showModal();
+}
 $("import-button").onclick = () => {
   $("import-error").hidden = true;
   $("import-dialog").showModal();
@@ -2209,6 +2235,7 @@ workspace = createWorkspace({
     newTrade,
     editTrade: (trade) => newTrade(trade),
     navigate,
+    getHomeSummary: (opts) => dataHub.getHomeSummary(opts),
     setTheme,
     toast,
     save,

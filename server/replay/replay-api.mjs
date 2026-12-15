@@ -11,6 +11,7 @@ import {
 import { TickRecorder, DEFAULT_TAPES_DIR } from "./tick-recorder-plain-csv.mjs";
 import { TapeSimulator } from "./tape-simulator.mjs";
 import { TapeValidator, attemptTapeRepair } from "./tape-validator.mjs";
+import { RankLogRecorder } from "./rank-log-recorder.mjs";
 
 function readJsonBody(req, limit = 65536) {
   return new Promise((resolve, reject) => {
@@ -78,8 +79,10 @@ function getStorageStats(tapesDir, baselinesDir) {
  */
 export function createReplayApi({
   market,
+  engines = null,
   tickRecorder = new TickRecorder(),
   baselineRecorder = new BaselineRecorder(),
+  rankLogRecorder = new RankLogRecorder({ market, engines }),
   configPath = DEFAULT_REPLAY_CONFIG,
   tapesDir = DEFAULT_TAPES_DIR,
   baselinesDir = DEFAULT_BASELINES_DIR,
@@ -260,6 +263,24 @@ export function createReplayApi({
         const window = url.searchParams.get("window") || "day";
         const flow = await activeSimulator.flow({ window });
         await sendJson(req, res, flow);
+        return true;
+      }
+
+      if (req.method === "GET" && p === "/api/replay/rank-log/symbols") {
+        const date = url.searchParams.get("date") || "";
+        await sendJson(req, res, {
+          date,
+          symbols: rankLogRecorder.listSymbols(date),
+        });
+        return true;
+      }
+
+      if (req.method === "GET" && p === "/api/replay/rank-log") {
+        const date = url.searchParams.get("date") || "";
+        const engine = url.searchParams.get("engine") || "orderblock";
+        const symbol = url.searchParams.get("symbol") || "";
+        const result = await rankLogRecorder.getRankLog({ date, engine, symbol });
+        await sendJson(req, res, result);
         return true;
       }
 

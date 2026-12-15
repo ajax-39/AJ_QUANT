@@ -20,6 +20,9 @@ class DataHub extends EventTarget {
     this.status = null;
     this.board = null;
     this.engineBoards = new Map();
+    this.homeSummary = null;
+    this.homeSummaryRevision = -1;
+    this.eventSource = null;
     this.revision = -1;
     this.lastRead = 0;
     this.window = "day";
@@ -218,9 +221,45 @@ class DataHub extends EventTarget {
   stop() {
     clearTimeout(this.timer);
     this.timer = null;
+    this._disconnectStream();
     this.active = false;
     this.generation++;
     this.pollGeneration = null;
+  }
+
+  _connectStream() {
+    if (this.eventSource || typeof EventSource === "undefined") return;
+    if (!this.isLeader && this.channel) return;
+    try {
+      const es = new EventSource("/api/market/stream");
+      es.addEventListener("revision", (event) => {
+        if (!this.active) return;
+        try {
+          const payload = JSON.parse(event.data);
+          if (
+            payload &&
+            payload.revision != null &&
+            payload.revision !== this.revision
+          ) {
+            this.homeSummaryRevision = -1;
+            this.pollNow();
+          }
+        } catch {}
+      });
+      es.onerror = () => {
+        // Browser auto-reconnects EventSource; polling fallback stays active
+      };
+      this.eventSource = es;
+    } catch {}
+  }
+
+  _disconnectStream() {
+    if (this.eventSource) {
+      try {
+        this.eventSource.close();
+      } catch {}
+      this.eventSource = null;
+    }
   }
 
   async start({ window: windowName = "day", pollImmediately = true } = {}) {
@@ -239,6 +278,7 @@ class DataHub extends EventTarget {
     if (pollImmediately && (leader || !this.channel)) {
       await this.poll(generation);
     }
+    this._connectStream();
     return generation;
   }
 
@@ -284,6 +324,35 @@ class DataHub extends EventTarget {
     }
     clearTimeout(this.timer);
     await this.poll(this.generation);
+  }
+
+  async getHomeSummary({ force = false } = {}) {
+    if (
+      !force &&
+      this.homeSummary &&
+      this.revision !== -1 &&
+      this.homeSummaryRevision === this.revision
+    ) {
+      return this.homeSummary;
+    }
+    const response = await fetch(
+      `/api/engines/home-summary?window=${encodeURIComponent(this.window || "day")}`,
+    );
+    if (!response.ok) {
+      throw new Error("Could not load home engine summary.");
+    }
+    const data = await response.json();
+    this.homeSummary = data;
+    this.homeSummaryRevision = data.revision ?? this.revision;
+    if (this.isLeader) {
+      this._broadcast({
+        type: "home-summary",
+        data,
+        tabId: this.tabId,
+      });
+    }
+    this.dispatchEvent(new CustomEvent("home-summary", { detail: data }));
+    return data;
   }
 
   async getEngineBoard(engineId, { sort = "SETUP_SCORE", filter = "ALL", force = false } = {}) {

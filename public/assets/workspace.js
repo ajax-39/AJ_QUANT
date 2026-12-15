@@ -102,7 +102,60 @@ export function createWorkspace({ getState, actions: A }) {
     sectorsExpanded = false,
     sectorMetric = "change",
     journalPage = 1,
-    journalSort = "date";
+    journalSort = "date",
+    homeSummaryData = null,
+    homeSummaryFetching = false;
+  const homeRankState = new Map();
+  const formatRankTime = (ms) =>
+    ms
+      ? new Date(ms).toLocaleTimeString("en-IN", {
+          timeZone: "Asia/Kolkata",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: true,
+        }).toUpperCase()
+      : "—";
+  function updateHomeRankTracker(summary) {
+    if (!summary?.engines) return;
+    const now = Date.now();
+    for (const [engId, eng] of Object.entries(summary.engines)) {
+      for (const side of ["bullish", "bearish"]) {
+        for (const row of eng[side] || []) {
+          const k = `${engId}|${side}|${row.symbol}`;
+          const prev = homeRankState.get(k);
+          if (!prev) {
+            homeRankState.set(k, {
+              rank: row.rank,
+              delta: null,
+              updatedAt: row.lastCandleAt || summary.asOf || now,
+            });
+          } else if (prev.rank !== row.rank) {
+            homeRankState.set(k, {
+              rank: row.rank,
+              delta: prev.rank - row.rank,
+              updatedAt: now,
+            });
+          }
+        }
+      }
+    }
+  }
+  async function loadHomeSummary(force = false) {
+    if (homeSummaryFetching || !A.getHomeSummary) return;
+    homeSummaryFetching = true;
+    try {
+      const data = await A.getHomeSummary({ force });
+      if (data) {
+        homeSummaryData = data;
+        updateHomeRankTracker(data);
+        if (active === "home") renderHome();
+      }
+    } catch {
+      // Fallback gracefully if summary unavailable
+    } finally {
+      homeSummaryFetching = false;
+    }
+  }
 
   const preferences = () =>
     A.read("preferences", {
@@ -463,7 +516,74 @@ export function createWorkspace({ getState, actions: A }) {
     ctx.scale = homeMarket.pickScale(buy, sell);
     const sectors = rankSectors(summarizeSectors(snapshot), sectorMetric),
       shown = visibleSectors(sectors, sectorsExpanded);
-    const markup = `<div class="home-heading"><div><span class="eyebrow">YOUR WORKSPACE</span><h2>Good ${istGreeting()}, ${esc(preferences().name || "Trader")}.</h2><p class="muted">${source === "yahoo" ? "Yahoo Finance" : source === "sample" ? "Synthetic sample" : "Imported candles"} · ${snapshot[0]?.sessionDate || "Latest available session"}</p></div><button class="button primary" data-navigate="terminal">Open Order Block ↗</button></div><div class="home"><section class="panel mh" id="mh"><div class="mh-top">${homeMarket.top(summary, st, ctx)}</div><div class="mh-picks"><div class="picks bull"><div class="picks-h"><h3>Top bullish</h3></div>${buy.map((p) => homeMarket.pickRow(p, "buy", ctx)).join("") || (rankingPending ? (state.error ? '<div class="pick-none">Setups unavailable. <button type="button" class="text-button" data-retry-market>Retry data</button></div>' : '<div class="picks-loading" role="status" aria-label="Ranking bullish setups"><i></i><i></i><i></i></div>') : '<p class="muted pick-none">No bullish stocks with usable data.</p>')}</div><div class="picks bear"><div class="picks-h"><h3>Top bearish</h3></div>${sell.map((p) => homeMarket.pickRow(p, "sell", ctx)).join("") || (rankingPending ? (state.error ? '<div class="pick-none">Setups unavailable. <button type="button" class="text-button" data-retry-market>Retry data</button></div>' : '<div class="picks-loading" role="status" aria-label="Ranking bearish setups"><i></i><i></i><i></i></div>') : '<p class="muted pick-none">No bearish stocks with usable data.</p>')}</div></div></section><aside class="home-side"><!-- v1: Journal card and quick-action journal/feedback buttons hidden --></aside><section class="workspace-card home-sectors"><div class="section-head"><div><h3>Sectors now</h3><label class="sector-ranking-label">Rank by <select data-sector-metric aria-label="Sector ranking metric"><option value="change" ${sectorMetric === "change" ? "selected" : ""}>Mean return</option><option value="median" ${sectorMetric === "median" ? "selected" : ""}>Median return</option><option value="strength" ${sectorMetric === "strength" ? "selected" : ""}>Normalized strength</option></select></label><p>${sectors.length} sectors · F&O stock breadth${getState().status?.coverage ? ` · ${getState().status.coverage.available}/${getState().status.coverage.eligible} stocks${getState().status.coverage.complete ? " · complete" : " · PARTIAL COVERAGE"}` : ""}</p></div><button class="text-button" data-expand-sectors>${sectorsExpanded ? "Show strongest and weakest" : "View all sectors"}</button></div><p class="sector-method" data-sector-method>${sectorMetric === "strength" ? "Mean signed move from open ÷ average daily range; missing baselines excluded." : sectorMetric === "median" ? "Median member return vs previous close; less affected by an outlier." : "Equal-weight mean member return vs previous close."} Sorted highest first. UP/DOWN follows the majority of advancing/declining stocks; unchanged stocks do not vote.</p><div class="sector-summary"><span class="positive">${sectors.filter((s) => s.direction === "UP").length} UP</span><span class="negative">${sectors.filter((s) => s.direction === "DOWN").length} DOWN</span></div>${shown.map((s) => `<details class="home-sector" data-sector-name="${esc(s.name)}" data-change="${s.change}" data-metric-value="${sectorMetricValue(s, sectorMetric) ?? ""}" data-breadth-direction="${s.direction}"><summary><b class="sector-name">${esc(s.name)}<small>${s.count} stocks${s.unknown ? " · " + s.unknown + " unmeasured" : ""}</small></b><span class="sector-meter ${s.direction.toLowerCase()}"><i style="width:${(Math.max(s.up, s.down) / s.count) * 100}%"></i></span><strong class="sector-direction ${s.direction === "UP" ? "positive" : s.direction === "DOWN" ? "negative" : "muted"}" title="${s.up} UP · ${s.down} DOWN · ${s.flat} unchanged">${s.direction}</strong><span class="sector-breadth">${s.up} UP / ${s.down} DOWN</span><strong class="${sectorMetricValue(s, sectorMetric) == null ? "muted" : cls(sectorMetricValue(s, sectorMetric))}">${sectorMetricValue(s, sectorMetric) == null ? "—" : sectorMetric === "strength" ? num(s.strength, 2) + "×" : pct(sectorMetricValue(s, sectorMetric))}</strong></summary><div class="sector-members">${s.members.map((s) => `<button class="text-button" ${rankingPending ? 'disabled title="Full chart candles are loading"' : ""} data-open-stock="${esc(s.symbol)}">${esc(s.symbol)} <span class="${cls(s.change)}">${pct(s.change)}</span></button>`).join("")}</div></details>`).join("")}</section></div>`;
+    const rev = getState().status?.revision ?? snapshot[0]?.lastCandleAt ?? 0;
+    if (
+      A.getHomeSummary &&
+      (!homeSummaryData || homeSummaryData.revision !== rev)
+    ) {
+      loadHomeSummary(false);
+    }
+    const engineOrder = ["orderblock", "tredye", "blockradar", "market-lab"];
+    const fallbackOb = {
+      id: "orderblock",
+      name: "OrderBlock",
+      view: "terminal",
+      scoreLabel: "Conviction",
+      bullish: snapshot
+        .filter((s) => s.direction === "bullish" && s.rank > 0)
+        .sort((a, b) => a.rank - b.rank)
+        .slice(0, 5),
+      bearish: snapshot
+        .filter((s) => s.direction === "bearish" && s.rank > 0)
+        .sort((a, b) => a.rank - b.rank)
+        .slice(0, 5),
+    };
+    const renderEngineCard = (engId) => {
+      const eng =
+        homeSummaryData?.engines?.[engId] ||
+        (engId === "orderblock"
+          ? fallbackOb
+          : {
+              id: engId,
+              name:
+                engId === "tredye"
+                  ? "Tredye"
+                  : engId === "blockradar"
+                    ? "BlockRadar"
+                    : "Market Lab",
+              view: engId === "market-lab" ? "marketlab" : engId,
+              scoreLabel: "Score",
+              bullish: [],
+              bearish: [],
+            });
+      const renderRows = (rows, side) =>
+        rows.length
+          ? rows
+              .map((r) => {
+                const tr = homeRankState.get(`${engId}|${side}|${r.symbol}`);
+                const delta = tr?.delta;
+                const moveDir =
+                  delta == null || delta === 0
+                    ? "flat"
+                    : delta > 0
+                      ? "up"
+                      : "down";
+                const moveBadge =
+                  moveDir === "flat"
+                    ? '<span class="hr-move flat">—</span>'
+                    : moveDir === "up"
+                      ? `<span class="hr-move up">▲${delta}</span>`
+                      : `<span class="hr-move down">▼${Math.abs(delta)}</span>`;
+                const timeStr = formatRankTime(
+                  tr?.updatedAt || r.lastCandleAt || homeSummaryData?.asOf,
+                );
+                return `<button type="button" class="home-rank-card ${side}" data-open-stock="${esc(r.symbol)}" data-rank-move="${moveDir}" data-rank="${r.rank}"><span class="hr-rank">#${r.rank}</span>${moveBadge}<b class="hr-sym">${esc(r.symbol)}</b><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong><span class="hr-time">${esc(timeStr)}</span></button>`;
+              })
+              .join("")
+          : '<p class="muted pick-none">Waiting…</p>';
+      return `<article class="workspace-card home-engine-panel" data-engine-card="${esc(engId)}"><header class="home-engine-head"><h3>${esc(eng.name)}</h3><button type="button" class="text-button hr-open-btn" data-navigate="${esc(eng.view)}">Open ↗</button></header><div class="home-engine-cols"><div class="home-engine-col bull"><h4>Bullish</h4><div class="home-rank-list">${renderRows(eng.bullish || [], "bullish")}</div></div><div class="home-engine-col bear"><h4>Bearish</h4><div class="home-rank-list">${renderRows(eng.bearish || [], "bearish")}</div></div></div></article>`;
+    };
+    const markup = `<div class="home-heading"><div><span class="eyebrow">YOUR WORKSPACE</span><h2>Good ${istGreeting()}, ${esc(preferences().name || "Trader")}.</h2><p class="muted">${homeSummaryData?.marketHours ? "Live WebSocket" : source === "yahoo" ? "Upstox / Yahoo Fallback" : source === "sample" ? "Synthetic sample" : "Imported candles"} · ${snapshot[0]?.sessionDate || "Latest available session"}</p></div><button class="button primary" data-navigate="terminal">Open Order Block ↗</button></div><div class="home home-v2"><section class="home-engines-grid" id="home-engines-grid" aria-label="4-Engine Live Top 5 Summary">${engineOrder.map(renderEngineCard).join("")}</section><section class="workspace-card home-sectors"><div class="section-head"><div><h3>Sectors now</h3><label class="sector-ranking-label">Rank by <select data-sector-metric aria-label="Sector ranking metric"><option value="change" ${sectorMetric === "change" ? "selected" : ""}>Mean return</option><option value="median" ${sectorMetric === "median" ? "selected" : ""}>Median return</option><option value="strength" ${sectorMetric === "strength" ? "selected" : ""}>Normalized strength</option></select></label><p>${sectors.length} sectors · F&O stock breadth${getState().status?.coverage ? ` · ${getState().status.coverage.available}/${getState().status.coverage.eligible} stocks${getState().status.coverage.complete ? " · complete" : " · PARTIAL COVERAGE"}` : ""}</p></div><button class="text-button" data-expand-sectors>${sectorsExpanded ? "Show strongest and weakest" : "View all sectors"}</button></div><p class="sector-method" data-sector-method>${sectorMetric === "strength" ? "Mean signed move from open ÷ average daily range; missing baselines excluded." : sectorMetric === "median" ? "Median member return vs previous close; less affected by an outlier." : "Equal-weight mean member return vs previous close."} Sorted highest first. UP/DOWN follows the majority of advancing/declining stocks; unchanged stocks do not vote.</p><div class="sector-summary"><span class="positive">${sectors.filter((s) => s.direction === "UP").length} UP</span><span class="negative">${sectors.filter((s) => s.direction === "DOWN").length} DOWN</span></div>${shown.map((s) => `<details class="home-sector" data-sector-name="${esc(s.name)}" data-change="${s.change}" data-metric-value="${sectorMetricValue(s, sectorMetric) ?? ""}" data-breadth-direction="${s.direction}"><summary><b class="sector-name">${esc(s.name)}<small>${s.count} stocks${s.unknown ? " · " + s.unknown + " unmeasured" : ""}</small></b><span class="sector-meter ${s.direction.toLowerCase()}"><i style="width:${(Math.max(s.up, s.down) / s.count) * 100}%"></i></span><strong class="sector-direction ${s.direction === "UP" ? "positive" : s.direction === "DOWN" ? "negative" : "muted"}" title="${s.up} UP · ${s.down} DOWN · ${s.flat} unchanged">${s.direction}</strong><span class="sector-breadth">${s.up} UP / ${s.down} DOWN</span><strong class="${sectorMetricValue(s, sectorMetric) == null ? "muted" : cls(sectorMetricValue(s, sectorMetric))}">${sectorMetricValue(s, sectorMetric) == null ? "—" : sectorMetric === "strength" ? num(s.strength, 2) + "×" : pct(sectorMetricValue(s, sectorMetric))}</strong></summary><div class="sector-members">${s.members.map((s) => `<button class="text-button" ${rankingPending ? 'disabled title="Full chart candles are loading"' : ""} data-open-stock="${esc(s.symbol)}">${esc(s.symbol)} <span class="${cls(s.change)}">${pct(s.change)}</span></button>`).join("")}</div></details>`).join("")}</section></div>`;
     const heading = homeRoot.querySelector(":scope > .home-heading"),
       current = homeRoot.querySelector(":scope > .home");
     if (heading && current) {
@@ -539,7 +659,7 @@ export function createWorkspace({ getState, actions: A }) {
   function renderSettings() {
     const p = preferences();
     $("settings-view").innerHTML =
-      `<div class="section-head"><div><h2>Settings</h2><p>Preferences sync privately with your account.</p></div></div><nav class="settings-index" aria-label="Settings sections"><button type="button" data-settings-section="preferences-form">Workspace preferences</button><button type="button" data-settings-section="settings-data">Data & backups</button><button type="button" data-settings-section="experience-settings">Workspace behavior</button></nav><form id="preferences-form" class="workspace-card settings-form"><header class="settings-section-heading"><h3>Workspace preferences</h3><p>Choose how your workspace and risk defaults behave.</p></header><div class="form-grid"><label>Display name<input name="name" value="${esc(p.name || "Trader")}" maxlength="60"></label><label>Chart timeframe<select name="timeframe">${[1, 5, 15, 30].map((t) => `<option value="${t}" ${Number(p.timeframe) === t ? "selected" : ""}>${t} minutes</option>`).join("")}</select></label><label>Default capital ₹<input name="capital" type="number" min="1" value="${Number(p.capital) || 100000}" required></label><label>Risk per trade %<input name="risk" type="number" min=".01" max="100" step="any" value="${Number(p.risk) || 1}" required></label><label>Colour theme<select name="theme"><option value="dark" ${document.documentElement.dataset.theme === "dark" ? "selected" : ""}>Dark</option><option value="light" ${document.documentElement.dataset.theme === "light" ? "selected" : ""}>Light</option></select></label></div><button class="button primary" type="submit">Save preferences</button></form><section id="settings-data" class="workspace-card settings-data"><h3>Data & backups</h3><p>Yahoo supplies latest available OHLCV. The latest session is cached locally. Journal, watchlist and preferences sync privately to your account. This device caches them for quick access.</p><button class="button subtle" data-export-workspace>Export workspace backup</button><label class="button subtle" for="workspace-backup">Restore backup<input type="file" id="workspace-backup" accept="application/json,.json" hidden></label></section>`;
+      `<div class="section-head"><div><h2>Settings</h2><p>Preferences sync privately with your account.</p></div></div><form id="preferences-form" class="workspace-card settings-form"><header class="settings-section-heading"><h3>Workspace preferences</h3><p>Choose how your workspace and risk defaults behave.</p></header><div class="form-grid"><label>Display name<input name="name" value="${esc(p.name || "Trader")}" maxlength="60"></label><label>Chart timeframe<select name="timeframe">${[1, 5, 15, 30].map((t) => `<option value="${t}" ${Number(p.timeframe) === t ? "selected" : ""}>${t} minutes</option>`).join("")}</select></label><label>Default capital ₹<input name="capital" type="number" min="1" value="${Number(p.capital) || 100000}" required></label><label>Risk per trade %<input name="risk" type="number" min=".01" max="100" step="any" value="${Number(p.risk) || 1}" required></label><label>Colour theme<select name="theme"><option value="dark" ${document.documentElement.dataset.theme === "dark" ? "selected" : ""}>Dark</option><option value="light" ${document.documentElement.dataset.theme === "light" ? "selected" : ""}>Light</option></select></label></div><button class="button primary" type="submit">Save preferences</button></form>`;
   }
   function renderFeedback() {
     $("feedback-view").innerHTML =

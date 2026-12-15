@@ -192,6 +192,35 @@ function renderShell() {
       </div>
 
       <div id="rl-audit-area" class="replay-audit-card" hidden></div>
+
+      <section class="replay-board-card" id="rl-ranklog-section" style="margin-top:16px;">
+        <div class="replay-toolbar" style="margin-bottom:10px;">
+          <div class="replay-toolbar-group">
+            <strong style="font-size:14px;">Past Ranking &amp; Scoring Log (5m)</strong>
+            <span class="replay-pill" id="rl-log-source">Select stock &amp; engine</span>
+          </div>
+          <div class="replay-toolbar-spacer"></div>
+          <div class="replay-toolbar-group">
+            <span class="replay-label">Date</span>
+            <select id="rl-log-date" class="replay-select"></select>
+            <span class="replay-label">Stock</span>
+            <select id="rl-log-symbol" class="replay-select"></select>
+            <span class="replay-label">Engine</span>
+            <select id="rl-log-engine" class="replay-select">
+              <option value="orderblock">OrderBlock</option>
+              <option value="tredye">Tredye</option>
+              <option value="blockradar">BlockRadar</option>
+              <option value="market-lab">Market Lab</option>
+            </select>
+            <button id="rl-log-load" class="replay-btn primary" type="button">View Log</button>
+            <button id="rl-log-csv" class="replay-btn" type="button" disabled>Export CSV</button>
+            <button id="rl-log-json" class="replay-btn" type="button" disabled>Export JSON</button>
+          </div>
+        </div>
+        <div id="rl-ranklog-body" class="replay-empty">
+          Choose a date, stock (e.g. SWIGGY), and engine to inspect its 5-minute interval ranking &amp; scoring history.
+        </div>
+      </section>
     </div>
   `;
 
@@ -301,6 +330,115 @@ function bindEvents() {
   $("rl-preview-terminal")?.addEventListener("click", () =>
     previewInWorkspace("terminal"),
   );
+  $("rl-log-load")?.addEventListener("click", loadRankLog);
+  $("rl-log-csv")?.addEventListener("click", () => exportRankLog("csv"));
+  $("rl-log-json")?.addEventListener("click", () => exportRankLog("json"));
+}
+
+let lastRankLogResult = null;
+async function populateRankLogControls() {
+  const dateSel = $("rl-log-date");
+  const symSel = $("rl-log-symbol");
+  if (!dateSel || !symSel) return;
+  const allDates = [...new Set([...state.dates.map((d) => d.date || d), ...state.baselines.map((b) => b.date || b)])].filter(Boolean).sort().reverse();
+  if (!allDates.length) {
+    const istToday = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    allDates.push(istToday);
+  }
+  const prevDate = dateSel.value;
+  dateSel.innerHTML = allDates.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join("");
+  if (prevDate && allDates.includes(prevDate)) dateSel.value = prevDate;
+  if (!symSel.options.length) {
+    try {
+      const res = await apiJson(`/api/replay/rank-log/symbols?date=${encodeURIComponent(dateSel.value)}`);
+      symSel.innerHTML = (res.symbols || []).map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
+    } catch {}
+  }
+}
+
+function formatContextSummary(row) {
+  const c = row.context || {};
+  return Object.entries(c)
+    .filter(([, v]) => v != null && v !== "")
+    .map(([k, v]) => `${k}: ${v}`)
+    .join(" · ") || "—";
+}
+
+async function loadRankLog() {
+  const date = $("rl-log-date")?.value;
+  const symbol = $("rl-log-symbol")?.value;
+  const engine = $("rl-log-engine")?.value || "orderblock";
+  const body = $("rl-ranklog-body");
+  const badge = $("rl-log-source");
+  if (!date || !symbol || !body) return;
+  body.innerHTML = "Loading 5-minute ranking log…";
+  try {
+    const res = await apiJson(
+      `/api/replay/rank-log?date=${encodeURIComponent(date)}&engine=${encodeURIComponent(engine)}&symbol=${encodeURIComponent(symbol)}`,
+    );
+    lastRankLogResult = res;
+    const rows = res.rows || [];
+    if (badge) badge.textContent = `${rows.length} intervals (${res.source || "none"})`;
+    if ($("rl-log-csv")) $("rl-log-csv").disabled = !rows.length;
+    if ($("rl-log-json")) $("rl-log-json").disabled = !rows.length;
+    if (!rows.length) {
+      body.innerHTML = `<div class="replay-empty">No 5-minute intervals recorded or computable for ${esc(symbol)} on ${esc(date)}.</div>`;
+      return;
+    }
+    body.innerHTML = `<div class="replay-table-wrap" style="max-height:360px;"><table class="replay-table"><thead><tr><th>5m Time (IST)</th><th>Side</th><th># Rank</th><th>Rank Δ</th><th>% Chg</th><th>Score</th><th>Basis</th><th>LTP</th><th>VWAP</th><th>Context</th></tr></thead><tbody>${rows
+      .map((r) => {
+        const dStr =
+          r.rankDelta === "NEW"
+            ? '<span class="replay-pill">NEW</span>'
+            : r.rankDelta > 0
+              ? `<span class="replay-bull-txt">▲ +${r.rankDelta}</span>`
+              : r.rankDelta < 0
+                ? `<span class="replay-bear-txt">▼ ${r.rankDelta}</span>`
+                : "—";
+        return `<tr><td>${esc(r.intervalTime)}</td><td class="${r.side === "BULL" ? "replay-bull-txt" : "replay-bear-txt"}">${esc(r.side)}</td><td>${r.rank != null ? "#" + r.rank : "Unranked"}</td><td>${dStr}</td><td>${fmtPct(r.changePct)}</td><td><strong>${num(r.score, 2)}</strong></td><td>${esc(r.basis)}</td><td>₹${num(r.price, 2)}</td><td>${r.vwap != null ? "₹" + num(r.vwap, 2) : "—"}</td><td>${esc(formatContextSummary(r))}</td></tr>`;
+      })
+      .join("")}</tbody></table></div>`;
+  } catch (err) {
+    body.innerHTML = `<div class="replay-empty">${esc(err.message)}</div>`;
+  }
+}
+
+function exportRankLog(format) {
+  if (!lastRankLogResult?.rows?.length) return;
+  const { date, engine, symbol, rows } = lastRankLogResult;
+  let blob, ext;
+  if (format === "json") {
+    blob = new Blob([JSON.stringify(lastRankLogResult, null, 2)], { type: "application/json" });
+    ext = "json";
+  } else {
+    const header = ["Time(IST)", "Symbol", "Engine", "Side", "Rank", "RankDelta", "ChangePct", "Score", "Basis", "LTP", "VWAP", "Context"];
+    const lines = [header.join(",")].concat(
+      rows.map((r) =>
+        [
+          r.intervalTime,
+          r.symbol,
+          engine,
+          r.side,
+          r.rank ?? "",
+          r.rankDelta ?? "",
+          r.changePct,
+          r.score,
+          `"${String(r.basis || "").replace(/"/g, '""')}"`,
+          r.price,
+          r.vwap ?? "",
+          `"${formatContextSummary(r).replace(/"/g, '""')}"`,
+        ].join(","),
+      ),
+    );
+    blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+    ext = "csv";
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `rank-log-${symbol}-${engine}-${date}.${ext}`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function refreshMetadata() {
@@ -318,6 +456,7 @@ async function refreshMetadata() {
       baselineFiles: 0,
     };
     state.recorder = statusRes.recorder || null;
+    populateRankLogControls();
 
     const sel = $("rl-date-select");
     if (sel) {

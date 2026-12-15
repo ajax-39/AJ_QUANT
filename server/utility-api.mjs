@@ -29,6 +29,7 @@ import { MarketLabService } from "./engines/market-lab/market-lab-service.mjs";
 import { TickRecorder } from "./replay/tick-recorder-plain-csv.mjs";
 import { BaselineRecorder } from "./replay/baseline-recorder.mjs";
 import { createReplayApi } from "./replay/replay-api.mjs";
+import { RankLogRecorder } from "./replay/rank-log-recorder.mjs";
 import { sendJson, sendBytes } from "./http-response.mjs";
 import path from "node:path";
 const fail = (message, status = 400) =>
@@ -99,7 +100,6 @@ export function createUtilityApi(
     });
   const tickRecorder = new TickRecorder();
   const baselineRecorder = new BaselineRecorder();
-  const replayApi = createReplayApi({ market, tickRecorder, baselineRecorder });
   const upstoxLiveFeed =
     providedUpstoxLiveFeed ||
     new UpstoxLiveFeed({
@@ -130,6 +130,16 @@ export function createUtilityApi(
     .register(new BlockRadarService({ market }))
     .register(new MarketLabService({ market }))
     .bindHub(hub);
+  const rankLogRecorder = new RankLogRecorder({ market, engines });
+  hub.on("snapshot", (snapshot) => {
+    const status = hub.getStatus();
+    if (!status?.marketHours) return;
+    const ts = status.asOf || Date.now();
+    // Snap to latest 5-minute IST boundary
+    const bucket = Math.floor(ts / 300000) * 300000;
+    rankLogRecorder.recordInterval(snapshot, bucket).catch(() => {});
+  });
+  const replayApi = createReplayApi({ market, engines, tickRecorder, baselineRecorder, rankLogRecorder });
   if (market.providerId === "upstox") {
     benchmark.setProvider(upstoxProvider);
     market.liveFeed = upstoxLiveFeed;
@@ -435,6 +445,130 @@ export function createUtilityApi(
       }
       if (p === "/api/engines") {
         await sendJson(req, res, { engines: engines.list() });
+        return true;
+      }
+      if (p === "/api/engines/home-summary") {
+        const limit = Math.max(1, Math.min(10, Number(q.get("limit")) || 5));
+        const [obBoard, tredyeBoard, brBoard, mlBoard] = await Promise.all([
+          boards.board(options(url)),
+          engines.board("tredye", { sort: "SETUP_SCORE" }),
+          engines.board("blockradar", { filter: "ALL" }),
+          engines.board("market-lab", { filter: "ALL" }),
+        ]);
+        const pickTop = (stocks = []) => {
+          const toRow = (s) => ({
+            symbol: s.symbol,
+            name: s.name || s.symbol,
+            sector: s.sector || "",
+            direction: s.direction,
+            rank: s.rank,
+            score: s.score ?? 0,
+            change: s.change ?? 0,
+            price: s.price ?? 0,
+            lastCandleAt: s.lastCandleAt ?? null,
+          });
+          const byRank = (a, b) => (a.rank || 9999) - (b.rank || 9999);
+          return {
+            bullish: stocks
+              .filter((s) => s.direction === "bullish" && s.rank > 0)
+              .sort(byRank)
+              .slice(0, limit)
+              .map(toRow),
+            bearish: stocks
+              .filter((s) => s.direction === "bearish" && s.rank > 0)
+              .sort(byRank)
+              .slice(0, limit)
+              .map(toRow),
+          };
+        };
+        const status = hub.getStatus();
+        await sendJson(req, res, {
+          revision: obBoard.revision ?? status?.revision ?? 0,
+          asOf: obBoard.asOf ?? status?.asOf ?? Date.now(),
+          sessionDate: obBoard.stocks?.[0]?.sessionDate || status?.sessionDate || null,
+          marketHours: !!status?.marketHours,
+          engines: {
+            orderblock: {
+              id: "orderblock",
+              name: "OrderBlock",
+              view: "terminal",
+              scoreLabel: "Conviction",
+              ...pickTop(obBoard.stocks),
+            },
+            tredye: {
+              id: "tredye",
+              name: "Tredye",
+              view: "tredye",
+              scoreLabel: "Setup",
+              ...pickTop(tredyeBoard.stocks),
+            },
+            blockradar: {
+              id: "blockradar",
+              name: "BlockRadar",
+              view: "blockradar",
+              scoreLabel: "Score",
+              ...pickTop(brBoard.stocks),
+            },
+            "market-lab": {
+              id: "market-lab",
+              name: "Market Lab",
+              view: "marketlab",
+              scoreLabel: "Disp",
+              ...pickTop(mlBoard.stocks),
+            },
+          },
+        });
+        return true;
+      }
+      if (p === "/api/market/stream") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        });
+        const sendEvent = (event, payload) => {
+          if (res.writableEnded) return;
+          res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+        };
+        const status = hub.getStatus();
+        sendEvent("revision", {
+          revision: status?.revision ?? 0,
+          asOf: status?.asOf ?? Date.now(),
+          marketHours: !!status?.marketHours,
+        });
+        let tickTimer = null;
+        const onSnapshot = () => {
+          const st = hub.getStatus();
+          sendEvent("revision", {
+            revision: st?.revision ?? 0,
+            asOf: st?.asOf ?? Date.now(),
+            marketHours: !!st?.marketHours,
+          });
+        };
+        const onTicks = () => {
+          if (tickTimer) return;
+          tickTimer = setTimeout(() => {
+            tickTimer = null;
+            const st = hub.getStatus();
+            sendEvent("revision", {
+              revision: st?.revision ?? 0,
+              asOf: st?.asOf ?? Date.now(),
+              marketHours: !!st?.marketHours,
+            });
+          }, 1500);
+        };
+        const heartbeat = setInterval(() => {
+          if (!res.writableEnded) res.write(": ping\n\n");
+        }, 25000);
+        hub.on("snapshot", onSnapshot);
+        hub.on("live_ticks", onTicks);
+        req.on("close", () => {
+          clearInterval(heartbeat);
+          if (tickTimer) clearTimeout(tickTimer);
+          hub.off("snapshot", onSnapshot);
+          hub.off("live_ticks", onTicks);
+        });
         return true;
       }
       if (p === "/api/engines/tredye/board") {
