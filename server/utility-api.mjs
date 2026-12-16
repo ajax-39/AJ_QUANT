@@ -26,10 +26,8 @@ import { OrderBlockEngine } from "./engines/orderblock/orderblock-engine.mjs";
 import { TredyeService } from "./engines/tredye/tredye-service.mjs";
 import { BlockRadarService } from "./engines/blockradar/blockradar-service.mjs";
 import { MarketLabService } from "./engines/market-lab/market-lab-service.mjs";
-import { TickRecorder } from "./replay/tick-recorder-plain-csv.mjs";
-import { BaselineRecorder } from "./replay/baseline-recorder.mjs";
 import { createReplayApi } from "./replay/replay-api.mjs";
-import { RankLogRecorder } from "./replay/rank-log-recorder.mjs";
+import { SnapshotRecorder } from "./replay/snapshot-recorder.mjs";
 import { sendJson, sendBytes } from "./http-response.mjs";
 import path from "node:path";
 const fail = (message, status = 400) =>
@@ -98,8 +96,6 @@ export function createUtilityApi(
       auth: upstoxAuth,
       mapper: upstoxMapper,
     });
-  const tickRecorder = new TickRecorder();
-  const baselineRecorder = new BaselineRecorder();
   const upstoxLiveFeed =
     providedUpstoxLiveFeed ||
     new UpstoxLiveFeed({
@@ -117,55 +113,26 @@ export function createUtilityApi(
   )
     .setBenchmark(benchmark)
     .bind();
-  hub.on("live_ticks", (updates) => {
-    try {
-      tickRecorder.recordUpdates(updates);
-    } catch {
-      // Replay recording errors must never disturb live market updates
-    }
-  });
   const engines = new EngineRegistry()
     .register(new OrderBlockEngine({ boardService: boards }))
     .register(new TredyeService({ market }))
     .register(new BlockRadarService({ market }))
     .register(new MarketLabService({ market }))
     .bindHub(hub);
-  const rankLogRecorder = new RankLogRecorder({ market, engines });
-  hub.on("snapshot", (snapshot) => {
-    const status = hub.getStatus();
-    if (!status?.marketHours) return;
-    const ts = status.asOf || Date.now();
-    // Snap to latest 5-minute IST boundary
-    const bucket = Math.floor(ts / 300000) * 300000;
-    rankLogRecorder.recordInterval(snapshot, bucket).catch(() => {});
-  });
-  const replayApi = createReplayApi({ market, engines, tickRecorder, baselineRecorder, rankLogRecorder });
+  const snapshotRecorder = new SnapshotRecorder({ market, engines }).startScheduler();
+  const replayApi = createReplayApi({ market, engines, snapshotRecorder });
   if (market.providerId === "upstox") {
     benchmark.setProvider(upstoxProvider);
     market.liveFeed = upstoxLiveFeed;
     hub.startLiveFeed().catch(() => {});
   }
-  market.ready
-    .then(() => {
-      try {
-        baselineRecorder.observeMarket(market, upstoxMapper, benchmark);
-      } catch {
-        // Isolated
-      }
-    })
-    .catch(() => {});
   process.once("SIGINT", () => {
-    tickRecorder.close().catch(() => {});
+    snapshotRecorder.stopScheduler();
   });
   process.once("SIGTERM", () => {
-    tickRecorder.close().catch(() => {});
+    snapshotRecorder.stopScheduler();
   });
   hub.onSnapshotPersist(async (snapshot) => {
-    try {
-      baselineRecorder.observeMarket(market, upstoxMapper, benchmark);
-    } catch {
-      // Isolated
-    }
     const result = await boards.analyze(snapshot),
       rankings = result.rows.map((s) => [
         s.symbol,

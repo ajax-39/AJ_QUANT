@@ -3,217 +3,146 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { istWallToMs } from "../server/replay/clock.mjs";
-import { BaselineRecorder } from "../server/replay/baseline-recorder.mjs";
-import {
-  TickRecorder,
-  readTapeRows,
-  CSV_COLUMNS,
-} from "../server/replay/tick-recorder-plain-csv.mjs";
-import { TapeSimulator } from "../server/replay/tape-simulator.mjs";
+import { Readable } from "node:stream";
+import { SnapshotRecorder, ENGINES, ENGINE_METRICS } from "../server/replay/snapshot-recorder.mjs";
+import { SnapshotAnalyzer } from "../server/replay/snapshot-analyzer.mjs";
+import { createReplayApi } from "../server/replay/replay-api.mjs";
+import { EngineRegistry } from "../server/engines/engine-registry.mjs";
 
-function mkTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "ob-replay-test-"));
-}
-
-test("BaselineRecorder saves, loads, and lists daily .json.gz baselines", () => {
-  const dir = mkTempDir();
-  const cfgPath = path.join(dir, "replay.json");
-  fs.writeFileSync(
-    cfgPath,
-    JSON.stringify({ autoRecord: true, retentionDays: 60 }),
-  );
-  const rec = new BaselineRecorder({ baselinesDir: dir, configPath: cfgPath });
-
-  const events = [
-    {
-      symbol: "RELIANCE",
-      name: "Reliance Industries",
-      sector: "Energy",
-      previousClose: 1285,
-      averageDailyMove: 22.5,
-      pdc: 1285,
-    },
-    {
-      symbol: "SBIN",
-      name: "State Bank of India",
-      sector: "Banking",
-      previousClose: 810,
-      averageDailyMove: 14.0,
-      pdc: 810,
-    },
-  ];
-  const filePath = rec.saveBaseline(events, "2026-12-14");
-  assert.ok(filePath && fs.existsSync(filePath));
-  assert.deepEqual(rec.listDates(), ["2026-12-14"]);
-
-  const loaded = rec.loadBaseline("2026-12-14");
-  assert.equal(loaded.date, "2026-12-14");
-  assert.equal(loaded.count, 2);
-  assert.equal(loaded.events[0].symbol, "RELIANCE");
-  assert.equal(loaded.events[0].previousClose, 1285);
-});
-
-test("TickRecorder writes 34-column AJAX_QUANT schema and supports append-safe restarts", async () => {
-  const dir = mkTempDir();
-  const cfgPath = path.join(dir, "replay.json");
-  fs.writeFileSync(
-    cfgPath,
-    JSON.stringify({ autoRecord: true, retentionDays: 60 }),
-  );
-
-  assert.equal(CSV_COLUMNS.length, 34);
-  const t1 = istWallToMs(2026, 12, 14, 9, 16, 10);
-  const t2 = istWallToMs(2026, 12, 14, 9, 17, 10);
-  const afterHours = istWallToMs(2026, 12, 14, 16, 0, 0);
-
-  const rec1 = new TickRecorder({
-    tapesDir: dir,
-    configPath: cfgPath,
-    bufferSize: 10,
-    enforceMarketHours: true,
-  });
-  assert.equal(
-    rec1.recordTick({ ts_ms: afterHours, symbol: "RELIANCE", ltp: 1300 }),
-    false,
-  );
-  assert.equal(
-    rec1.recordTick({
-      ts_ms: t1,
-      symbol: "RELIANCE",
-      ltp: 1290.5,
-      prev_close: 1285,
-      open: 1286,
-      high: 1291,
-      low: 1285,
-      vtt: 150000,
-      atp: 1288.2,
-      oi: 45000000,
-      tbq: 12000,
-      tsq: 9500,
-      oi_base: 44500000,
-      depth: {
-        buy: [{ price: 1290.4, quantity: 100 }],
-        sell: [{ price: 1290.6, quantity: 150 }],
-      },
-      extras: { tag: "test" },
-    }),
-    true,
-  );
-  await rec1.close();
-
-  // Simulate mid-day restart appending to same file
-  const rec2 = new TickRecorder({
-    tapesDir: dir,
-    configPath: cfgPath,
-    bufferSize: 10,
-    enforceMarketHours: true,
-  });
-  rec2.recordTick({
-    ts_ms: t2,
-    symbol: "RELIANCE",
-    ltp: 1295.0,
-    prev_close: 1285,
-    vtt: 220000,
-  });
-  await rec2.close();
-
-  const rows = readTapeRows(rec2.getFilePath("2026-12-14"));
-  assert.equal(rows.length, 2);
-  assert.equal(rows[0].symbol, "RELIANCE");
-  assert.equal(rows[0].atp, 1288.2);
-  assert.equal(rows[0].depth.buy[0].price, 1290.4);
-  assert.equal(rows[0].depth.sell[0].quantity, 150);
-  assert.equal(rows[0].oi_base, 44500000);
-  assert.deepEqual(rows[0].extras, { tag: "test" });
-  assert.equal(rows[1].ltp, 1295.0);
-});
-
-test("TapeSimulator enforces strict No Look-Ahead and runs BoardService + Full-Day Audit", async () => {
-  const dir = mkTempDir();
-  const baseDir = path.join(dir, "baselines");
-  const tapesDir = path.join(dir, "tapes");
-  const cfgPath = path.join(dir, "replay.json");
-  fs.writeFileSync(
-    cfgPath,
-    JSON.stringify({ autoRecord: true, retentionDays: 60 }),
-  );
-
-  const dateStr = "2026-12-14";
-  const baseRec = new BaselineRecorder({
-    baselinesDir: baseDir,
-    configPath: cfgPath,
-  });
-  baseRec.saveBaseline(
-    [
-      {
-        symbol: "RELIANCE",
-        name: "Reliance",
-        sector: "Energy",
-        previousClose: 1280,
-        averageDailyMove: 20,
-        pdc: 1280,
-      },
-      {
-        symbol: "SBIN",
-        name: "SBI",
-        sector: "Banking",
-        previousClose: 800,
-        averageDailyMove: 12,
-        pdc: 800,
-      },
-    ],
-    dateStr,
-  );
-
-  const tickRec = new TickRecorder({
-    tapesDir,
-    configPath: cfgPath,
-    ignoreAutoRecord: true,
-    enforceMarketHours: false,
-  });
-  // Feed 15 minutes of 1m ticks (09:16..09:30 IST)
-  for (let m = 16; m <= 30; m++) {
-    const ts = istWallToMs(2026, 12, 14, 9, m, 15);
-    tickRec.recordTick({
-      ts_ms: ts,
-      symbol: "RELIANCE",
-      ltp: 1280 + (m - 15) * 1.5,
-      prev_close: 1280,
-      vtt: (m - 15) * 10000,
-    });
-    tickRec.recordTick({
-      ts_ms: ts,
-      symbol: "SBIN",
-      ltp: 800 - (m - 15) * 0.8,
-      prev_close: 800,
-      vtt: (m - 15) * 8000,
+function makeMockEngines() {
+  const reg = new EngineRegistry();
+  for (const id of ENGINES) {
+    reg.register({
+      id,
+      name: id,
+      board: (_opts, snap) => ({
+        rows: snap.map((s, idx) => ({
+          ...s,
+          direction: s.change >= 0 ? "bullish" : "bearish",
+          rank: idx + 1,
+          score: 90 - idx * 10,
+          directionStrength: 80,
+          efficiency: 0.72,
+          relativeVolume: 2.4,
+          vwap: s.price - 1,
+          strengthScore: 85,
+          rupeeFlowCr: 15.2,
+          buyPct: 67,
+          rvol: 2.1,
+          disp: 1.85,
+          buyersPct: 64,
+        })),
+      }),
     });
   }
-  await tickRec.close();
+  return reg;
+}
 
-  const sim = new TapeSimulator({ dateStr, baselinesDir: baseDir, tapesDir });
-  const meta = sim.load();
-  assert.equal(meta.baselineCount, 2);
-  assert.equal(meta.tickCount, 30);
-  assert.equal(meta.checkpointCount, 75);
+function makeSnap(prices) {
+  return [
+    { symbol: "RELIANCE", price: prices[0], change: 2.5 },
+    { symbol: "TCS", price: prices[1], change: -1.8 },
+  ];
+}
 
-  // Step to 09:20:00 (index 0): 09:16..09:19 ticks (8 ticks) are <= 09:20:00; 09:20:15 is excluded (No Look-Ahead)
-  const s0 = await sim.stepTo(0);
-  assert.equal(s0.checkpoint.hhmm, "09:20");
-  assert.equal(s0.ticksProcessed, 8);
-  assert.equal(s0.board.stocks.length, 2);
+test("SnapshotRecorder writes 4 separate NDJSON files per day with <=10 metrics and deduplicates minutes", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "snap-rec-"));
+  const cfgPath = path.join(tmpDir, "replay.json");
+  try {
+    const engines = makeMockEngines();
+    const rec = new SnapshotRecorder({ dir: tmpDir, configPath: cfgPath, engines });
 
-  // Step forward to 09:30:15? At 09:30:00 (index 2), 09:16..09:29 (28 ticks) are visible
-  const s2 = await sim.stepTo("09:30");
-  assert.equal(s2.ticksProcessed, 28);
+    // 09:20 IST = 2026-12-16T03:50:00.000Z
+    const ts1 = Date.parse("2026-12-16T03:50:00.000Z");
+    const r1 = await rec.captureAll({ ts: ts1, snapshot: makeSnap([1300, 3900]) });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.captured, 4);
 
-  // Step backward to 09:20:00 (index 0): must reset and only show 8 ticks (No Look-Ahead)
-  const sBack = await sim.stepTo(0);
-  assert.equal(sBack.ticksProcessed, 8);
+    // Duplicate capture in same minute should be skipped when force=false
+    const rDup = await rec.captureAll({ ts: ts1 + 15000, snapshot: makeSnap([1301, 3901]) });
+    assert.equal(rDup.captured, 0);
 
-  // Full-day audit
-  const audit = await sim.runFullDayAudit();
-  assert.equal(audit.date, dateStr);
-  assert.ok(audit.summary.orderblock);
+    // 09:21 IST
+    const ts2 = ts1 + 60000;
+    const r2 = await rec.captureAll({ ts: ts2, snapshot: makeSnap([1305, 3890]) });
+    assert.equal(r2.captured, 4);
+
+    for (const e of ENGINES) {
+      const file = path.join(tmpDir, "2026-12-16", `${e}.jsonl`);
+      assert.equal(fs.existsSync(file), true);
+      const snaps = rec.loadEngineSnapshots("2026-12-16", e);
+      assert.equal(snaps.length, 2);
+      assert.ok(Object.keys(snaps[0].stocks[0].m).length <= 10);
+      assert.equal(ENGINE_METRICS[e].length, 10);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("createReplayApi serves dates, checkpoint, cross-engine, timeline, and backtest", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "snap-api-"));
+  const cfgPath = path.join(tmpDir, "replay.json");
+  try {
+    const engines = makeMockEngines();
+    const rec = new SnapshotRecorder({ dir: tmpDir, configPath: cfgPath, engines });
+    const t0 = Date.parse("2026-12-16T03:50:00.000Z"); // 09:20 IST
+    for (let i = 0; i < 6; i++) {
+      await rec.captureAll({
+        ts: t0 + i * 60000,
+        snapshot: makeSnap([100 + i * 2, 200 - i * 2]),
+      });
+    }
+
+    const api = createReplayApi({ engines, snapshotRecorder: rec });
+    const callApi = async (method, urlPath, bodyObj = null) => {
+      const req = Readable.from(bodyObj ? [Buffer.from(JSON.stringify(bodyObj))] : []);
+      req.method = method;
+      req.headers = {};
+      let status = 200;
+      let raw = "";
+      const res = {
+        writeHead: (s) => { status = s; },
+        end: (d) => { raw = d || ""; },
+      };
+      const url = new URL(`http://localhost${urlPath}`);
+      await api(req, res, url);
+      return { status, body: raw ? JSON.parse(raw) : {} };
+    };
+
+    const datesRes = await callApi("GET", "/api/replay/dates");
+    assert.equal(datesRes.status, 200);
+    assert.deepEqual(datesRes.body.dates, ["2026-12-16"]);
+
+    const cpRes = await callApi("GET", "/api/replay/checkpoint?date=2026-12-16&engine=orderblock&step=1&topN=5");
+    assert.equal(cpRes.status, 200);
+    assert.equal(cpRes.body.totalCheckpoints, 6);
+    assert.equal(cpRes.body.bullish[0].symbol, "RELIANCE");
+
+    const crossRes = await callApi("GET", "/api/replay/cross-engine?date=2026-12-16&hhmm=09:20&topN=5");
+    assert.equal(crossRes.status, 200);
+    assert.equal(crossRes.body.confluence.length, 2);
+    assert.equal(crossRes.body.confluence[0].count, 4);
+
+    const tlRes = await callApi("GET", "/api/replay/timeline?date=2026-12-16&symbol=RELIANCE&step=1");
+    assert.equal(tlRes.status, 200);
+    assert.equal(tlRes.body.timeline.length, 6);
+
+    const btRes = await callApi("POST", "/api/replay/backtest", {
+      date: "2026-12-16",
+      engine: "orderblock",
+      topN: 5,
+      stepMinutes: 1,
+      minConfluence: 2,
+    });
+    assert.equal(btRes.status, 200);
+    assert.ok(btRes.body.summary.totalSignals > 0);
+    assert.ok(btRes.body.summary.avg5m > 0);
+
+    // Ensure SnapshotAnalyzer is also directly usable
+    const analyzer = new SnapshotAnalyzer(rec);
+    assert.equal(analyzer.getSessionMeta("2026-12-16").totalCheckpoints1m, 6);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

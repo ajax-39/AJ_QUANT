@@ -3,91 +3,55 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { RankLogRecorder } from "../server/replay/rank-log-recorder.mjs";
+import { SnapshotRecorder } from "../server/replay/snapshot-recorder.mjs";
+import { SnapshotAnalyzer } from "../server/replay/snapshot-analyzer.mjs";
 import { EngineRegistry } from "../server/engines/engine-registry.mjs";
 
-function makeBars(symbol, basePrice, count = 15, startMs = Date.parse("2026-12-15T03:45:00.000Z")) {
-  const bars = [];
-  for (let i = 0; i < count; i++) {
-    const t = startMs + i * 60000;
-    const p = basePrice + i * (symbol === "BULLSTOCK" ? 1.2 : -1.0);
-    bars.push({ time: t, open: p - 0.5, high: p + 0.8, low: p - 0.8, close: p, volume: 10000 + i * 500 });
-  }
-  return bars;
-}
-
-function makeSnapshot() {
-  const startMs = Date.parse("2026-12-15T03:45:00.000Z"); // 09:15 IST
-  return [
-    {
-      symbol: "BULLSTOCK",
-      name: "Bullish Corp",
-      sector: "IT",
-      previousClose: 100,
-      price: 116.8,
-      change: 16.8,
-      sessionDate: "2026-12-15",
-      bars: makeBars("BULLSTOCK", 100, 15, startMs),
-      lastCandleAt: startMs + 14 * 60000,
-    },
-    {
-      symbol: "BEARSTOCK",
-      name: "Bearish Corp",
-      sector: "PHARMA",
-      previousClose: 200,
-      price: 186,
-      change: -7.0,
-      sessionDate: "2026-12-15",
-      bars: makeBars("BEARSTOCK", 200, 15, startMs),
-      lastCandleAt: startMs + 14 * 60000,
-    },
-  ];
-}
-
-test("RankLogRecorder records 5-minute intervals per stock and per engine and reads them back", async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rank-log-test-"));
+test("SnapshotAnalyzer filters 5m steps cleanly from 1m stored snapshots and tracks rank deltas", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "snap-analyzer-"));
+  const cfgPath = path.join(tmpDir, "replay.json");
   try {
     const engines = new EngineRegistry();
+    let flip = false;
     engines.register({
-      id: "tredye",
-      name: "Tredye",
-      board: (_opts, snap) => ({
-        stocks: snap.map((s, idx) => ({
-          ...s,
-          direction: s.change >= 0 ? "bullish" : "bearish",
-          rank: idx + 1,
-          score: 88 - idx * 5,
-          rupeeFlowCr: 12.5,
-          agree: 4,
-          totalChecks: 5,
-          buyPct: 68,
-        })),
-      }),
+      id: "orderblock",
+      name: "OrderBlock",
+      board: (_opts, snap) => {
+        const list = flip ? [...snap].reverse() : snap;
+        return {
+          rows: list.map((s, idx) => ({
+            ...s,
+            direction: "bullish",
+            rank: idx + 1,
+            score: 90 - idx * 10,
+            relativeVolume: 2.0,
+          })),
+        };
+      },
     });
 
-    const recorder = new RankLogRecorder({
-      dir: tmpDir,
-      engines,
-      market: { snapshot: () => makeSnapshot(), universe: [["BULLSTOCK"], ["BEARSTOCK"]] },
-    });
+    const rec = new SnapshotRecorder({ dir: tmpDir, configPath: cfgPath, engines });
+    const t0 = Date.parse("2026-12-16T03:45:00.000Z"); // 09:15 IST
+    for (let i = 0; i <= 10; i++) {
+      flip = i >= 5;
+      await rec.captureAll({
+        ts: t0 + i * 60000,
+        snapshot: [
+          { symbol: "INFY", price: 1500 + i, change: 1.5 },
+          { symbol: "TCS", price: 3900 + i * 2, change: 2.0 },
+        ],
+      });
+    }
 
-    // 09:20 IST = 2026-12-15T03:50:00.000Z
-    const ts920 = Date.parse("2026-12-15T03:50:00.000Z");
-    await recorder.recordInterval(makeSnapshot(), ts920);
+    const analyzer = new SnapshotAnalyzer(rec);
+    const cp1m = analyzer.getCheckpoint({ date: "2026-12-16", engine: "orderblock", stepMinutes: 1 });
+    assert.equal(cp1m.totalCheckpoints, 11);
 
-    const obLog = await recorder.getRankLog({ date: "2026-12-15", engine: "orderblock", symbol: "BULLSTOCK" });
-    assert.equal(obLog.source, "recorded");
-    assert.equal(obLog.rows.length, 1);
-    assert.equal(obLog.rows[0].intervalTime, "09:20 AM");
-    assert.equal(obLog.rows[0].symbol, "BULLSTOCK");
-    assert.ok(["BULL", "BEAR"].includes(obLog.rows[0].side));
-    assert.equal(typeof obLog.rows[0].score, "number");
-
-    const tredyeLog = await recorder.getRankLog({ date: "2026-12-15", engine: "tredye", symbol: "BULLSTOCK" });
-    assert.equal(tredyeLog.source, "recorded");
-    assert.equal(tredyeLog.rows[0].rank, 1);
-    assert.equal(tredyeLog.rows[0].rankDelta, "NEW");
-    assert.equal(tredyeLog.rows[0].context.rupeeFlowCr, 12.5);
+    const cp5m = analyzer.getCheckpoint({ date: "2026-12-16", engine: "orderblock", stepMinutes: 5, index: 1 });
+    assert.equal(cp5m.totalCheckpoints, 3); // 09:15, 09:20, 09:25
+    assert.equal(cp5m.checkpoint.hhmm, "09:20");
+    assert.equal(cp5m.bullish[0].symbol, "TCS");
+    assert.equal(cp5m.bullish[0].rankDelta, 1); // jumped from #2 to #1
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

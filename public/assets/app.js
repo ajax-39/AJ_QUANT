@@ -363,36 +363,59 @@ function renderYahooStatus() {
   }
   const panel = $("data-status-panel"),
     health = $("data-health-label"),
+    wsDisconnected =
+      !!(status?.marketHours && isUpstox && status?.liveFeed && !status.liveFeed.connected),
+    rateLimited = !!(status?.cooldownUntil > Date.now()),
+    interrupted = !!yahooError || !!status?.failed || wsDisconnected || rateLimited,
+    isLive = !!(status?.marketHours && !interrupted && !status?.refreshing),
+    isClosed = !!(status && !status.marketHours && !interrupted && !status?.refreshing && available > 0),
     warning =
-      !!featureIssues.length ||
-      !!yahooError ||
-      !!status?.failed ||
-      !!(status?.coverage && !status.coverage.complete) ||
-      !!status?.universe?.stale;
+      !interrupted &&
+      (!!featureIssues.length ||
+        !!(status?.coverage && !status.coverage.complete) ||
+        !!status?.universe?.stale);
   if (health)
     health.textContent = yahooError
-      ? "Data unavailable"
-      : status?.coverage && !status.coverage.complete
-        ? "Coverage " +
-          status.coverage.available +
-          "/" +
-          status.coverage.eligible
-        : status?.refreshing
-          ? status.total
-            ? `Loading stocks ${status.completed ?? 0}/${status.total}...`
-            : "Loading stocks..."
-          : warning
-            ? "Check data"
-            : "Data ready";
+      ? "API Error"
+      : wsDisconnected
+        ? "WS Interrupted"
+        : rateLimited
+          ? "Rate limited"
+          : status?.refreshing
+            ? status.total
+              ? `Syncing ${status.completed ?? 0}/${status.total}`
+              : "Syncing..."
+            : isLive
+              ? isUpstox && status?.liveFeed?.connected
+                ? "LIVE · WS"
+                : "LIVE · API"
+              : warning
+                ? status?.coverage && !status.coverage.complete
+                  ? "Coverage " +
+                    status.coverage.available +
+                    "/" +
+                    status.coverage.eligible
+                  : "Check data"
+                : isClosed
+                  ? "Snapshot OK"
+                  : "Data ready";
   if (panel) {
+    panel.classList.toggle("is-live", isLive);
+    panel.classList.toggle("is-closed", isClosed);
     panel.classList.toggle("has-loading", !!status?.refreshing);
     panel.classList.toggle("has-warning", warning);
-    panel.classList.toggle("has-error", !!yahooError);
+    panel.classList.toggle("has-error", interrupted);
     panel.title =
       yahooError ||
-      (warning
-        ? "Expand data status for coverage and provider details."
-        : "Expand data status for source, coverage and freshness.");
+      (wsDisconnected
+        ? "WebSocket interrupted — attempting automatic reconnect."
+        : isLive
+          ? `Live ${providerLabel} stream active (${available} stocks).`
+          : isClosed
+            ? "Market closed — displaying saved snapshot. Next auto-refresh at 9:00 AM IST."
+            : warning
+              ? "Expand data status for coverage and provider details."
+              : "Expand data status for source, coverage and freshness.");
   }
   node.classList.toggle("loading", !!status?.refreshing);
   node.classList.toggle(
@@ -449,9 +472,27 @@ function renderYahooStatus() {
   const fetched =
     status?.latestFetchedAt ||
     (market.length ? Math.max(...market.map((s) => s.fetchedAt || 0)) : null);
-  $("yahoo-updated").textContent = fetched
-    ? "Fetched " + timeLabel(fetched) + " IST"
-    : "No data loaded";
+  const istNow = new Date(Date.now() + 19800000);
+  const istMin = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
+  const istDay = istNow.getUTCDay();
+  const isWeekday = istDay >= 1 && istDay <= 5;
+  const nextRefresh =
+    isWeekday && istMin < 540 ? "9:00 AM IST today" : "9:00 AM IST next trading day";
+  const updatedEl = $("yahoo-updated");
+  if (updatedEl) {
+    if (yahooError || wsDisconnected) {
+      updatedEl.textContent =
+        "Connection interrupted · " + (yahooError || "Reconnecting " + providerLabel + "...");
+    } else if (status?.marketHours) {
+      updatedEl.textContent = fetched
+        ? `${isUpstox && status?.liveFeed?.connected ? "Live WS" : "Live"} · ${available} stocks · ${timeLabel(fetched)} IST`
+        : "Connecting live feed...";
+    } else {
+      updatedEl.textContent = fetched
+        ? `Closed · Snapshot ${timeLabel(fetched)} IST · Next auto-refresh ${nextRefresh}`
+        : `Closed · Next auto-refresh ${nextRefresh}`;
+    }
+  }
 }
 async function switchProvider(providerId) {
   try {

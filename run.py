@@ -134,140 +134,106 @@ def open_browser_when_ready(port):
     webbrowser.open(f"http://localhost:{port}")
 
 
-def find_cloudflared():
-    cf = shutil.which("cloudflared")
-    if cf:
-        return cf
+def find_ngrok():
+    ng = shutil.which("ngrok")
+    if ng:
+        return ng
+    local = os.environ.get("LOCALAPPDATA", "")
     for p in (
-        r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
-        r"C:\Program Files\cloudflared\cloudflared.exe",
-        r"C:\ProgramData\chocolatey\bin\cloudflared.exe",
+        Path(local) / "Microsoft" / "WinGet" / "Links" / "ngrok.exe",
+        Path(local) / "Microsoft" / "WindowsApps" / "ngrok.exe",
+        Path(r"C:\Program Files\ngrok\ngrok.exe"),
+        Path(r"C:\ProgramData\chocolatey\bin\ngrok.exe"),
     ):
-        if Path(p).exists():
-            return p
+        if p.exists():
+            return str(p)
     return None
 
 
-def start_tunnel(port):
-    cf = find_cloudflared()
-    if not cf:
-        print("  Share link  — cloudflared not installed  "
-              "(winget install --id Cloudflare.cloudflared)", flush=True)
+def start_share_listener(port):
+    ng = find_ngrok()
+    if not ng:
+        print("  Share link  ngrok not installed (winget install Ngrok.Ngrok)", flush=True)
         return None
 
-    state = {"proc": None, "stopped": False}
-    print("  Share link  connecting to Cloudflare...", flush=True)
+    state = {"proc": None, "stopped": False, "lock": threading.Lock()}
+    print("  Share link  Press 's' in this terminal anytime to generate/stop an ngrok link", flush=True)
 
-    def _wait_dns(host, timeout=20):
-        # Query 1.1.1.1 DoH directly so we don't poison Windows's local negative DNS cache
-        doh_url = f"https://1.1.1.1/dns-query?name={host}&type=A"
-        deadline = time.time() + timeout
-        time.sleep(3)
-        while time.time() < deadline and not state["stopped"]:
+    def _stop_ngrok():
+        proc = state["proc"]
+        state["proc"] = None
+        if proc:
             try:
-                req = urllib.request.Request(doh_url, headers={"Accept": "application/dns-json"})
-                with urllib.request.urlopen(req, timeout=3) as r:
-                    data = json.loads(r.read())
-                    if data.get("Status") == 0 and data.get("Answer"):
-                        return True
+                proc.terminate()
+                proc.wait(timeout=4)
             except Exception:
-                pass
-            time.sleep(1.5)
-        return False
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
 
-    def _start_ssh_fallback():
-        ssh = shutil.which("ssh")
-        if not ssh:
-            print(
-                f"\n  Share link  unavailable (no ssh found). App is running at http://localhost:{port}.\n",
-                flush=True,
-            )
-            return
-        print("  Share link  trying localhost.run SSH fallback...", flush=True)
-        null_hosts = "NUL" if os.name == "nt" else "/dev/null"
+    def _start_ngrok():
+        print("  Share link  starting ngrok...", flush=True)
         proc = subprocess.Popen(
-            [
-                ssh, "-T",
-                "-o", "StrictHostKeyChecking=no",
-                "-o", f"UserKnownHostsFile={null_hosts}",
-                "-o", "ServerAliveInterval=30",
-                "-R", f"80:127.0.0.1:{port}",
-                "nokey@localhost.run",
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace", bufsize=1,
+            [ng, "http", f"http://127.0.0.1:{port}", "--log=stdout"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         state["proc"] = proc
-        pat_lhr = re.compile(r"https://[a-zA-Z0-9.-]+\.lhr\.life")
-        announced_lhr = False
-        for line in proc.stdout:
-            if state["stopped"]:
+        url = None
+        for _ in range(30):
+            if state["stopped"] or proc.poll() is not None:
                 break
-            m = pat_lhr.search(line)
-            if m and not announced_lhr:
-                announced_lhr = True
-                print(f"\n  Share link  {m.group(0)}\n", flush=True)
-        proc.wait()
-        if not announced_lhr and not state["stopped"]:
-            print(
-                f"\n  Share link  unavailable. App is running locally at http://localhost:{port}.\n",
-                flush=True,
-            )
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:4040/api/tunnels", timeout=1.5) as r:
+                    data = json.loads(r.read())
+                    for t in data.get("tunnels", []):
+                        pub = t.get("public_url", "")
+                        if pub.startswith("https://"):
+                            url = pub
+                            break
+                    if url:
+                        break
+            except Exception:
+                pass
+            time.sleep(0.4)
+        if url:
+            print(f"\n  Share link  {url}  (press 's' to stop)\n", flush=True)
+        else:
+            _stop_ngrok()
+            print("  Share link  failed to start ngrok (check authtoken / existing ngrok session)", flush=True)
 
-    def _watch():
-        pat = re.compile(r"https://([a-zA-Z0-9-]+\.trycloudflare\.com)")
-        for attempt in range(1, 3):
+    def _toggle():
+        with state["lock"]:
             if state["stopped"]:
                 return
-            proc = subprocess.Popen(
-                [cf, "tunnel", "--url", f"http://127.0.0.1:{port}"],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace", bufsize=1,
-            )
-            state["proc"] = proc
-            url = None
-            host = None
-            registered = False
-            announced = False
-            last_err = ""
-            for line in proc.stdout:
-                if state["stopped"]:
-                    break
-                if not url:
-                    m = pat.search(line)
-                    if m:
-                        url = m.group(0)
-                        host = m.group(1)
-                        print("  Share link  waiting for tunnel & DNS...", flush=True)
-                if url and not registered and "Registered tunnel connection" in line:
-                    registered = True
-                if url and registered and not announced:
-                    announced = True
-                    if _wait_dns(host, timeout=18):
-                        print(f"\n  Share link  {url}\n", flush=True)
-                    else:
-                        print(
-                            f"  Share link  Cloudflare DNS ({host}) did not propagate; switching to fallback...",
-                            flush=True,
-                        )
-                        proc.terminate()
-                        _start_ssh_fallback()
-                        return
-                elif not url and ("ERR" in line or "failed" in line.lower() or "429" in line):
-                    last_err = line.strip()
-            proc.wait()
-            if announced or state["stopped"]:
-                return
-            if attempt < 2:
-                reason = last_err or f"exit code {proc.returncode}"
-                print(f"  Share link  Cloudflare retry ({reason})", flush=True)
-                time.sleep(3)
+            if state["proc"] and state["proc"].poll() is None:
+                _stop_ngrok()
+                print("\n  Share link  stopped. (press 's' to generate a new link)\n", flush=True)
             else:
-                print(f"  Share link  Cloudflare unavailable ({last_err or 'failed'}); switching to fallback...", flush=True)
-                _start_ssh_fallback()
+                _start_ngrok()
 
-    threading.Thread(target=_watch, daemon=True).start()
+    def _key_loop():
+        if os.name == "nt":
+            import msvcrt
+            while not state["stopped"]:
+                if msvcrt.kbhit():
+                    ch = msvcrt.getwch()
+                    if ch in ("s", "S"):
+                        _toggle()
+                time.sleep(0.1)
+        else:
+            while not state["stopped"]:
+                try:
+                    line = sys.stdin.readline()
+                    if not line:
+                        break
+                    if line.strip().lower() == "s":
+                        _toggle()
+                except Exception:
+                    break
+
+    threading.Thread(target=_key_loop, daemon=True).start()
     return state
 
 
@@ -310,7 +276,7 @@ def main():
         env["ORDERBOOK_TUNNEL_SHARE"] = "1"
 
     server = subprocess.Popen(["node", "--no-warnings", "server.mjs"], cwd=str(ROOT), env=env)
-    cf     = None if args.no_share else start_tunnel(args.port)
+    cf     = None if args.no_share else start_share_listener(args.port)
 
     try:
         sys.exit(server.wait())

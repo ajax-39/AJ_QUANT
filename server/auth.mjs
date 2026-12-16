@@ -31,7 +31,7 @@ export function createAuthentication(cacheDir,{origin,env=process.env,now=Date.n
   const origin=req.headers.origin;if(!origin)return false;
   if(acceptedOrigins.has(origin))return true;
   if(!allowTunnel)return false;
-  try{const u=new URL(origin),host=(req.headers['x-forwarded-host']||req.headers.host||'').split(',')[0].trim();return u.protocol==='https:'&&u.host===host&&(u.hostname.endsWith('.lhr.life')||u.hostname.endsWith('.trycloudflare.com'));}catch{return false;}
+  try{const u=new URL(origin),host=(req.headers['x-forwarded-host']||req.headers.host||'').split(',')[0].trim();return u.protocol==='https:'&&u.host===host&&['.ngrok-free.app','.ngrok-free.dev','.ngrok.io','.ngrok.app'].some(s=>u.hostname.endsWith(s));}catch{return false;}
  }
  function assertOrigin(req){
   if(!isAllowedOrigin(req)||req.headers['x-orderbook-request']!=='1'||req.headers['sec-fetch-site']==='cross-site')throw accountError('Use this application to make account changes.',403);
