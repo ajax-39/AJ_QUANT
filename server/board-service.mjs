@@ -4,7 +4,10 @@ export function sharedBoardCutoff(stocks){
  const latest=Math.max(0,...stocks.map(s=>s.bars.at(-1).time)),recent=stocks.filter(s=>s.bars.at(-1).time>=latest-60000);
  if(!recent.length)return latest;
  const times=recent.map(s=>new Set(s.bars.filter(b=>b.time>=latest-60000).map(b=>b.time)));
- return [latest,latest-60000].find(time=>times.every(set=>set.has(time)))??latest;
+ const hasLatest=times.filter(set=>set.has(latest)).length;
+ if(hasLatest===times.length)return latest;
+ const hasPrev=times.filter(set=>set.has(latest-60000)).length;
+ return hasPrev>hasLatest?latest-60000:latest;
 }
 export class BoardService{
  constructor(market){this.market=market;this.cache=new Map();this.snapshots=new Map();this.queue=Promise.resolve();this.nextId=0;}
@@ -25,7 +28,19 @@ export class BoardService{
  async board(options={},snapshot=this.market.snapshot()){
   const result=await this.analyze(snapshot,options),context={v:2,date:snapshot.sessionDate,source:snapshot.source??null,revision:snapshot.revision,window:options.window||'day',asOf:result.cutoff,kind:snapshot.recording?'recorded':snapshot.history?'historical':'live',index:snapshot.recording?.index??null,capturedAt:snapshot.recording?.capturedAt??null,contentKey:result.contentKey??null},token='v2.'+Buffer.from(JSON.stringify(context)).toString('base64url');
   this.snapshots.delete(token);this.snapshots.set(token,{snapshot,result,context});while(this.snapshots.size>4)this.snapshots.delete(this.snapshots.keys().next().value);
-  return {kind:'board',analyzed:true,provider:this.market.provider?.descriptor||null,source:snapshot.source,revision:snapshot.revision,sessionDate:snapshot.sessionDate,status:snapshot.status,recording:snapshot.recording,token,analysis:{contentKey:result.contentKey,window:options.window||'day',cutoff:result.cutoff,available:result.rows.filter(s=>s.analysis.available).length,total:result.rows.length},stocks:result.rows};
+  const availableCount=result.rows.filter(s=>s.analysis.available).length;
+  let debug=null;
+  if(result.rows.length&&availableCount<result.rows.length){
+   const reasonCounts=new Map();
+   let minFirst=Infinity,maxLast=0;
+   for(const row of result.rows){
+    if(row.bars?.[0]?.time)minFirst=Math.min(minFirst,row.bars[0].time);
+    if(row.lastCandleAt)maxLast=Math.max(maxLast,row.lastCandleAt);
+    if(row.analysis?.available===false){const r=row.analysis.reason||'Unknown';reasonCounts.set(r,(reasonCounts.get(r)||0)+1);}
+   }
+   debug={minFirst:Number.isFinite(minFirst)?minFirst:null,maxLast:maxLast||null,reasons:[...reasonCounts.entries()].sort((a,b)=>b[1]-a[1]).slice(0,3).map(([reason,count])=>({reason,count}))};
+  }
+  return {kind:'board',analyzed:true,provider:this.market.provider?.descriptor||null,source:snapshot.source,revision:snapshot.revision,sessionDate:snapshot.sessionDate,status:snapshot.status,recording:snapshot.recording,token,analysis:{contentKey:result.contentKey,window:options.window||'day',cutoff:result.cutoff,available:availableCount,total:result.rows.length,...(debug?{debug}:{})},stocks:result.rows};
  }
  pinned(token){const entry=this.snapshots.get(token);if(!entry)throw Object.assign(Error('This board revision expired; refresh the board.'),{status:409});return entry.snapshot;}
  async resolve(token,requested={}){

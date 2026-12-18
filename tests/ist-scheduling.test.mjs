@@ -2,6 +2,9 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';import {mkdtemp,rm} from 'node:fs/promises';import os from 'node:os';import path from 'node:path';
 import {marketFetchPlan} from '../server/fetch-policy.mjs';import {MarketService} from '../server/market-service.mjs';import {startMarketScheduler} from '../server/market-scheduler.mjs';
 import {marketPollDelay} from '../public/assets/refresh-policy.js';
+import {nextPreopenRefresh} from '../public/assets/exchange-calendar.js';
+import {HomeConfluenceTracker} from '../server/replay/home-confluence-tracker.mjs';
+import {BoardService} from '../server/board-service.mjs';
 import {importMarketData} from '../public/assets/engine.js';
 const at=value=>Date.parse(value+'+05:30');
 const closed=()=>({available:2,sessionDate:'2026-11-27',coverage:{complete:true},latestFetchedAt:at('2026-11-27T15:35:00'),oldestFetchedAt:at('2026-11-27T15:35:00'),freshness:{latestCandleAt:at('2026-11-27T15:29:00')}});
@@ -53,4 +56,174 @@ test('live feed connected with backfilled session suppresses REST scans until ma
   const planStale=marketFetchPlan(staleDate,openMs);
   assert.equal(planStale.mode,'market');
   assert.equal(planStale.shouldFetch,true);
+
+  // With live feed and WebSocket ticks today, but NO REST backfill since open, still triggers REST backfill
+  const wsOnlyNoBackfill={...liveStatus,latestFetchedAt:at('2026-11-26T15:35:00')};
+  const planNeedsBackfill=marketFetchPlan(wsOnlyNoBackfill,openMs);
+  assert.equal(planNeedsBackfill.mode,'market');
+  assert.equal(planNeedsBackfill.shouldFetch,true);
+});
+
+test('nextPreopenRefresh targets 9:00 AM IST on trading days and skips weekends and holidays',()=>{
+  assert.equal(nextPreopenRefresh(at('2026-12-17T15:35:00')),at('2026-12-18T09:00:00'));
+  assert.equal(nextPreopenRefresh(at('2026-12-18T08:59:00')),at('2026-12-18T09:00:00'));
+  assert.equal(nextPreopenRefresh(at('2026-12-18T09:00:00')),at('2026-12-21T09:00:00'));
+  assert.equal(nextPreopenRefresh(at('2026-12-24T16:00:00')),at('2026-12-28T09:00:00'));
+});
+
+test('9:00 AM IST rollover clears yesterday intraday stocks while preserving daily and historical data and wakes scheduler at 9:00 AM',async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'orderblock-rollover-'));
+  let now=at('2026-12-18T08:59:00');
+  const provider={descriptor:{id:'fixture',name:'Fixture'},cacheVersion:1,async stock([symbol]){
+    return {
+      daily:{close:100},
+      stock:{symbol,sessionDate:'2026-12-17',fetchedAt:at('2026-12-17T15:35:00'),bars:[{time:at('2026-12-17T15:29:00'),open:100,high:101,low:99,close:100,volume:10}]},
+    };
+  }};
+  const make=()=>new MarketService({cacheDir:directory,universe:[['A','A','IT']],provider,now:()=>now,paceMs:0});
+  try{
+    const service=make();
+    await service.ready;
+    service.stocks.set('A',{symbol:'A',name:'A',sector:'IT',source:'fixture',adapterVersion:1,sessionDate:'2026-12-17',fetchedAt:at('2026-12-17T15:35:00'),bars:[{time:at('2026-12-17T15:29:00'),open:100,high:101,low:99,close:100,volume:10}]});
+    service.daily.set('A',{close:100});
+
+    let delay;
+    const stop=startMarketScheduler(service,{now:()=>now,setTimer:(_fn,ms)=>{delay=ms;return 1;},clearTimer:()=>{}});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(delay,60000);
+    assert.equal(service.status().sessionDate,'2026-12-17');
+    stop();
+
+    now=at('2026-12-18T09:00:00');
+    const rolled=await service.rolloverIfDue();
+    assert.equal(rolled,true);
+    assert.equal(service.stocks.size,0);
+    assert.equal(service.daily.get('A')?.close,100);
+    assert.equal(service.status().sessionDate,null);
+    assert.equal(service.fetchState.rolloverDate,'2026-12-18');
+
+    const restarted=make();
+    await restarted.ready;
+    assert.equal(restarted.stocks.size,0);
+    assert.equal(restarted.daily.get('A')?.close,100);
+    assert.equal(restarted.fetchState.rolloverDate,'2026-12-18');
+    assert.equal(await restarted.rolloverIfDue(),false);
+  }finally{
+    await rm(directory,{recursive:true,force:true});
+  }
+});
+
+test('HomeConfluenceTracker resets active leaders and first-entry log on new-day rollover',()=>{
+  const tracker=new HomeConfluenceTracker();
+  const row={symbol:'ABB',direction:'bullish',rank:1,change:1.2,price:5000};
+  tracker.observe('2026-12-17',{orderblock:[row],tredye:[row],blockradar:[row],'market-lab':[row]},at('2026-12-17T09:35:00'));
+  assert.equal(tracker.getSummary().confluence4.bullish.length,1);
+  assert.equal(tracker.getSummary().firstTop10.bullish.length,1);
+  const resetSummary=tracker.observe(null,{orderblock:[],tredye:[],blockradar:[],'market-lab':[]},at('2026-12-18T09:00:00'));
+  assert.equal(resetSummary.confluence4.bullish.length,0);
+  assert.equal(resetSummary.firstTop10.bullish.length,0);
+});
+
+test('live ticks seed empty MarketService after crash/restart and trigger targeted REST backfill for full history',async()=>{
+  const now=at('2026-12-18T09:23:00');
+  const calls=[];
+  const provider={
+    descriptor:{id:'fixture',name:'Fixture'},
+    cacheVersion:1,
+    async stock([symbol]){
+      calls.push(symbol);
+      return {
+        stock:{
+          symbol,
+          sessionDate:'2026-12-18',
+          fetchedAt:now,
+          previousClose:100,
+          bars:[
+            {time:at('2026-12-18T09:15:00'),open:100,high:102,low:99,close:101,volume:10},
+            {time:at('2026-12-18T09:23:00'),open:101,high:103,low:101,close:102,volume:12},
+          ],
+        },
+      };
+    },
+  };
+  const service=new MarketService({
+    universe:[['A','A','IT'],['B','B','IT']],
+    provider,
+    liveFeed:{status:()=>({connected:true})},
+    now:()=>now,
+    paceMs:0,
+  });
+  await service.ready;
+
+  // Live tick arrives for A before REST backfill runs
+  const changed=service.applyLiveUpdates([{
+    symbol:'A',
+    prevClose:100,
+    receivedAt:now,
+    bar:{sessionDate:'2026-12-18',time:at('2026-12-18T09:23:00'),open:101,high:103,low:101,close:102,volume:12},
+  }]);
+  assert.equal(changed,true);
+  assert.equal(service.stocks.get('A').liveSeeded,true);
+  assert.equal(service.status().available,1);
+  assert.equal(service.status().liveSeeded,1);
+
+  // Partial / live-seeded state must NOT suppress REST backfill
+  const plan=service.status().fetchPolicy;
+  assert.equal(plan.mode,'market');
+  assert.equal(plan.shouldFetch,true);
+
+  await service.ensureFresh();
+  assert.deepEqual(calls.sort(),['A','B']);
+  assert.equal(service.stocks.get('A').liveSeeded,undefined);
+  assert.equal(service.stocks.get('A').bars.length,2);
+  assert.equal(service.status().fetchPolicy.mode,'live-feed');
+  assert.equal(service.status().fetchPolicy.shouldFetch,false);
+});
+
+test('OrderBlock BoardService excludes unavailable partial-open stocks and attaches debug diagnostics',async()=>{
+  const bars0920=Array.from({length:12},(_,i)=>({time:at('2026-12-18T09:20:00')+i*60000,open:100+i,high:102+i,low:99+i,close:101+i,volume:100+i}));
+  const snapshot={
+    sessionDate:'2026-12-18',
+    revision:1,
+    source:'upstox',
+    status:{coverage:{eligible:2,available:2}},
+    stocks:[
+      {symbol:'ALPHA',name:'Alpha',sector:'IT',source:'upstox',sessionDate:'2026-12-18',previousClose:99,bars:bars0920},
+      {symbol:'BETA',name:'Beta',sector:'BANK',source:'upstox',sessionDate:'2026-12-18',previousClose:120,bars:bars0920.map((b,i)=>({...b,open:120-i,high:121-i,low:118-i,close:119-i}))},
+    ],
+  };
+  const boards=new BoardService({snapshot:()=>snapshot});
+  const board=await boards.board({window:'day'});
+  assert.equal(board.analysis.available,0);
+  assert.ok(board.analysis.debug);
+  assert.equal(board.analysis.debug.reasons[0].count,2);
+  assert.equal(board.stocks.some(s=>s.rank>0||s.leaderRank>0),false);
+});
+
+test('MarketService retries missing opening candles up to 3 times when liveFeed is connected',async()=>{
+  let now=at('2026-12-18T09:25:00');
+  let calls=0;
+  const provider={
+    descriptor:{id:'fixture',name:'Fixture'},
+    cacheVersion:1,
+    async stock([symbol]){
+      calls++;
+      return {stock:{symbol,sessionDate:'2026-12-18',fetchedAt:now,previousClose:100,bars:[{time:at('2026-12-18T09:20:00'),open:100,high:101,low:99,close:100,volume:10}]}};
+    },
+  };
+  const service=new MarketService({universe:[['A','A','IT']],provider,liveFeed:{status:()=>({connected:true})},now:()=>now,paceMs:0});
+  await service.ready;
+  service.stocks.set('A',{symbol:'A',name:'A',sector:'IT',source:'fixture',adapterVersion:1,sessionDate:'2026-12-18',fetchedAt:now,previousClose:100,bars:[{time:at('2026-12-18T09:20:00'),open:100,high:101,low:99,close:100,volume:10}]});
+  assert.equal(service.status().missingOpen,1);
+  assert.equal(service.status().fetchPolicy.shouldFetch,true);
+  await service.ensureFresh();
+  assert.equal(calls,1);
+  now+=130000;
+  await service.ensureFresh();
+  assert.equal(calls,2);
+  now+=130000;
+  await service.ensureFresh();
+  assert.equal(calls,3);
+  now+=130000;
+  assert.equal(service.status().fetchPolicy.shouldFetch,false);
 });

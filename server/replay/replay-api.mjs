@@ -118,6 +118,30 @@ export function createReplayApi({
         return true;
       }
 
+      if (req.method === "GET" && p === "/api/replay/cross-engine-confluence") {
+        const date = assertValidDate(url.searchParams.get("date"));
+        const topN = Number(url.searchParams.get("topN") || 10);
+        const stepMinutes = Number(url.searchParams.get("step") || 1);
+        const minEngines = Number(url.searchParams.get("minEngines") || 4);
+        const onlyHits = url.searchParams.get("onlyHits") === "1";
+        let marketBarsBySymbol = null;
+        const snap = market?.snapshot?.();
+        if (snap && snap.sessionDate === date && Array.isArray(snap.stocks)) {
+          marketBarsBySymbol = new Map();
+          for (const s of snap.stocks) {
+            if (Array.isArray(s.bars) && s.bars.length) {
+              marketBarsBySymbol.set(s.symbol, s.bars);
+            }
+          }
+        }
+        await sendJson(
+          req,
+          res,
+          analyzer.getConfluenceTimeline({ date, topN, stepMinutes, minEngines, onlyHits, marketBarsBySymbol }),
+        );
+        return true;
+      }
+
       if (req.method === "GET" && p === "/api/replay/timeline") {
         const date = assertValidDate(url.searchParams.get("date"));
         const symbol = url.searchParams.get("symbol") || "";
@@ -137,6 +161,71 @@ export function createReplayApi({
         return true;
       }
 
+      if (req.method === "GET" && p === "/api/replay/summary") {
+        const date = assertValidDate(url.searchParams.get("date"));
+        const symbol = String(url.searchParams.get("symbol") || "").trim().toUpperCase();
+        if (!symbol) {
+          throw Object.assign(new Error("Symbol is required."), { status: 400 });
+        }
+        const slPct = Number(url.searchParams.get("slPct") || 1.0);
+        let eodPrice = null;
+        let eodTimeIst = null;
+        let marketMatch = null;
+        const snap = market?.snapshot?.();
+        if (snap && snap.sessionDate === date && Array.isArray(snap.stocks)) {
+          marketMatch = snap.stocks.find((s) => s.symbol === symbol) || null;
+          if (marketMatch?.price > 0) {
+            eodPrice = marketMatch.price;
+            const lastBarTs = marketMatch.lastCandleAt || marketMatch.bars?.at?.(-1)?.time;
+            if (lastBarTs) {
+              const d = new Date(lastBarTs + 19800000);
+              let h = d.getUTCHours();
+              const m = String(d.getUTCMinutes()).padStart(2, "0");
+              const ap = h >= 12 ? "PM" : "AM";
+              h = h % 12 || 12;
+              eodTimeIst = `${String(h).padStart(2, "0")}:${m} ${ap} (Close)`;
+            }
+          }
+        }
+        const summary = analyzer.getStockSummary({ date, symbol, slPct, eodPrice, eodTimeIst });
+        if (marketMatch?.bars?.length) {
+          summary.bars = marketMatch.bars;
+          summary.previousClose = marketMatch.previousClose;
+          summary.direction = marketMatch.direction;
+          try {
+            const obEngine = engines?.get?.("orderblock");
+            if (obEngine) {
+              const obBoard = await obEngine.board({ window: "day" }, snap);
+              const obStock = (obBoard?.stocks || []).find((s) => s.symbol === symbol);
+              if (obStock) {
+                summary.orderblockStock = {
+                  ...obStock,
+                  bars: marketMatch.bars,
+                  historyState: "full",
+                };
+              }
+            }
+          } catch {
+            // Fall back to basic bars if OrderBlock analysis is unavailable
+          }
+        }
+        try {
+          const mlEngine = engines?.get?.("market-lab");
+          if (mlEngine) {
+            const dailyMap = mlEngine.dailyCache?.get(date) || (await mlEngine._getDailyLevels?.(date));
+            const lvl = dailyMap?.get(symbol);
+            if (lvl) {
+              summary.pdh = lvl.pdh ?? null;
+              summary.pdl = lvl.pdl ?? null;
+            }
+          }
+        } catch {
+          // Historical PDH/PDL optional
+        }
+        await sendJson(req, res, summary);
+        return true;
+      }
+
       if (req.method === "POST" && p === "/api/replay/backtest") {
         const body = await readJsonBody(req);
         const date = assertValidDate(body.date);
@@ -147,6 +236,8 @@ export function createReplayApi({
           side: body.side || "BOTH",
           stepMinutes: body.stepMinutes ?? 5,
           minConfluence: body.minConfluence ?? 1,
+          minJump: body.minJump ?? 5,
+          surgeMaxRank: body.surgeMaxRank ?? 20,
         });
         await sendJson(req, res, result);
         return true;

@@ -580,10 +580,82 @@ export function createWorkspace({ getState, actions: A }) {
                 return `<button type="button" class="home-rank-card ${side}" data-open-stock="${esc(r.symbol)}" data-rank-move="${moveDir}" data-rank="${r.rank}"><span class="hr-rank">#${r.rank}</span>${moveBadge}<b class="hr-sym">${esc(r.symbol)}</b><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong><span class="hr-time">${esc(timeStr)}</span></button>`;
               })
               .join("")
-          : '<p class="muted pick-none">Waiting…</p>';
+          : engId === "orderblock" && homeSummaryData?.orderblockDebug
+            ? `<p class="muted pick-none">Waiting… (${homeSummaryData.orderblockDebug.available}/${homeSummaryData.orderblockDebug.total} available${homeSummaryData.orderblockDebug.reasons?.[0]?.reason ? " · " + esc(homeSummaryData.orderblockDebug.reasons[0].reason) : ""})</p>`
+            : '<p class="muted pick-none">Waiting…</p>';
       return `<article class="workspace-card home-engine-panel" data-engine-card="${esc(engId)}"><header class="home-engine-head"><h3>${esc(eng.name)}</h3><button type="button" class="text-button hr-open-btn" data-navigate="${esc(eng.view)}">Open ↗</button></header><div class="home-engine-cols"><div class="home-engine-col bull"><h4>Bullish</h4><div class="home-rank-list">${renderRows(eng.bullish || [], "bullish")}</div></div><div class="home-engine-col bear"><h4>Bearish</h4><div class="home-rank-list">${renderRows(eng.bearish || [], "bearish")}</div></div></div></article>`;
     };
-    const markup = `<div class="home-heading"><div><span class="eyebrow">YOUR WORKSPACE</span><h2>Good ${istGreeting()}, ${esc(preferences().name || "Trader")}.</h2><p class="muted">${homeSummaryData?.marketHours ? "Live WebSocket" : source === "yahoo" ? "Upstox / Yahoo Fallback" : source === "sample" ? "Synthetic sample" : "Imported candles"} · ${snapshot[0]?.sessionDate || "Latest available session"}</p></div><button class="button primary" data-navigate="terminal">Open Order Block ↗</button></div><div class="home home-v2"><section class="home-engines-grid" id="home-engines-grid" aria-label="4-Engine Live Top 5 Summary">${engineOrder.map(renderEngineCard).join("")}</section><section class="workspace-card home-sectors"><div class="section-head"><div><h3>Sectors now</h3><label class="sector-ranking-label">Rank by <select data-sector-metric aria-label="Sector ranking metric"><option value="change" ${sectorMetric === "change" ? "selected" : ""}>Mean return</option><option value="median" ${sectorMetric === "median" ? "selected" : ""}>Median return</option><option value="strength" ${sectorMetric === "strength" ? "selected" : ""}>Normalized strength</option></select></label><p>${sectors.length} sectors · F&O stock breadth${getState().status?.coverage ? ` · ${getState().status.coverage.available}/${getState().status.coverage.eligible} stocks${getState().status.coverage.complete ? " · complete" : " · PARTIAL COVERAGE"}` : ""}</p></div><button class="text-button" data-expand-sectors>${sectorsExpanded ? "Show strongest and weakest" : "View all sectors"}</button></div><p class="sector-method" data-sector-method>${sectorMetric === "strength" ? "Mean signed move from open ÷ average daily range; missing baselines excluded." : sectorMetric === "median" ? "Median member return vs previous close; less affected by an outlier." : "Equal-weight mean member return vs previous close."} Sorted highest first. UP/DOWN follows the majority of advancing/declining stocks; unchanged stocks do not vote.</p><div class="sector-summary"><span class="positive">${sectors.filter((s) => s.direction === "UP").length} UP</span><span class="negative">${sectors.filter((s) => s.direction === "DOWN").length} DOWN</span></div>${shown.map((s) => `<details class="home-sector" data-sector-name="${esc(s.name)}" data-change="${s.change}" data-metric-value="${sectorMetricValue(s, sectorMetric) ?? ""}" data-breadth-direction="${s.direction}"><summary><b class="sector-name">${esc(s.name)}<small>${s.count} stocks${s.unknown ? " · " + s.unknown + " unmeasured" : ""}</small></b><span class="sector-meter ${s.direction.toLowerCase()}"><i style="width:${(Math.max(s.up, s.down) / s.count) * 100}%"></i></span><strong class="sector-direction ${s.direction === "UP" ? "positive" : s.direction === "DOWN" ? "negative" : "muted"}" title="${s.up} UP · ${s.down} DOWN · ${s.flat} unchanged">${s.direction}</strong><span class="sector-breadth">${s.up} UP / ${s.down} DOWN</span><strong class="${sectorMetricValue(s, sectorMetric) == null ? "muted" : cls(sectorMetricValue(s, sectorMetric))}">${sectorMetricValue(s, sectorMetric) == null ? "—" : sectorMetric === "strength" ? num(s.strength, 2) + "×" : pct(sectorMetricValue(s, sectorMetric))}</strong></summary><div class="sector-members">${s.members.map((s) => `<button class="text-button" ${rankingPending ? 'disabled title="Full chart candles are loading"' : ""} data-open-stock="${esc(s.symbol)}">${esc(s.symbol)} <span class="${cls(s.change)}">${pct(s.change)}</span></button>`).join("")}</div></details>`).join("")}</section></div>`;
+    const conf4 = homeSummaryData?.confluence4 || { bullish: [], bearish: [] };
+    const first10 = homeSummaryData?.firstTop10 || { bullish: [], bearish: [] };
+    const renderConf4Rows = (list, side) =>
+      list.length
+        ? list
+            .map(
+              (r) =>
+                `<button type="button" class="home-conf4-row ${side}" data-open-stock="${esc(r.symbol)}"><span class="hr-time">${esc(r.firstTimeIst)}</span><b class="hr-sym">${esc(r.symbol)}</b><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`,
+            )
+            .join("")
+        : '<p class="muted pick-none">No 4/4 Confluence yet…</p>';
+    const renderFirst10Rows = (list, side) =>
+      list.length
+        ? list
+            .map((r) => {
+              const rankText =
+                r.currentRank && r.currentRank !== r.entryRank
+                  ? `#${r.entryRank}→#${r.currentRank}`
+                  : `#${r.entryRank}`;
+              return `<button type="button" class="home-first10-row ${side}" data-open-stock="${esc(r.symbol)}"><span class="hr-time">${esc(r.firstTimeIst)}</span><span class="hf-eng">${esc(r.spotterName)}</span><b class="hr-sym">${esc(r.symbol)}</b><span class="hf-rank">${esc(rankText)}</span><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`;
+            })
+            .join("")
+        : '<p class="muted pick-none">Waiting for Top 10 entries…</p>';
+
+    const conf4Section = `
+      <section class="workspace-card home-tracker-panel" aria-label="4/4 Confluence Leaders">
+        <header class="home-engine-head">
+          <h3>4/4 Confluence Leaders <small class="muted">(Top 10 in All 4 Engines · 1m)</small></h3>
+        </header>
+        <div class="home-engine-cols">
+          <div class="home-engine-col bull">
+            <div class="home-col-head">
+              <h4>Bullish Leaders (${conf4.bullish.length})</h4>
+              <button type="button" class="home-copy-btn" data-home-copy="conf4:bullish" title="Copy Bullish symbols for TradingView">📋 Copy</button>
+            </div>
+            <div class="home-rank-list home-scroll-5">${renderConf4Rows(conf4.bullish, "bullish")}</div>
+          </div>
+          <div class="home-engine-col bear">
+            <div class="home-col-head">
+              <h4>Bearish Leaders (${conf4.bearish.length})</h4>
+              <button type="button" class="home-copy-btn" data-home-copy="conf4:bearish" title="Copy Bearish symbols for TradingView">📋 Copy</button>
+            </div>
+            <div class="home-rank-list home-scroll-5">${renderConf4Rows(conf4.bearish, "bearish")}</div>
+          </div>
+        </div>
+      </section>`;
+
+    const first10Section = `
+      <section class="workspace-card home-tracker-panel" aria-label="Top 10 First Entry Log">
+        <header class="home-engine-head">
+          <h3>Top-10 First Entry Log <small class="muted">(First Engine Appearance · Live Rank)</small></h3>
+        </header>
+        <div class="home-engine-cols">
+          <div class="home-engine-col bull">
+            <div class="home-col-head">
+              <h4>Bullish (${first10.bullish.length})</h4>
+              <button type="button" class="home-copy-btn" data-home-copy="first10:bullish" title="Copy Bullish symbols for TradingView">📋 Copy</button>
+            </div>
+            <div class="home-rank-list home-scroll-10">${renderFirst10Rows(first10.bullish, "bullish")}</div>
+          </div>
+          <div class="home-engine-col bear">
+            <div class="home-col-head">
+              <h4>Bearish (${first10.bearish.length})</h4>
+              <button type="button" class="home-copy-btn" data-home-copy="first10:bearish" title="Copy Bearish symbols for TradingView">📋 Copy</button>
+            </div>
+            <div class="home-rank-list home-scroll-10">${renderFirst10Rows(first10.bearish, "bearish")}</div>
+          </div>
+        </div>
+      </section>`;
+
+    const markup = `<div class="home-heading"></div><div class="home home-v2">${conf4Section}${first10Section}<section class="home-engines-grid" id="home-engines-grid" aria-label="4-Engine Live Top 5 Summary">${engineOrder.map(renderEngineCard).join("")}</section><section class="workspace-card home-sectors"><div class="section-head"><div><h3>Sectors now</h3><label class="sector-ranking-label">Rank by <select data-sector-metric aria-label="Sector ranking metric"><option value="change" ${sectorMetric === "change" ? "selected" : ""}>Mean return</option><option value="median" ${sectorMetric === "median" ? "selected" : ""}>Median return</option><option value="strength" ${sectorMetric === "strength" ? "selected" : ""}>Normalized strength</option></select></label><p>${sectors.length} sectors · F&O stock breadth${getState().status?.coverage ? ` · ${getState().status.coverage.available}/${getState().status.coverage.eligible} stocks${getState().status.coverage.complete ? " · complete" : " · PARTIAL COVERAGE"}` : ""}</p></div><button class="text-button" data-expand-sectors>${sectorsExpanded ? "Show strongest and weakest" : "View all sectors"}</button></div><p class="sector-method" data-sector-method>${sectorMetric === "strength" ? "Mean signed move from open ÷ average daily range; missing baselines excluded." : sectorMetric === "median" ? "Median member return vs previous close; less affected by an outlier." : "Equal-weight mean member return vs previous close."} Sorted highest first. UP/DOWN follows the majority of advancing/declining stocks; unchanged stocks do not vote.</p><div class="sector-summary"><span class="positive">${sectors.filter((s) => s.direction === "UP").length} UP</span><span class="negative">${sectors.filter((s) => s.direction === "DOWN").length} DOWN</span></div>${shown.map((s) => `<details class="home-sector" data-sector-name="${esc(s.name)}" data-change="${s.change}" data-metric-value="${sectorMetricValue(s, sectorMetric) ?? ""}" data-breadth-direction="${s.direction}"><summary><b class="sector-name">${esc(s.name)}<small>${s.count} stocks${s.unknown ? " · " + s.unknown + " unmeasured" : ""}</small></b><span class="sector-meter ${s.direction.toLowerCase()}"><i style="width:${(Math.max(s.up, s.down) / s.count) * 100}%"></i></span><strong class="sector-direction ${s.direction === "UP" ? "positive" : s.direction === "DOWN" ? "negative" : "muted"}" title="${s.up} UP · ${s.down} DOWN · ${s.flat} unchanged">${s.direction}</strong><span class="sector-breadth">${s.up} UP / ${s.down} DOWN</span><strong class="${sectorMetricValue(s, sectorMetric) == null ? "muted" : cls(sectorMetricValue(s, sectorMetric))}">${sectorMetricValue(s, sectorMetric) == null ? "—" : sectorMetric === "strength" ? num(s.strength, 2) + "×" : pct(sectorMetricValue(s, sectorMetric))}</strong></summary><div class="sector-members">${s.members.map((s) => `<button class="text-button" ${rankingPending ? 'disabled title="Full chart candles are loading"' : ""} data-open-stock="${esc(s.symbol)}">${esc(s.symbol)} <span class="${cls(s.change)}">${pct(s.change)}</span></button>`).join("")}</div></details>`).join("")}</section></div>`;
     const heading = homeRoot.querySelector(":scope > .home-heading"),
       current = homeRoot.querySelector(":scope > .home");
     if (heading && current) {
@@ -811,17 +883,36 @@ export function createWorkspace({ getState, actions: A }) {
       else showPreview(pick, true);
       return;
     }
+    const copyBtn = e.target.closest("[data-home-copy]");
+    if (copyBtn) {
+      const [bucket, side] = copyBtn.dataset.homeCopy.split(":");
+      const list =
+        bucket === "conf4"
+          ? homeSummaryData?.confluence4?.[side] || []
+          : homeSummaryData?.firstTop10?.[side] || [];
+      const text = [...new Set(list.map((r) => r.symbol))].join(",");
+      if (!text) {
+        A.toast?.(`No ${side} symbols to copy yet`);
+        return;
+      }
+      navigator.clipboard?.writeText(text).catch(() => {});
+      A.toast?.(`Copied ${list.length} ${side} symbols`);
+      return;
+    }
     const stock = e.target.closest("[data-open-stock]");
     if (stock) {
       hidePreview();
+      const sectorContainer = stock.closest(".sector-members");
+      const sectorEl = stock.closest("[data-sector-name]");
       A.openStock(stock.dataset.openStock, {
-        symbols: [
-          ...stock
-            .closest(".sector-members")
-            .querySelectorAll("[data-open-stock]"),
-        ].map((el) => el.dataset.openStock),
-        label:
-          "Sector · " + stock.closest("[data-sector-name]").dataset.sectorName,
+        symbols: sectorContainer
+          ? [...sectorContainer.querySelectorAll("[data-open-stock]")].map(
+              (el) => el.dataset.openStock,
+            )
+          : [stock.dataset.openStock],
+        label: sectorEl
+          ? "Sector · " + sectorEl.dataset.sectorName
+          : "Live Tracker",
       });
       return;
     }

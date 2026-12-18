@@ -3,7 +3,7 @@ import {scanCoverage} from './coverage.mjs';
 import {HistoricalStore} from './historical-store.mjs';
 import {SessionStore} from './session-store.mjs';
 import {YahooProvider,validateProviderStock,providerDiagnostics} from './provider-contract.mjs';
-import {marketSession} from '../public/assets/exchange-calendar.js';
+import {marketSession,minuteOfDay,PREOPEN_REFRESH_MINUTE,sessionTimestamp} from '../public/assets/exchange-calendar.js';
 import {marketContentKey} from './market-content.mjs';
 import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import path from 'node:path';
@@ -15,7 +15,7 @@ export class MarketService{
   async load(){
     if(this.universeService){await this.universeService.ready;this.universe=this.universeService.manifest.stocks;}
     if(!this.cacheDir)return;
-    try{const data=JSON.parse(await readFile(path.join(this.cacheDir,this.cacheFile),'utf8'));if(data.version!==1||data.provider&&data.provider!==this.providerId)return;if(data.fetchState&&typeof data.fetchState.date==='string'&&Number.isSafeInteger(data.fetchState.attempts)&&data.fetchState.attempts>=0&&data.fetchState.attempts<=3&&Number.isFinite(data.fetchState.lastAttemptAt))this.fetchState=data.fetchState;const allowed=new Set(this.universe.map(s=>s[0]));for(const s of data.stocks||[])if(allowed.has(s.symbol)&&s.source===this.providerId&&(this.providerId==='yahoo'?[2,3].includes(s.normalizationVersion):s.adapterVersion===(this.provider.cacheVersion||1))&&Array.isArray(s.bars)&&s.bars.length>0&&s.bars.every(b=>Number.isFinite(b.time)&&Number.isFinite(b.close))){const definition=this.universe.find(d=>d[0]===s.symbol);this.stocks.set(s.symbol,{...s,name:definition[1],sector:definition[2],eventRisk:null});}for(const [symbol,item] of data.daily||[])if(allowed.has(symbol)&&(this.providerId==='yahoo'?item?.chart:item!=null))this.daily.set(symbol,item);for(const stock of this.stocks.values())this.contentKeys.set(stock.symbol,marketContentKey(stock));if(this.stocks.size)this.revision++;}catch(error){if(error.code!=='ENOENT')this.cacheWarning='The previous provider cache could not be read; new data will be requested.';}
+    try{const data=JSON.parse(await readFile(path.join(this.cacheDir,this.cacheFile),'utf8'));if(data.version!==1||data.provider&&data.provider!==this.providerId)return;if(data.fetchState&&typeof data.fetchState.date==='string'&&Number.isSafeInteger(data.fetchState.attempts)&&data.fetchState.attempts>=0&&data.fetchState.attempts<=3&&Number.isFinite(data.fetchState.lastAttemptAt))this.fetchState=data.fetchState;if(typeof data.fetchState?.rolloverDate==='string')this.fetchState={...this.fetchState,rolloverDate:data.fetchState.rolloverDate};const allowed=new Set(this.universe.map(s=>s[0]));for(const s of data.stocks||[])if(allowed.has(s.symbol)&&s.source===this.providerId&&(this.providerId==='yahoo'?[2,3].includes(s.normalizationVersion):s.adapterVersion===(this.provider.cacheVersion||1))&&Array.isArray(s.bars)&&s.bars.length>0&&s.bars.every(b=>Number.isFinite(b.time)&&Number.isFinite(b.close))){const definition=this.universe.find(d=>d[0]===s.symbol);this.stocks.set(s.symbol,{...s,name:definition[1],sector:definition[2],eventRisk:null});}for(const [symbol,item] of data.daily||[])if(allowed.has(symbol)&&(this.providerId==='yahoo'?item?.chart:item!=null))this.daily.set(symbol,item);for(const stock of this.stocks.values())this.contentKeys.set(stock.symbol,marketContentKey(stock));if(this.stocks.size)this.revision++;}catch(error){if(error.code!=='ENOENT')this.cacheWarning='The previous provider cache could not be read; new data will be requested.';}
   }
   async persistSnapshot(){const snapshot=this.snapshot();if(this.onSnapshot)return this.onSnapshot(snapshot);return this.recorder?.record(snapshot);}
   snapshot(){
@@ -30,14 +30,39 @@ export class MarketService{
     const now=this.now(),session=marketSession(now);
     const latest=[...this.stocks.values()].map(s=>s.sessionDate).sort().at(-1)||null;
     const availableSymbols=new Set([...this.stocks.values()].filter(s=>s.sessionDate===latest).map(s=>s.symbol));const available=availableSymbols.size;
-    const status={featureErrors:this.featureErrors||{},serverTime:now,timeZone:'Asia/Kolkata',recording:{enabled:!!this.recorder,error:this.recorder?.error||null},provider:providerDiagnostics(this.provider,{requested:this.universe.length,available,failures:[...this.failures].map(([symbol,message])=>({symbol,message}))}),liveFeed:this.liveFeed?this.liveFeed.status():null,oldestFetchedAt:available?Math.min(Infinity,...[...this.stocks.values()].filter(s=>s.sessionDate===latest).map(s=>s.fetchedAt||0)):0,source:this.providerId,latestFetchedAt:Math.max(0,...[...this.stocks.values()].map(s=>s.fetchedAt||0)),universe:this.universeService?.status()||{source:'Configured test universe',total:this.universe.length},coverage:scanCoverage(this.universe,availableSymbols),revision:this.revision,refreshing:this.active,completed:this.completed,total:this.active?this.scanTotal:this.universe.length,available,failed:this.failures.size,failures:[...this.failures].map(([symbol,message])=>({symbol,message})),startedAt:this.startedAt,finishedAt:this.finishedAt,nextRefreshAt:Math.max(this.nextScheduledAt,this.cooldownUntil),cooldownUntil:this.cooldownUntil,session,marketHours:session.marketHours,freshness:this.freshness(latest),sessionDate:latest,cacheWarning:this.cacheWarning||null};return {...status,fetchPolicy:marketFetchPlan(status,now,this.fetchState)};
+    const openAt=session.trading?sessionTimestamp(session.date,session.open):null;
+    const missingOpen=openAt&&latest===session.date?[...this.stocks.values()].filter(s=>s.sessionDate===latest&&s.bars?.[0]?.time>openAt).length:0;
+    const status={featureErrors:this.featureErrors||{},serverTime:now,timeZone:'Asia/Kolkata',recording:{enabled:!!this.recorder,error:this.recorder?.error||null},provider:providerDiagnostics(this.provider,{requested:this.universe.length,available,failures:[...this.failures].map(([symbol,message])=>({symbol,message}))}),liveFeed:this.liveFeed?this.liveFeed.status():null,liveSeeded:[...this.stocks.values()].filter(s=>s.sessionDate===latest&&s.liveSeeded).length,missingOpen,oldestFetchedAt:available?Math.min(Infinity,...[...this.stocks.values()].filter(s=>s.sessionDate===latest).map(s=>s.fetchedAt||0)):0,source:this.providerId,latestFetchedAt:Math.max(0,...[...this.stocks.values()].map(s=>s.fetchedAt||0)),universe:this.universeService?.status()||{source:'Configured test universe',total:this.universe.length},coverage:scanCoverage(this.universe,availableSymbols),revision:this.revision,refreshing:this.active,completed:this.completed,total:this.active?this.scanTotal:this.universe.length,available,failed:this.failures.size,failures:[...this.failures].map(([symbol,message])=>({symbol,message})),startedAt:this.startedAt,finishedAt:this.finishedAt,nextRefreshAt:Math.max(this.nextScheduledAt,this.cooldownUntil),cooldownUntil:this.cooldownUntil,session,marketHours:session.marketHours,freshness:this.freshness(latest),sessionDate:latest,cacheWarning:this.cacheWarning||null};return {...status,fetchPolicy:marketFetchPlan(status,now,this.fetchState)};
   }
   freshness(date){
     const stocks=[...this.stocks.values()].filter(s=>s.sessionDate===date),times=stocks.map(s=>s.bars?.at(-1)?.time).filter(Number.isFinite),latest=times.length?Math.max(...times):null,oldest=times.length?Math.min(...times):null;
     return {latestCandleAt:latest,oldestCandleAt:oldest,fresh:times.filter(t=>this.now()-t<=120000).length,loaded:times.length,lagSeconds:latest?Math.max(0,Math.floor((this.now()-latest)/1000)):null,synchronized:times.length>0&&latest-oldest<=60000,targetSeconds:60};
   }
+  _saveCache(){
+    if(!this.cacheDir)return Promise.resolve();
+    this._saveQueue=(this._saveQueue||Promise.resolve()).then(async()=>{
+      try{await mkdir(this.cacheDir,{recursive:true});const file=path.join(this.cacheDir,this.cacheFile);await writeFile(file+'.tmp',JSON.stringify({version:1,provider:this.providerId,fetchState:this.fetchState,stocks:[...this.stocks.values()],daily:[...this.daily]}));await rename(file+'.tmp',file);}catch{this.cacheWarning='Data loaded, but the on-disk cache could not be saved.';}
+    });
+    return this._saveQueue;
+  }
+  async rolloverIfDue(){
+    await this.ready;
+    const now=this.now(),session=marketSession(now);
+    if(!session.trading||minuteOfDay(now)<PREOPEN_REFRESH_MINUTE)return false;
+    const today=session.date;
+    if(this.fetchState.rolloverDate===today)return false;
+    const latest=[...this.stocks.values()].map(s=>s.sessionDate).sort().at(-1)||null;
+    this.fetchState={...this.fetchState,rolloverDate:today};
+    if(latest===today){await this._saveCache();return false;}
+    if(!this.stocks.size&&!this.failures.size){await this._saveCache();return false;}
+    this.stocks.clear();this.contentKeys.clear();this.failures.clear();
+    this.revision++;
+    await this._saveCache();
+    if(this.recorder||this.onSnapshot)try{await this.persistSnapshot();}catch{}
+    return true;
+  }
   async ensureFresh(){
-    await this.ready;const policy=this.status().fetchPolicy;if(!policy.shouldFetch)return;let symbols=null;if(policy.mode==='closing'){symbols=new Set(this.universe.filter(([symbol])=>{const cached=this.stocks.get(symbol);return !cached||cached.sessionDate!==policy.targetDate||cached.fetchedAt<policy.closeReadyAt||this.failures.has(symbol);}).map(([symbol])=>symbol));this.fetchState={date:policy.targetDate,attempts:(this.fetchState.date===policy.targetDate?this.fetchState.attempts:0)+1,lastAttemptAt:this.now()};}return this.refresh({symbols});
+    await this.ready;const status=this.status(),policy=status.fetchPolicy;if(!policy.shouldFetch)return;let symbols=null;if(policy.mode==='closing'){symbols=new Set(this.universe.filter(([symbol])=>{const cached=this.stocks.get(symbol);return !cached||cached.sessionDate!==policy.targetDate||cached.fetchedAt<policy.closeReadyAt||this.failures.has(symbol);}).map(([symbol])=>symbol));this.fetchState={...this.fetchState,date:policy.targetDate,attempts:(this.fetchState.date===policy.targetDate?this.fetchState.attempts:0)+1,lastAttemptAt:this.now()};}else if(policy.mode==='market'&&status.liveFeed?.connected&&status.sessionDate===policy.targetDate&&status.available>0&&(!status.coverage?.complete||status.liveSeeded>0||status.missingOpen>0)){const openAt=sessionTimestamp(policy.targetDate,status.session?.open??555);symbols=new Set(this.universe.filter(([symbol])=>{const cached=this.stocks.get(symbol);return !cached||cached.sessionDate!==policy.targetDate||cached.liveSeeded||cached.bars?.[0]?.time>openAt;}).map(([symbol])=>symbol));if(status.missingOpen>0){this.fetchState={...this.fetchState,openRetryDate:policy.targetDate,openRetryAttempts:(this.fetchState.openRetryDate===policy.targetDate?this.fetchState.openRetryAttempts||0:0)+1,openRetryAt:this.now()};}}return this.refresh({symbols});
   }
   refresh({symbols=null}={}){
     if(this.active||this.now()<this.cooldownUntil||this.startedAt&&this.now()<this.nextScheduledAt)return this.job||Promise.resolve();
@@ -49,18 +74,18 @@ export class MarketService{
     await this.ready;const oldMembers=this.universe.map(d=>d.join('|')).join(';');if(this.universeService){await this.universeService.refresh();this.universe=this.universeService.manifest.stocks;const allowed=new Map(this.universe.map(d=>[d[0],d]));for(const [symbol,stock]of this.stocks){if(!allowed.has(symbol)){this.stocks.delete(symbol);this.contentKeys.delete(symbol);this.daily.delete(symbol);}else{const d=allowed.get(symbol);this.stocks.set(symbol,{...stock,name:d[1],sector:d[2]});}}}if(oldMembers!==this.universe.map(d=>d.join('|')).join(';'))this.revision++;let cursor=0;
     const prioritized=this.universe.filter(([symbol])=>!symbols||symbols.has(symbol)||!this.stocks.has(symbol)).sort((a,b)=>{const first=['SBIN','IREDA','RELIANCE','HDFCBANK','INFY','TCS','AXISBANK','FORTIS','TITAN','PAYTM'];const ai=first.indexOf(a[0]),bi=first.indexOf(b[0]);return(ai<0?999:ai)-(bi<0?999:bi);});
     this.scanTotal=prioritized.length;const worker=async()=>{while(cursor<prioritized.length&&this.now()>=this.cooldownUntil){const definition=prioritized[cursor++],symbol=definition[0],cached=this.stocks.get(symbol);try{
-      if(!symbols&&cached&&(cached.adapterVersion??cached.normalizationVersion)===(this.provider.cacheVersion||1)&&this.now()-cached.fetchedAt<50000){this.completed++;continue;}
+      if(!symbols&&cached&&!cached.liveSeeded&&(cached.adapterVersion??cached.normalizationVersion)===(this.provider.cacheVersion||1)&&this.now()-cached.fetchedAt<50000){this.completed++;continue;}
       const result=await this.provider.stock(definition,{daily:this.daily.get(symbol),now:this.now()});
       for(const historic of result.history||[]){validateProviderStock(historic,definition);if(!historyGroups.has(historic.sessionDate))historyGroups.set(historic.sessionDate,[]);historyGroups.get(historic.sessionDate).push(historic);}
       if(result.daily)this.daily.set(symbol,result.daily);if(result.warning)this.failures.set(symbol,result.warning);
       const stock={...validateProviderStock(result.stock,definition),source:this.providerId,adapterVersion:this.provider.cacheVersion||1,name:definition[1],sector:definition[2],fetchedAt:this.now()};this.stocks.set(symbol,stock);const contentKey=marketContentKey(stock);if(this.contentKeys.get(symbol)!==contentKey){this.contentKeys.set(symbol,contentKey);this.revision++;}
     }catch(error){this.failures.set(symbol,error.message||'Provider data unavailable');if(error.status===429)this.cooldownUntil=this.now()+120000;}
-      this.completed++;if(this.paceMs)await new Promise(resolve=>setTimeout(resolve,this.paceMs));
+      this.completed++;if(this.completed%25===0)this._saveCache();if(this.paceMs)await new Promise(resolve=>setTimeout(resolve,this.paceMs));
     }};
     await Promise.all([worker(),worker()]);
     if(this.historical&&historyGroups.size)try{await this.historical.save(historyGroups,this.universe);}catch{this.cacheWarning='Historical candles could not be saved. The current board remains available.';}
     if(this.cooldownUntil>this.now())for(const definition of prioritized.slice(cursor))this.failures.set(definition[0],'Not requested: provider rate-limit cooldown.');
-    if(this.cacheDir){try{await mkdir(this.cacheDir,{recursive:true});const file=path.join(this.cacheDir,this.cacheFile);await writeFile(file+'.tmp',JSON.stringify({version:1,provider:this.providerId,fetchState:this.fetchState,stocks:[...this.stocks.values()],daily:[...this.daily]}));await rename(file+'.tmp',file);}catch{this.cacheWarning='Data loaded, but the on-disk cache could not be saved.';}}
+    await this._saveCache();
   }
   async setProvider(provider,{liveFeed=null}={}){
     if(!provider?.descriptor?.id||typeof provider.stock!=='function')throw Error('Invalid provider');
@@ -80,16 +105,40 @@ export class MarketService{
   }
   applyLiveUpdates(updates){
     let changed=false;
+    const bySymbol=new Map(this.universe.map(d=>[d[0],d]));
     for(const u of updates||[]){
       if(!u||u.isIndex||!u.bar||!u.symbol)continue;
       const cached=this.stocks.get(u.symbol);
-      if(!cached||!Array.isArray(cached.bars)||!cached.bars.length)continue;
+      if(!cached||!Array.isArray(cached.bars)||!cached.bars.length){
+        const definition=bySymbol.get(u.symbol);
+        if(!definition)continue;
+        const dailyItem=this.daily.get(u.symbol);
+        const previousClose=u.prevClose||dailyItem?.previousClose||dailyItem?.close||u.bar.open;
+        const seeded={
+          symbol:u.symbol,
+          name:definition[1],
+          sector:definition[2],
+          source:this.providerId,
+          adapterVersion:this.provider.cacheVersion||1,
+          sessionDate:u.bar.sessionDate,
+          previousClose,
+          bars:[{time:u.bar.time,open:u.bar.open,high:u.bar.high,low:u.bar.low,close:u.bar.close,volume:u.bar.volume}],
+          providerTimestamp:u.receivedAt||this.now(),
+          fetchedAt:u.receivedAt||this.now(),
+          liveSeeded:true,
+        };
+        this.stocks.set(u.symbol,seeded);
+        this.contentKeys.set(u.symbol,marketContentKey(seeded));
+        changed=true;
+        continue;
+      }
       if(u.bar.sessionDate<cached.sessionDate)continue;
-      let bars,previousClose=cached.previousClose,sessionDate=cached.sessionDate;
+      let bars,previousClose=cached.previousClose,sessionDate=cached.sessionDate,liveSeeded=!!cached.liveSeeded;
       if(u.bar.sessionDate>cached.sessionDate){
         sessionDate=u.bar.sessionDate;
         previousClose=u.prevClose||cached.bars.at(-1).close||cached.previousClose;
         bars=[{time:u.bar.time,open:u.bar.open,high:u.bar.high,low:u.bar.low,close:u.bar.close,volume:u.bar.volume}];
+        liveSeeded=true;
       }else{
         bars=cached.bars.slice();
         const last=bars.at(-1);
@@ -99,7 +148,8 @@ export class MarketService{
           bars.push({time:u.bar.time,open:u.bar.open,high:u.bar.high,low:u.bar.low,close:u.bar.close,volume:u.bar.volume});
         }else{continue;}
       }
-      const updated={...cached,sessionDate,previousClose,bars,providerTimestamp:u.receivedAt||this.now(),fetchedAt:u.receivedAt||this.now()};
+      const updated={...cached,sessionDate,previousClose,bars,providerTimestamp:u.receivedAt||this.now(),fetchedAt:u.receivedAt||this.now(),...(liveSeeded?{liveSeeded:true}:{})};
+      if(!liveSeeded)delete updated.liveSeeded;
       this.stocks.set(u.symbol,updated);
       this.contentKeys.set(u.symbol,marketContentKey(updated));
       changed=true;

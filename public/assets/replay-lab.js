@@ -1,3 +1,5 @@
+import { createStockChart } from "./chart-loader.js";
+
 const ENGINE_LABELS = {
   orderblock: "OrderBlock",
   tredye: "Tredye",
@@ -14,10 +16,10 @@ const state = {
   status: null,
   metricsCatalog: {},
   selectedDate: "",
-  activeTab: "board", // "board" | "cross" | "timeline" | "backtest"
+  activeTab: "timeline", // "timeline" | "board" | "cross" | "backtest"
   engine: "orderblock",
   mode: "simplified", // "simplified" | "detailed"
-  stepMinutes: 1, // 1 | 5
+  stepMinutes: 5, // 1 | 5
   topN: 10,
   search: "",
   checkpoints: [],
@@ -32,10 +34,18 @@ const state = {
   timelineEngines: [...ENGINES],
   timelineParams: {}, // engineId -> Set(paramKey)
   timelineData: null,
+  summaryData: null,
+  summaryChartTf: 5,
+  chartShowOB: false,
+  chartShowSR: false,
+  popupSummary: null,
+  confluence4Data: null,
   backtestData: null,
   backtestSubTab: "signals",
   backtestConfluence: 1,
   backtestSide: "BOTH",
+  backtestMinJump: 5,
+  backtestSurgeMaxRank: 20,
   notice: "",
 };
 
@@ -76,6 +86,24 @@ function fmtPct(v) {
   return `<span class="${cls}">${n > 0 ? "+" : ""}${n.toFixed(2)}%</span>`;
 }
 
+function fmtRank(rank, side, showArrow = true) {
+  const r = Number(rank);
+  if (!r || r <= 0) return `<span class="rl-muted">—</span>`;
+  const isBull = side === "BULL" || side === "bullish";
+  const arrow = showArrow ? (isBull ? "▲" : "▼") : "";
+  if (r <= 10) {
+    const top3Cls = r <= 3 ? "top3" : "";
+    return `<span class="rl-rank-pill top10 ${isBull ? "bull" : "bear"} ${top3Cls}">${arrow}#${r}</span>`;
+  }
+  return `<span class="rl-rank-dim">${arrow}#${r}</span>`;
+}
+
+function rankCellClass(rank, side) {
+  const r = Number(rank);
+  if (!r || r > 10) return "";
+  return side === "BULL" || side === "bullish" ? "rl-cell-top10-bull" : "rl-cell-top10-bear";
+}
+
 function stopPlayback() {
   state.playing = false;
   if (state.playTimer) {
@@ -91,12 +119,24 @@ function startPlayback() {
   const intervalMs = Math.max(150, Math.round(1000 / state.playSpeed));
   state.playTimer = setInterval(async () => {
     if (!state.playing) return;
-    if (state.checkpointIdx >= state.checkpoints.length - 1) {
+    let nextIdx = state.checkpointIdx + 1;
+    let skipped = 0;
+    while (
+      nextIdx < state.checkpoints.length &&
+      state.checkpoints[nextIdx]?.available === false
+    ) {
+      nextIdx++;
+      skipped++;
+    }
+    if (nextIdx >= state.checkpoints.length) {
       stopPlayback();
       render();
       return;
     }
-    state.checkpointIdx++;
+    state.checkpointIdx = nextIdx;
+    if (skipped > 0) {
+      state.notice = `Skipped ${skipped} missing interval${skipped > 1 ? "s" : ""} → ${state.checkpoints[nextIdx].timeIst}`;
+    }
     await loadCurrentViewData();
     render();
   }, intervalMs);
@@ -129,13 +169,25 @@ async function loadSession(date) {
   if (!date) return;
   stopPlayback();
   state.selectedDate = date;
+  state.summaryData = null;
+  state.confluence4Data = null;
+  state.popupSummary = null;
   const meta = await apiJson(`/api/replay/session?date=${encodeURIComponent(date)}`);
   state.symbols = meta.symbols || [];
   if (!state.timelineSymbol && state.symbols.length) {
     state.timelineSymbol = state.symbols[0];
   }
   state.checkpointIdx = 0;
-  await loadCurrentViewData();
+  await Promise.all([
+    loadCurrentViewData(),
+    apiJson(
+      `/api/replay/cross-engine-confluence?date=${encodeURIComponent(date)}&topN=10&step=1&minEngines=4&onlyHits=1`,
+    )
+      .then((res) => {
+        state.confluence4Data = res;
+      })
+      .catch(() => {}),
+  ]);
 }
 
 async function loadCurrentViewData() {
@@ -175,6 +227,8 @@ async function runBacktest() {
       side: state.backtestSide,
       stepMinutes: state.stepMinutes,
       minConfluence: state.backtestConfluence,
+      minJump: state.backtestMinJump,
+      surgeMaxRank: state.backtestSurgeMaxRank,
     }),
   });
   state.backtestData = res;
@@ -184,9 +238,9 @@ async function runBacktest() {
 
 function renderBoardColumn(rows, side, total) {
   const isBull = side === "BULL";
+  const isSimp = state.mode === "simplified";
   const allDefs = state.metricsCatalog[state.engine] || [];
-  const visibleDefs =
-    state.mode === "simplified" ? allDefs.filter((d) => d.simplified) : allDefs;
+  const visibleDefs = isSimp ? [] : allDefs;
 
   return `
     <div class="rl-card">
@@ -201,7 +255,7 @@ function renderBoardColumn(rows, side, total) {
               <th>#</th>
               <th>Δ</th>
               <th>Symbol</th>
-              <th>Score</th>
+              ${isSimp ? "" : "<th>Score</th>"}
               <th>Price</th>
               <th>Chg%</th>
               ${visibleDefs.map((d) => `<th>${d.label}</th>`).join("")}
@@ -213,11 +267,11 @@ function renderBoardColumn(rows, side, total) {
                 ? rows
                     .map(
                       (r) => `
-                  <tr>
-                    <td><b>${r.rank}</b></td>
-                    <td>${fmtDelta(r.rankDelta)}</td>
+                  <tr class="${r.rank > 10 ? "rl-row-dim" : ""}">
+                    <td>${fmtRank(r.rank, r.side, false)}</td>
+                    <td>${r.rank <= 10 ? fmtDelta(r.rankDelta) : ""}</td>
                     <td><button class="rl-sym-link" data-sym="${r.symbol}">${r.symbol}</button></td>
-                    <td><b>${r.score}</b></td>
+                    ${isSimp ? "" : `<td><b>${r.score}</b></td>`}
                     <td>${Number(r.price).toFixed(2)}</td>
                     <td>${fmtPct(r.changePct)}</td>
                     ${visibleDefs
@@ -226,7 +280,7 @@ function renderBoardColumn(rows, side, total) {
                   </tr>`,
                     )
                     .join("")
-                : `<tr><td colspan="${6 + visibleDefs.length}" class="rl-empty">No matching stocks at this timestamp.</td></tr>`
+                : `<tr><td colspan="${(isSimp ? 5 : 6) + visibleDefs.length}" class="rl-empty">No matching stocks at this timestamp.</td></tr>`
             }
           </tbody>
         </table>
@@ -239,6 +293,7 @@ function renderCrossEngineView() {
   const data = state.crossData;
   if (!data) return `<div class="rl-empty">Select a date to view Cross-Engine Matrix.</div>`;
   const conf = data.confluence || [];
+  const isSimp = state.mode === "simplified";
   return `
     <div class="rl-card">
       <div class="rl-card-head">
@@ -271,9 +326,11 @@ function renderCrossEngineView() {
                     <td>${fmtPct(c.changePct)}</td>
                     ${ENGINES.map((e) => {
                       const info = c.engines[e];
-                      return info
-                        ? `<td>#${info.rank} <span class="rl-muted">(${info.score})</span></td>`
-                        : `<td class="rl-muted">—</td>`;
+                      if (!info) return `<td class="rl-muted">—</td>`;
+                      const deltaHtml = info.rank <= 10 ? ` ${fmtDelta(info.rankDelta)}` : "";
+                      return isSimp
+                        ? `<td class="${rankCellClass(info.rank, c.side)}">${fmtRank(info.rank, c.side, false)}${deltaHtml}</td>`
+                        : `<td class="${rankCellClass(info.rank, c.side)}">${fmtRank(info.rank, c.side, false)}${deltaHtml} <span class="rl-muted">(${info.score})</span></td>`;
                     }).join("")}
                   </tr>`,
                     )
@@ -295,18 +352,18 @@ function renderCrossEngineView() {
             </div>
             <div class="rl-table-wrap">
               <table class="rl-table">
-                <thead><tr><th>Side</th><th>#</th><th>Symbol</th><th>Score</th><th>Chg%</th></tr></thead>
+                <thead><tr><th>Side</th><th>#</th><th>Δ</th><th>Symbol</th>${isSimp ? "" : "<th>Score</th>"}<th>Chg%</th></tr></thead>
                 <tbody>
                   ${(eng.bullish || [])
                     .map(
                       (s) =>
-                        `<tr><td class="rl-pos">▲</td><td>${s.rank}</td><td><button class="rl-sym-link" data-sym="${s.symbol}">${s.symbol}</button></td><td>${s.score}</td><td>${fmtPct(s.changePct)}</td></tr>`,
+                        `<tr class="${s.rank > 10 ? "rl-row-dim" : ""}"><td class="rl-pos">▲</td><td>${fmtRank(s.rank, "BULL", false)}</td><td>${s.rank <= 10 ? fmtDelta(s.rankDelta) : ""}</td><td><button class="rl-sym-link" data-sym="${s.symbol}">${s.symbol}</button></td>${isSimp ? "" : `<td>${s.score}</td>`}<td>${fmtPct(s.changePct)}</td></tr>`,
                     )
                     .join("")}
                   ${(eng.bearish || [])
                     .map(
                       (s) =>
-                        `<tr><td class="rl-neg">▼</td><td>${s.rank}</td><td><button class="rl-sym-link" data-sym="${s.symbol}">${s.symbol}</button></td><td>${s.score}</td><td>${fmtPct(s.changePct)}</td></tr>`,
+                        `<tr class="${s.rank > 10 ? "rl-row-dim" : ""}"><td class="rl-neg">▼</td><td>${fmtRank(s.rank, "BEAR", false)}</td><td>${s.rank <= 10 ? fmtDelta(s.rankDelta) : ""}</td><td><button class="rl-sym-link" data-sym="${s.symbol}">${s.symbol}</button></td>${isSimp ? "" : `<td>${s.score}</td>`}<td>${fmtPct(s.changePct)}</td></tr>`,
                     )
                     .join("")}
                 </tbody>
@@ -319,18 +376,238 @@ function renderCrossEngineView() {
   `;
 }
 
+function renderStockSummaryCard() {
+  const sum = state.summaryData;
+  if (!sum) return "";
+  if (!sum.available) {
+    return `<div class="rl-card"><div class="rl-empty">No snapshot data available for ${sum.symbol} on ${sum.date}.</div></div>`;
+  }
+  const ov = sum.overview || {};
+  const entries = sum.entries || [];
+  const verdictCls =
+    ov.verdict === "Sustained Trend"
+      ? "rl-pos"
+      : ov.verdict === "SL Hit / Failed" || ov.verdict === "Moved & Reversed"
+        ? "rl-neg"
+        : "rl-muted";
+
+  const prog = ov.confluenceProgression || {};
+  const calcEntryMaxMove = (e) => {
+    const bars = sum.bars || [];
+    const isBull = e.side === "BULL";
+    if (bars.length) {
+      const signalBar = bars.find((b) => b.time >= e.firstTs) || bars[bars.length - 1];
+      const basePrice = signalBar?.close > 0 ? signalBar.close : e.entryPrice;
+      const afterBars = signalBar ? bars.filter((b) => b.time > signalBar.time) : [];
+      if (afterBars.length && basePrice > 0) {
+        let peakBar = afterBars[0];
+        for (const b of afterBars) {
+          if (isBull ? b.high > peakBar.high : b.low < peakBar.low) peakBar = b;
+        }
+        const extreme = isBull ? peakBar.high : peakBar.low;
+        const movePct = ((extreme - basePrice) / basePrice) * 100;
+        if ((isBull && movePct > 0) || (!isBull && movePct < 0)) return movePct;
+        return 0;
+      }
+    }
+    return (e.mfe || 0) * (isBull ? 1 : -1);
+  };
+
+  return `
+    <div class="rl-card" style="border-color:rgba(76,139,245,0.45)">
+      <div class="rl-card-head">
+        <span>${sum.symbol} — Quick Session Summary</span>
+      </div>
+      <div style="padding:12px 14px;display:flex;flex-direction:column;gap:12px">
+        <div class="rl-kpi-grid">
+          <div class="rl-kpi">
+            <div class="rl-kpi-label">Session Snapshot</div>
+            <div style="font-size:11.5px;line-height:1.5;margin-top:4px">
+              <div><span class="rl-muted">First (${ov.firstTimeIst}):</span> <b>${ov.firstPrice}</b></div>
+              <div><span class="rl-muted">High (${ov.highTimeIst}):</span> <b class="rl-pos">${ov.highPrice} (${ov.highPctFromFirst >= 0 ? "+" : ""}${ov.highPctFromFirst ?? "—"}%)</b></div>
+              <div><span class="rl-muted">Low (${ov.lowTimeIst}):</span> <b class="rl-neg">${ov.lowPrice} (${ov.lowPctFromFirst >= 0 ? "+" : ""}${ov.lowPctFromFirst ?? "—"}%)</b></div>
+              <div><span class="rl-muted">EOD (${ov.eodTimeIst}):</span> <b>${ov.eodPrice}</b> ${fmtPct(ov.eodPctFromFirst)}</div>
+            </div>
+          </div>
+          <div class="rl-kpi">
+            <div class="rl-kpi-label">Earliest Top-10 Spotter</div>
+            <div class="rl-kpi-val" style="font-size:14px">${
+              ov.earliestTop10
+                ? `${ENGINE_LABELS[ov.earliestTop10.engine]} (${ov.earliestTop10.side} #${ov.earliestTop10.rank} @ ${ov.earliestTop10.timeIst})`
+                : "Never Top 10"
+            }</div>
+          </div>
+          <div class="rl-kpi">
+            <div class="rl-kpi-label">Peak Top-10 Confluence</div>
+            <div class="rl-kpi-val" style="font-size:14px">${
+              ov.peakConfluence
+                ? `${ov.peakConfluence.count}/4 ${ov.peakConfluence.side} @ ${ov.peakConfluence.timeIst}`
+                : "None"
+            }</div>
+          </div>
+          <div class="rl-kpi" style="grid-column:span 2">
+            <div class="rl-kpi-label">Confluence Progression</div>
+            <table class="rl-table" style="margin-top:6px;font-size:12px">
+              <thead>
+                <tr>
+                  <th>Level</th>
+                  <th class="rl-pos">Bullish</th>
+                  <th class="rl-neg">Bearish</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${[1, 2, 3, 4]
+                  .map(
+                    (n) => `
+                  <tr>
+                    <td><b>${n}/4</b></td>
+                    <td>${prog.BULL?.[n] || "—"}</td>
+                    <td>${prog.BEAR?.[n] || "—"}</td>
+                  </tr>`,
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="rl-table-wrap">
+          <table class="rl-table">
+            <thead>
+              <tr>
+                <th>Engine</th>
+                <th>Side</th>
+                <th>1st Top-10 Time</th>
+                <th>Entry Rank</th>
+                <th>Entry Price</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                entries.length
+                  ? entries
+                      .map((e) => {
+                        const mv = calcEntryMaxMove(e);
+                        const mvCls = mv > 0 ? "rl-pos" : mv < 0 ? "rl-neg" : "rl-muted";
+                        return `
+                <tr>
+                  <td><b>${ENGINE_LABELS[e.engine]}</b></td>
+                  <td class="${e.side === "BULL" ? "rl-pos" : "rl-neg"}">${e.side}</td>
+                  <td><b>${e.firstTimeIst}</b></td>
+                  <td>${fmtRank(e.entryRank, e.side, false)}</td>
+                  <td>${e.entryPrice} <span class="${mvCls}">(${mv > 0 ? "+" : ""}${mv.toFixed(2)}%)</span></td>
+                </tr>`;
+                      })
+                      .join("")
+                  : `<tr><td colspan="5" class="rl-empty">${sum.symbol} never entered Top 10 (Bullish or Bearish) in any engine on ${sum.date}.</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
+
+        <div style="border-top:1px solid var(--border,#232c3b);padding-top:10px">
+          <div class="rl-group" style="justify-content:space-between;margin-bottom:6px">
+            <div class="rl-group">
+              <span class="rl-label">${sum.symbol} Chart (${sum.date})</span>
+              ${[1, 5, 10, 15, 30]
+                .map(
+                  (tf) =>
+                    `<button class="rl-btn ${state.summaryChartTf === tf ? "active" : ""}" data-sum-tf="${tf}">${tf}M</button>`,
+                )
+                .join("")}
+              <label class="rl-chip ${state.chartShowOB ? "active" : ""}" style="margin-left:6px">
+                <input type="checkbox" class="rl-toggle-ob" ${state.chartShowOB ? "checked" : ""} /> OB
+              </label>
+              <label class="rl-chip ${state.chartShowSR ? "active" : ""}">
+                <input type="checkbox" class="rl-toggle-sr" ${state.chartShowSR ? "checked" : ""} /> S/R
+              </label>
+            </div>
+            <span id="rl-summary-tooltip" class="rl-muted" style="font-size:12px">Hover chart for OHLC</span>
+          </div>
+          <div id="rl-summary-chart" class="tradingview-chart" style="width:100%;height:360px"></div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderConfluence4Card() {
+  const cData = state.confluence4Data;
+  if (!cData) return "";
+  const intervals = cData.intervals || [];
+  const renderSidePills = (list, side) => {
+    if (!list.length) return `<span class="rl-muted">—</span>`;
+    return `<div class="rl-chip-row">${list
+      .map((st) => {
+        const ranksStr = ENGINES.map((e) => `#${st.ranks[e]}`).join(" · ");
+        const cls = side === "BULL" ? "rl-pos" : "rl-neg";
+        const maxVal = st.maxMovePct != null ? Number(st.maxMovePct) : null;
+        const maxCls = maxVal > 0 ? "rl-pos" : maxVal < 0 ? "rl-neg" : "rl-muted";
+        const maxStr = maxVal != null ? `<span class="${maxCls}">MAX Move ${maxVal > 0 ? "+" : ""}${maxVal.toFixed(2)}%</span>` : "";
+        return `<button type="button" class="rl-chip" data-conf-sym="${st.symbol}" title="${ENGINES.map((e) => `${ENGINE_LABELS[e]}: #${st.ranks[e]}`).join(" | ")} | Entry: ${st.price} — Click for Chart">
+          <b class="${cls}">${st.symbol}</b>
+          <span class="rl-muted" style="font-size:11px">(${ranksStr})</span>
+          ${maxStr}
+        </button>`;
+      })
+      .join("")}</div>`;
+  };
+  return `
+    <div class="rl-card" style="border-color:rgba(34,197,94,0.4)">
+      <div class="rl-card-head">
+        <span>4/4 Engine Confluence — Top 10 in All 4 Engines (Every 5m)</span>
+        <div class="rl-group">
+          <span class="rl-badge good">${intervals.length} intervals</span>
+          <button id="rl-tl-conf4-close" class="rl-btn">Close</button>
+        </div>
+      </div>
+      <div class="rl-table-wrap">
+        <table class="rl-table">
+          <thead>
+            <tr>
+              <th>Time (IST)</th>
+              <th class="rl-pos">▲ Bullish 4/4 (Top 10 in All 4)</th>
+              <th class="rl-neg">▼ Bearish 4/4 (Top 10 in All 4)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              intervals.length
+                ? intervals
+                    .map(
+                      (row) => `
+                <tr>
+                  <td><b>${row.timeIst}</b></td>
+                  <td style="white-space:normal">${renderSidePills(row.bullish, "BULL")}</td>
+                  <td style="white-space:normal">${renderSidePills(row.bearish, "BEAR")}</td>
+                </tr>`,
+                    )
+                    .join("")
+                : `<tr><td colspan="3" class="rl-empty">No 5-minute intervals found for ${cData.date}.</td></tr>`
+            }
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
 function renderTimelineView() {
   const tl = state.timelineData;
   const rows = tl?.timeline || [];
   const activeEngines = state.timelineEngines;
+  const isSimp = state.mode === "simplified";
 
   return `
     <div class="rl-bar">
       <div class="rl-group">
         <span class="rl-label">Stock:</span>
-        <select id="rl-tl-symbol" class="rl-select">
-          ${state.symbols.map((s) => `<option value="${s}" ${s === state.timelineSymbol ? "selected" : ""}>${s}</option>`).join("")}
-        </select>
+        <div class="rl-autocomplete">
+          <input id="rl-tl-symbol" class="rl-input" type="text" placeholder="Type symbol..." value="${state.timelineSymbol}" autocomplete="off" style="width:165px" />
+          <div id="rl-tl-suggest" class="rl-suggest" hidden></div>
+        </div>
+        <button id="rl-tl-summary-btn" class="rl-btn primary">Generate Summary</button>
+        <button id="rl-tl-conf4-btn" class="rl-btn">Run 4/4 Confluence</button>
         <span class="rl-label">Engines:</span>
         <div class="rl-chip-row">
           ${ENGINES.map(
@@ -344,34 +621,41 @@ function renderTimelineView() {
       </div>
     </div>
 
-    <div class="rl-bar">
-      <div class="rl-group" style="flex-direction:column;align-items:flex-start;gap:8px;width:100%">
-        <span class="rl-label">Select Parameters to Compare Across Intervals:</span>
-        ${activeEngines
-          .map((e) => {
-            const defs = state.metricsCatalog[e] || [];
-            const selectedSet = state.timelineParams[e] || new Set();
-            return `
-              <div class="rl-group">
-                <span class="rl-badge">${ENGINE_LABELS[e]}</span>
-                <div class="rl-chip-row">
-                  ${defs
-                    .map(
-                      (d) =>
-                        `<button class="rl-chip ${selectedSet.has(d.key) ? "active" : ""}" data-tl-param="${e}:${d.key}">${d.label}</button>`,
-                    )
-                    .join("")}
-                </div>
-              </div>
-            `;
-          })
-          .join("")}
-      </div>
-    </div>
+    ${
+      !isSimp
+        ? `<div class="rl-bar">
+            <div class="rl-group" style="flex-direction:column;align-items:flex-start;gap:8px;width:100%">
+              <span class="rl-label">Select Parameters to Compare Across Intervals:</span>
+              ${activeEngines
+                .map((e) => {
+                  const defs = state.metricsCatalog[e] || [];
+                  const selectedSet = state.timelineParams[e] || new Set();
+                  return `
+                    <div class="rl-group">
+                      <span class="rl-badge">${ENGINE_LABELS[e]}</span>
+                      <div class="rl-chip-row">
+                        ${defs
+                          .map(
+                            (d) =>
+                              `<button class="rl-chip ${selectedSet.has(d.key) ? "active" : ""}" data-tl-param="${e}:${d.key}">${d.label}</button>`,
+                          )
+                          .join("")}
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+          </div>`
+        : ""
+    }
+
+    ${renderConfluence4Card()}
+    ${renderStockSummaryCard()}
 
     <div class="rl-card">
       <div class="rl-card-head">
-        <span>${state.timelineSymbol || "—"} — Cross-Engine Timeline (${state.stepMinutes}m)</span>
+        <span>${state.timelineSymbol || "—"} — Cross-Engine Timeline (${state.stepMinutes}m · ${isSimp ? "Simplified" : "Detailed"})</span>
         <span class="rl-badge">${rows.length} intervals</span>
       </div>
       <div class="rl-table-wrap">
@@ -383,6 +667,7 @@ function renderTimelineView() {
               <th>Chg%</th>
               ${activeEngines
                 .map((e) => {
+                  if (isSimp) return `<th>${ENGINE_LABELS[e]} Rank</th>`;
                   const defs = (state.metricsCatalog[e] || []).filter((d) =>
                     state.timelineParams[e]?.has(d.key),
                   );
@@ -394,33 +679,64 @@ function renderTimelineView() {
           <tbody>
             ${
               rows.length
-                ? rows
-                    .map(
-                      (r) => `
-                  <tr>
-                    <td><b>${r.timeIst}</b></td>
-                    <td>${r.price != null ? Number(r.price).toFixed(2) : "—"}</td>
-                    <td>${fmtPct(r.changePct)}</td>
-                    ${activeEngines
-                      .map((e) => {
-                        const info = r.engines?.[e];
-                        const defs = (state.metricsCatalog[e] || []).filter((d) =>
-                          state.timelineParams[e]?.has(d.key),
-                        );
-                        if (!info) {
-                          return `<td class="rl-muted">—</td><td class="rl-muted">—</td>${defs.map(() => `<td class="rl-muted">—</td>`).join("")}`;
-                        }
-                        const sideCls = info.side === "BULL" ? "rl-pos" : "rl-neg";
-                        return `
-                          <td><span class="${sideCls}">${info.side === "BULL" ? "▲" : "▼"}#${info.rank}</span> ${fmtDelta(info.rankDelta)}</td>
-                          <td><b>${info.score}</b></td>
-                          ${defs.map((d) => `<td>${fmtVal(info.m?.[d.key], d.format)}</td>`).join("")}
-                        `;
-                      })
-                      .join("")}
-                  </tr>`,
-                    )
-                    .join("")
+                ? (() => {
+                    const out = [];
+                    let gapStart = null;
+                    let gapEnd = null;
+                    let gapCount = 0;
+                    const flushGap = () => {
+                      if (!gapStart) return;
+                      const label =
+                        gapCount === 1
+                          ? `${gapStart} — Data Not Available (1 interval missing)`
+                          : `${gapStart} to ${gapEnd} — Data Not Available (${gapCount} intervals missing)`;
+                      out.push(
+                        `<tr class="rl-gap-row"><td colspan="${3 + activeEngines.length * 12}">⏸ ${label}</td></tr>`,
+                      );
+                      gapStart = null;
+                      gapEnd = null;
+                      gapCount = 0;
+                    };
+                    for (const r of rows) {
+                      if (r.available === false) {
+                        if (!gapStart) gapStart = r.timeIst;
+                        gapEnd = r.timeIst;
+                        gapCount++;
+                        continue;
+                      }
+                      flushGap();
+                      out.push(`
+                        <tr>
+                          <td><b>${r.timeIst}</b></td>
+                          <td>${r.price != null ? Number(r.price).toFixed(2) : "—"}</td>
+                          <td>${fmtPct(r.changePct)}</td>
+                          ${activeEngines
+                            .map((e) => {
+                              const info = r.engines?.[e];
+                              const defs = (state.metricsCatalog[e] || []).filter((d) =>
+                                state.timelineParams[e]?.has(d.key),
+                              );
+                              if (!info) {
+                                if (isSimp) return `<td class="rl-muted">—</td>`;
+                                return `<td class="rl-muted">—</td><td class="rl-muted">—</td>${defs.map(() => `<td class="rl-muted">—</td>`).join("")}`;
+                              }
+                              const sideCls = info.side === "BULL" ? "rl-pos" : "rl-neg";
+                              const deltaHtml = info.rank <= 10 ? ` ${fmtDelta(info.rankDelta)}` : "";
+                              if (isSimp) {
+                                return `<td class="${rankCellClass(info.rank, info.side)}">${fmtRank(info.rank, info.side, true)}${deltaHtml}</td>`;
+                              }
+                              return `
+                                <td class="${rankCellClass(info.rank, info.side)}">${fmtRank(info.rank, info.side, true)}${deltaHtml}</td>
+                                <td><b>${info.score}</b></td>
+                                ${defs.map((d) => `<td>${fmtVal(info.m?.[d.key], d.format)}</td>`).join("")}
+                              `;
+                            })
+                            .join("")}
+                        </tr>`);
+                    }
+                    flushGap();
+                    return out.join("");
+                  })()
                 : `<tr><td colspan="12" class="rl-empty">No timeline data for ${state.timelineSymbol}.</td></tr>`
             }
           </tbody>
@@ -449,12 +765,24 @@ function renderBacktestView() {
           <option value="3" ${state.backtestConfluence === 3 ? "selected" : ""}>3+ Engines</option>
           <option value="4" ${state.backtestConfluence === 4 ? "selected" : ""}>4/4 Engines</option>
         </select>
+        <span class="rl-label">Min Jump:</span>
+        <select id="rl-bt-jump" class="rl-select">
+          <option value="5" ${state.backtestMinJump === 5 ? "selected" : ""}>▲+5 Ranks</option>
+          <option value="10" ${state.backtestMinJump === 10 ? "selected" : ""}>▲+10 Ranks</option>
+          <option value="15" ${state.backtestMinJump === 15 ? "selected" : ""}>▲+15 Ranks</option>
+        </select>
+        <span class="rl-label">Entered Top:</span>
+        <select id="rl-bt-surgerank" class="rl-select">
+          <option value="10" ${state.backtestSurgeMaxRank === 10 ? "selected" : ""}>Top 10</option>
+          <option value="20" ${state.backtestSurgeMaxRank === 20 ? "selected" : ""}>Top 20</option>
+          <option value="999" ${state.backtestSurgeMaxRank === 999 ? "selected" : ""}>Any</option>
+        </select>
         <button id="rl-bt-run" class="rl-btn primary">Run Backtest</button>
       </div>
       <div class="rl-group">
         <button class="rl-btn ${state.backtestSubTab === "signals" ? "active" : ""}" data-bt-sub="signals">Forward Returns</button>
         <button class="rl-btn ${state.backtestSubTab === "persistence" ? "active" : ""}" data-bt-sub="persistence">Rank Persistence</button>
-        <button class="rl-btn ${state.backtestSubTab === "movers" ? "active" : ""}" data-bt-sub="movers">Rapid Movers (▲10+)</button>
+        <button class="rl-btn ${state.backtestSubTab === "movers" ? "active" : ""}" data-bt-sub="movers">Rapid Movers (Surges)</button>
       </div>
     </div>
 
@@ -484,7 +812,7 @@ function renderBacktestView() {
                     <td>${x.timeIst}</td>
                     <td><button class="rl-sym-link" data-sym="${x.symbol}">${x.symbol}</button></td>
                     <td class="${x.side === "BULL" ? "rl-pos" : "rl-neg"}">${x.side}</td>
-                    <td>${x.rank}</td>
+                    <td>${fmtRank(x.rank, x.side, false)}</td>
                     <td>${x.score}</td>
                     <td>${x.entryPrice}</td>
                     <td>${fmtPct(x.ret5m)}</td>
@@ -521,22 +849,30 @@ function renderBacktestView() {
             </table>`
                 : `
             <table class="rl-table">
-              <thead><tr><th>Time</th><th>Symbol</th><th>Side</th><th>New Rank</th><th>1m Jump</th><th>Score</th><th>Chg%</th></tr></thead>
+              <thead><tr><th>Time</th><th>Symbol</th><th>Side</th><th>Prev → New</th><th>Jump</th><th>Entry</th><th>Chg%</th><th>+5m</th><th>+15m</th><th>+30m</th><th>End</th></tr></thead>
               <tbody>
-                ${(bt.rapidMovers || [])
-                  .map(
-                    (m) => `
+                ${
+                  (bt.rapidMovers || []).length
+                    ? (bt.rapidMovers || [])
+                        .map(
+                          (m) => `
                   <tr>
-                    <td>${m.timeIst}</td>
+                    <td><b>${m.timeIst}</b></td>
                     <td><button class="rl-sym-link" data-sym="${m.symbol}">${m.symbol}</button></td>
                     <td class="${m.side === "BULL" ? "rl-pos" : "rl-neg"}">${m.side}</td>
-                    <td>#${m.rank}</td>
+                    <td><span class="rl-rank-dim">#${m.prevRank ?? "—"}</span> → ${fmtRank(m.rank, m.side, false)}</td>
                     <td class="rl-delta-up">▲+${m.jump}</td>
-                    <td>${m.score}</td>
+                    <td>${m.entryPrice != null ? Number(m.entryPrice).toFixed(2) : "—"}</td>
                     <td>${fmtPct(m.changePct)}</td>
+                    <td>${fmtPct(m.ret5m)}</td>
+                    <td>${fmtPct(m.ret15m)}</td>
+                    <td>${fmtPct(m.ret30m)}</td>
+                    <td>${fmtPct(m.retEnd)}</td>
                   </tr>`,
-                  )
-                  .join("")}
+                        )
+                        .join("")
+                    : `<tr><td colspan="11" class="rl-empty">No rank jumps ≥ +${bt.minJump ?? state.backtestMinJump} into Top ${bt.surgeMaxRank === 999 ? "All" : bt.surgeMaxRank ?? state.backtestSurgeMaxRank}.</td></tr>`
+                }
               </tbody>
             </table>`
           }
@@ -547,6 +883,18 @@ function renderBacktestView() {
   `;
 }
 
+function formatRecTitle(statusData, cfg) {
+  const isRecLive = Boolean(statusData?.isRecordingActive);
+  const lastIst = statusData?.lastCaptureIst || null;
+  if (isRecLive) {
+    return lastIst ? `REC LIVE · Last: ${lastIst}` : "REC LIVE · Waiting…";
+  }
+  if (cfg?.autoRecord) {
+    return lastIst ? `IDLE · Last: ${lastIst}` : "IDLE (09:15–12:00 IST)";
+  }
+  return lastIst ? `PAUSED · Last: ${lastIst}` : "PAUSED";
+}
+
 function render() {
   const root = document.getElementById("replay-view");
   if (!root) return;
@@ -554,6 +902,8 @@ function render() {
   const cfg = state.config || { autoRecord: true };
   const storageMb = state.status?.storage?.mb ?? 0;
   const currentCp = state.checkpoints[state.checkpointIdx];
+  const isRecLive = Boolean(state.status?.isRecordingActive);
+  const recTitle = formatRecTitle(state.status, cfg);
 
   root.innerHTML = `
     <div class="rl-shell">
@@ -573,7 +923,11 @@ function render() {
             <input type="checkbox" id="rl-autorecord" ${cfg.autoRecord ? "checked" : ""} />
             Auto-Record (1m, 09:15–12:00)
           </label>
-          <span class="rl-badge">${storageMb} MB</span>
+          <span id="rl-rec-pill" class="rl-rec-pill ${isRecLive ? "live" : ""}" title="1-minute snapshot recorder status">
+            <span class="rl-rec-dot"></span>
+            <span id="rl-rec-text">${recTitle}</span>
+          </span>
+          <span id="rl-storage-badge" class="rl-badge">${storageMb} MB</span>
           <button id="rl-capture-now" class="rl-btn">Capture Snapshot Now</button>
         </div>
 
@@ -594,19 +948,21 @@ function render() {
 
       <div class="rl-bar">
         <div class="rl-tabs">
+          <button class="rl-btn ${state.activeTab === "timeline" ? "active" : ""}" data-tab="timeline">Stock Timeline</button>
           <button class="rl-btn ${state.activeTab === "board" ? "active" : ""}" data-tab="board">Replay Board</button>
           <button class="rl-btn ${state.activeTab === "cross" ? "active" : ""}" data-tab="cross">Cross-Engine Matrix</button>
-          <button class="rl-btn ${state.activeTab === "timeline" ? "active" : ""}" data-tab="timeline">Stock Timeline</button>
           <button class="rl-btn ${state.activeTab === "backtest" ? "active" : ""}" data-tab="backtest">Backtest Audit</button>
         </div>
         <div class="rl-group">
           ${
             state.activeTab === "board"
-              ? `
-            <input id="rl-search" class="rl-input" placeholder="Filter symbol..." value="${state.search}" />
-            <button id="rl-mode-simp" class="rl-btn ${state.mode === "simplified" ? "active" : ""}">Simplified</button>
-            <button id="rl-mode-det" class="rl-btn ${state.mode === "detailed" ? "active" : ""}">Detailed (10 pts)</button>
-          `
+              ? `<input id="rl-search" class="rl-input" placeholder="Filter symbol..." value="${state.search}" />`
+              : ""
+          }
+          ${
+            state.activeTab !== "backtest"
+              ? `<button id="rl-mode-simp" class="rl-btn ${state.mode === "simplified" ? "active" : ""}">Simplified</button>
+                 <button id="rl-mode-det" class="rl-btn ${state.mode === "detailed" ? "active" : ""}">Detailed</button>`
               : ""
           }
           ${state.notice ? `<span class="rl-badge good">${state.notice}</span>` : ""}
@@ -623,8 +979,11 @@ function render() {
           <button id="rl-next" class="rl-btn">▶</button>
           <button id="rl-last" class="rl-btn">⏭</button>
           <input id="rl-slider" class="rl-slider" type="range" min="0" max="${Math.max(0, state.checkpoints.length - 1)}" value="${state.checkpointIdx}" />
-          <span class="rl-time">${currentCp?.timeIst || "—"}</span>
+          <span class="rl-time">${currentCp?.timeIst || "—"}${currentCp?.available === false ? " (GAP)" : ""}</span>
           <span class="rl-badge">${state.checkpointIdx + 1} / ${state.checkpoints.length}</span>
+          ${state.boardData?.gapCount ? `<span class="rl-badge" style="color:#fbbf24;border-color:rgba(251,191,36,0.35)">${state.boardData.gapCount} gap${state.boardData.gapCount > 1 ? "s" : ""}</span>` : ""}
+          <button id="rl-copy-bull10" class="rl-btn" title="Copy unique Top 10 Bullish symbols across all 4 engines (comma-separated for TradingView)">Copy Top 10 ▲ Bull</button>
+          <button id="rl-copy-bear10" class="rl-btn" title="Copy unique Top 10 Bearish symbols across all 4 engines (comma-separated for TradingView)">Copy Top 10 ▼ Bear</button>
           <select id="rl-speed" class="rl-select">
             ${[1, 2, 5, 10].map((sp) => `<option value="${sp}" ${sp === state.playSpeed ? "selected" : ""}>${sp}x</option>`).join("")}
           </select>
@@ -635,16 +994,55 @@ function render() {
       ${
         state.activeTab === "board"
           ? state.boardData && state.checkpoints.length
-            ? `<div class="rl-grid-2">
-                ${renderBoardColumn(state.boardData.bullish || [], "BULL", state.boardData.totalBullish || 0)}
-                ${renderBoardColumn(state.boardData.bearish || [], "BEAR", state.boardData.totalBearish || 0)}
-              </div>`
+            ? state.boardData.available === false
+              ? `<div class="rl-card rl-gap-banner">
+                  <div style="font-size:15px;font-weight:700;color:#fbbf24;margin-bottom:6px">Data Not Available @ ${state.boardData.checkpoint?.timeIst || "—"}</div>
+                  <div class="rl-muted" style="margin-bottom:14px">${state.boardData.reason || "No snapshot was recorded during this interval."}</div>
+                  <div class="rl-group" style="justify-content:center">
+                    ${state.boardData.prevAvailableIdx != null ? `<button id="rl-jump-prev" class="rl-btn" data-jump-idx="${state.boardData.prevAvailableIdx}">← Prev Available (${state.checkpoints[state.boardData.prevAvailableIdx]?.timeIst || ""})</button>` : ""}
+                    ${state.boardData.nextAvailableIdx != null ? `<button id="rl-jump-next" class="rl-btn primary" data-jump-idx="${state.boardData.nextAvailableIdx}">Skip to Next Available (${state.checkpoints[state.boardData.nextAvailableIdx]?.timeIst || ""}) →</button>` : ""}
+                  </div>
+                </div>`
+              : `<div class="rl-grid-2">
+                  ${renderBoardColumn(state.boardData.bullish || [], "BULL", state.boardData.totalBullish || 0)}
+                  ${renderBoardColumn(state.boardData.bearish || [], "BEAR", state.boardData.totalBearish || 0)}
+                </div>`
             : `<div class="rl-empty">No snapshots loaded. Click <b>Capture Snapshot Now</b> during or after market load, or select a recorded date.</div>`
           : state.activeTab === "cross"
             ? renderCrossEngineView()
             : state.activeTab === "timeline"
               ? renderTimelineView()
               : renderBacktestView()
+      }
+      ${
+        state.popupSummary
+          ? `<div id="rl-chart-modal-backdrop" class="rl-modal-backdrop">
+              <div class="rl-modal">
+                <div class="rl-card-head">
+                  <div class="rl-group">
+                    <span><b>${state.popupSummary.symbol}</b> (${state.popupSummary.date})</span>
+                    ${[1, 5, 10, 15, 30]
+                      .map(
+                        (tf) =>
+                          `<button class="rl-btn ${state.summaryChartTf === tf ? "active" : ""}" data-sum-tf="${tf}">${tf}M</button>`,
+                      )
+                      .join("")}
+                    <label class="rl-chip ${state.chartShowOB ? "active" : ""}">
+                      <input type="checkbox" class="rl-toggle-ob" ${state.chartShowOB ? "checked" : ""} /> OB
+                    </label>
+                    <label class="rl-chip ${state.chartShowSR ? "active" : ""}">
+                      <input type="checkbox" class="rl-toggle-sr" ${state.chartShowSR ? "checked" : ""} /> S/R
+                    </label>
+                  </div>
+                  <div class="rl-group">
+                    <span id="rl-popup-tooltip" class="rl-muted" style="font-size:12px">Hover chart for OHLC</span>
+                    <button id="rl-popup-close" class="rl-btn">✕ Close</button>
+                  </div>
+                </div>
+                <div id="rl-popup-chart" class="tradingview-chart" style="width:100%;height:460px"></div>
+              </div>
+            </div>`
+          : ""
       }
     </div>
   `;
@@ -783,6 +1181,55 @@ function bindEvents(root) {
     if (state.playing) startPlayback();
   });
 
+  const copyTop10AcrossEngines = async (sideKey) => {
+    const cp = state.checkpoints[state.checkpointIdx];
+    if (!state.selectedDate || !cp?.hhmm) return;
+    try {
+      const data = await apiJson(
+        `/api/replay/cross-engine?date=${encodeURIComponent(state.selectedDate)}&hhmm=${encodeURIComponent(cp.hhmm)}&topN=10`,
+      );
+      const unique = new Set();
+      for (const engId of ENGINES) {
+        const list = data.engines?.[engId]?.[sideKey] || [];
+        for (const item of list) {
+          if (item?.symbol) unique.add(item.symbol);
+        }
+      }
+      const csvText = [...unique].join(",");
+      if (!csvText) {
+        state.notice = `No Top 10 ${sideKey} symbols found @ ${cp.timeIst}`;
+        render();
+        return;
+      }
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(csvText);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = csvText;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      state.notice = `Copied ${unique.size} unique ${sideKey === "bullish" ? "Bullish" : "Bearish"} symbols @ ${cp.timeIst}`;
+    } catch (err) {
+      state.notice = err.message;
+    }
+    render();
+  };
+
+  root.querySelector("#rl-copy-bull10")?.addEventListener("click", () => copyTop10AcrossEngines("bullish"));
+  root.querySelector("#rl-copy-bear10")?.addEventListener("click", () => copyTop10AcrossEngines("bearish"));
+
+  root.querySelectorAll("[data-jump-idx]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      stopPlayback();
+      state.checkpointIdx = Number(btn.dataset.jumpIdx);
+      await loadCurrentViewData();
+      render();
+    }),
+  );
+
   // Jump to Stock Timeline when clicking any symbol
   root.querySelectorAll("[data-sym]").forEach((btn) =>
     btn.addEventListener("click", async () => {
@@ -795,11 +1242,221 @@ function bindEvents(root) {
   );
 
   // Timeline controls
-  root.querySelector("#rl-tl-symbol")?.addEventListener("change", async (e) => {
-    state.timelineSymbol = e.target.value;
-    await loadCurrentViewData();
+  root.querySelector("#rl-tl-conf4-btn")?.addEventListener("click", async () => {
+    if (!state.selectedDate) return;
+    try {
+      state.notice = "Scanning 4/4 Confluence (1m)...";
+      render();
+      state.confluence4Data = await apiJson(
+        `/api/replay/cross-engine-confluence?date=${encodeURIComponent(state.selectedDate)}&topN=10&step=1&minEngines=4&onlyHits=1`,
+      );
+      state.notice = "";
+    } catch (err) {
+      state.notice = err.message;
+    }
     render();
   });
+  root.querySelector("#rl-tl-conf4-close")?.addEventListener("click", () => {
+    state.confluence4Data = null;
+    render();
+  });
+
+  // Timeline controls (typeahead stock search)
+  const tlInput = root.querySelector("#rl-tl-symbol");
+  const tlSuggest = root.querySelector("#rl-tl-suggest");
+  if (tlInput && tlSuggest) {
+    const selectSymbol = async (sym) => {
+      state.timelineSymbol = sym;
+      state.summaryData = null;
+      tlInput.value = sym;
+      tlSuggest.hidden = true;
+      await loadCurrentViewData();
+      render();
+    };
+    const showSuggestions = (query) => {
+      const q = String(query || "").trim().toUpperCase();
+      const matches = (q
+        ? state.symbols.filter((s) => s.includes(q))
+        : state.symbols
+      ).slice(0, 25);
+      if (!matches.length) {
+        tlSuggest.hidden = true;
+        return;
+      }
+      tlSuggest.innerHTML = matches
+        .map(
+          (s) =>
+            `<button type="button" class="rl-suggest-item ${s === state.timelineSymbol ? "active" : ""}" data-pick-sym="${s}">${s}</button>`,
+        )
+        .join("");
+      tlSuggest.hidden = false;
+      tlSuggest.querySelectorAll("[data-pick-sym]").forEach((btn) =>
+        btn.addEventListener("mousedown", (ev) => {
+          ev.preventDefault();
+          selectSymbol(btn.dataset.pickSym);
+        }),
+      );
+    };
+    tlInput.addEventListener("focus", () => {
+      tlInput.select();
+      showSuggestions(tlInput.value);
+    });
+    tlInput.addEventListener("input", (e) => {
+      showSuggestions(e.target.value);
+    });
+    tlInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        const q = tlInput.value.trim().toUpperCase();
+        const exact = state.symbols.find((s) => s === q) || state.symbols.find((s) => s.startsWith(q));
+        if (exact) selectSymbol(exact);
+      } else if (e.key === "Escape") {
+        tlSuggest.hidden = true;
+      }
+    });
+    tlInput.addEventListener("blur", () => {
+      setTimeout(() => {
+        tlSuggest.hidden = true;
+      }, 120);
+    });
+  }
+  root.querySelector("#rl-tl-summary-btn")?.addEventListener("click", async () => {
+    if (!state.selectedDate || !state.timelineSymbol) return;
+    try {
+      state.notice = `Generating summary for ${state.timelineSymbol}...`;
+      render();
+      state.summaryData = await apiJson(
+        `/api/replay/summary?date=${encodeURIComponent(state.selectedDate)}&symbol=${encodeURIComponent(state.timelineSymbol)}`,
+      );
+      state.notice = "";
+    } catch (err) {
+      state.notice = err.message;
+    }
+    render();
+  });
+
+  // Render stock chart inside summary card if present (exact OrderBlock chart behavior)
+  const sumChartEl = root.querySelector("#rl-summary-chart");
+  if (sumChartEl && state.summaryData?.available && state.summaryData.bars?.length) {
+    const sum = state.summaryData;
+    const tipEl = root.querySelector("#rl-summary-tooltip");
+    const chart = createStockChart(sumChartEl, {
+      onHover: (b) => {
+        if (!tipEl) return;
+        if (!b) {
+          tipEl.textContent = "Hover chart for OHLC";
+          return;
+        }
+        tipEl.textContent = `${b.displayTime} IST  O ${Number(b.open).toFixed(2)}  H ${Number(b.high).toFixed(2)}  L ${Number(b.low).toFixed(2)}  C ${Number(b.close).toFixed(2)}`;
+      },
+    });
+    const chartStock = {
+      ...(sum.orderblockStock || {
+        symbol: sum.symbol,
+        sessionDate: sum.date,
+        bars: sum.bars,
+        zones: [],
+        ladder: [],
+        previousClose: sum.previousClose || sum.overview?.firstPrice || sum.bars[0].open,
+        direction: sum.direction || (sum.overview?.eodPctFromFirst >= 0 ? "bullish" : "bearish"),
+        historyState: "full",
+      }),
+      pdh: sum.pdh ?? null,
+      pdl: sum.pdl ?? null,
+      confluenceMarkers: sum.confluence4Events || [],
+    };
+    chart.update(chartStock, {
+      timeframe: state.summaryChartTf,
+      showVWAP: true,
+      showZones: state.chartShowOB,
+      showLevels: state.chartShowSR,
+      showVolume: chartStock.bars.some((b) => b.volume > 0),
+    });
+  }
+
+  // Render popup chart modal if open
+  const popChartEl = root.querySelector("#rl-popup-chart");
+  if (popChartEl && state.popupSummary?.available && state.popupSummary.bars?.length) {
+    const sum = state.popupSummary;
+    const tipEl = root.querySelector("#rl-popup-tooltip");
+    const chart = createStockChart(popChartEl, {
+      onHover: (b) => {
+        if (!tipEl) return;
+        if (!b) {
+          tipEl.textContent = "Hover chart for OHLC";
+          return;
+        }
+        tipEl.textContent = `${b.displayTime} IST  O ${Number(b.open).toFixed(2)}  H ${Number(b.high).toFixed(2)}  L ${Number(b.low).toFixed(2)}  C ${Number(b.close).toFixed(2)}`;
+      },
+    });
+    const chartStock = {
+      ...(sum.orderblockStock || {
+        symbol: sum.symbol,
+        sessionDate: sum.date,
+        bars: sum.bars,
+        zones: [],
+        ladder: [],
+        previousClose: sum.previousClose || sum.overview?.firstPrice || sum.bars[0].open,
+        direction: sum.direction || (sum.overview?.eodPctFromFirst >= 0 ? "bullish" : "bearish"),
+        historyState: "full",
+      }),
+      pdh: sum.pdh ?? null,
+      pdl: sum.pdl ?? null,
+      confluenceMarkers: sum.confluence4Events || [],
+    };
+    chart.update(chartStock, {
+      timeframe: state.summaryChartTf,
+      showVWAP: true,
+      showZones: state.chartShowOB,
+      showLevels: state.chartShowSR,
+      showVolume: chartStock.bars.some((b) => b.volume > 0),
+    });
+  }
+
+  root.querySelectorAll("[data-sum-tf]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      state.summaryChartTf = Number(btn.dataset.sumTf) || 5;
+      render();
+    }),
+  );
+  root.querySelectorAll(".rl-toggle-ob").forEach((chk) =>
+    chk.addEventListener("change", (e) => {
+      state.chartShowOB = e.target.checked;
+      render();
+    }),
+  );
+  root.querySelectorAll(".rl-toggle-sr").forEach((chk) =>
+    chk.addEventListener("change", (e) => {
+      state.chartShowSR = e.target.checked;
+      render();
+    }),
+  );
+  root.querySelector("#rl-popup-close")?.addEventListener("click", () => {
+    state.popupSummary = null;
+    render();
+  });
+  root.querySelector("#rl-chart-modal-backdrop")?.addEventListener("click", (e) => {
+    if (e.target.id === "rl-chart-modal-backdrop") {
+      state.popupSummary = null;
+      render();
+    }
+  });
+  root.querySelectorAll("[data-conf-sym]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const sym = btn.dataset.confSym;
+      if (!state.selectedDate || !sym) return;
+      try {
+        state.notice = `Loading ${sym} chart...`;
+        render();
+        state.popupSummary = await apiJson(
+          `/api/replay/summary?date=${encodeURIComponent(state.selectedDate)}&symbol=${encodeURIComponent(sym)}`,
+        );
+        state.notice = "";
+      } catch (err) {
+        state.notice = err.message;
+      }
+      render();
+    }),
+  );
   root.querySelectorAll("[data-tl-engine]").forEach((btn) =>
     btn.addEventListener("click", async () => {
       const eng = btn.dataset.tlEngine;
@@ -860,6 +1517,12 @@ function bindEvents(root) {
   root.querySelector("#rl-bt-conf")?.addEventListener("change", (e) => {
     state.backtestConfluence = Number(e.target.value);
   });
+  root.querySelector("#rl-bt-jump")?.addEventListener("change", (e) => {
+    state.backtestMinJump = Number(e.target.value);
+  });
+  root.querySelector("#rl-bt-surgerank")?.addEventListener("change", (e) => {
+    state.backtestSurgeMaxRank = Number(e.target.value);
+  });
   root.querySelector("#rl-bt-run")?.addEventListener("click", runBacktest);
   root.querySelectorAll("[data-bt-sub]").forEach((btn) =>
     btn.addEventListener("click", () => {
@@ -869,7 +1532,42 @@ function bindEvents(root) {
   );
 }
 
+let statusTimer = null;
+
+function updateRecPill(statusData) {
+  if (!statusData) return;
+  state.status = statusData;
+  const pill = document.getElementById("rl-rec-pill");
+  const textEl = document.getElementById("rl-rec-text");
+  const storageEl = document.getElementById("rl-storage-badge");
+  if (!pill || !textEl) return;
+
+  const cfg = statusData.config || state.config || { autoRecord: true };
+  const isRecLive = Boolean(statusData.isRecordingActive);
+  const recTitle = formatRecTitle(statusData, cfg);
+
+  pill.classList.toggle("live", isRecLive);
+  textEl.textContent = recTitle;
+  if (storageEl && statusData.storage?.mb != null) {
+    storageEl.textContent = `${statusData.storage.mb} MB`;
+  }
+}
+
+function startStatusPolling() {
+  if (statusTimer) return;
+  statusTimer = setInterval(async () => {
+    if (document.hidden || location.hash !== "#replay") return;
+    try {
+      const statusRes = await apiJson("/api/replay/status");
+      updateRecPill(statusRes);
+    } catch {
+      // Ignore transient poll errors
+    }
+  }, 15000);
+}
+
 export async function initReplayLab() {
+  startStatusPolling();
   if (state.initialized) {
     render();
     return;

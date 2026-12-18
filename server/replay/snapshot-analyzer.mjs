@@ -6,14 +6,43 @@ function round(val, digits = 2) {
   return Math.round(Number(val) * f) / f;
 }
 
-function filterByStep(snapshots, stepMinutes = 1) {
-  if (!Array.isArray(snapshots) || !snapshots.length) return [];
-  if (Number(stepMinutes) <= 1) return snapshots;
-  const step = Number(stepMinutes);
-  return snapshots.filter((s) => {
-    const [, mm] = String(s.hhmm || "00:00").split(":");
-    return Number(mm) % step === 0;
-  });
+function buildTimelineSlots(snaps, stepMinutes = 1) {
+  if (!Array.isArray(snaps) || !snaps.length) return [];
+  const stepMs = (Number(stepMinutes) > 1 ? Number(stepMinutes) : 1) * 60000;
+  const byTs = new Map();
+  for (const s of snaps) {
+    byTs.set(s.ts, s);
+  }
+  const minTs = snaps[0].ts;
+  const maxTs = snaps[snaps.length - 1].ts;
+  const slots = [];
+  for (let t = minTs; t <= maxTs; t += stepMs) {
+    const existing = byTs.get(t);
+    if (existing) {
+      slots.push({
+        ts: t,
+        hhmm: existing.hhmm,
+        timeIst: existing.timeIst,
+        available: true,
+        snap: existing,
+      });
+    } else {
+      const d = new Date(t + 19800000);
+      const h24 = d.getUTCHours();
+      const mm = String(d.getUTCMinutes()).padStart(2, "0");
+      const hhmm = `${String(h24).padStart(2, "0")}:${mm}`;
+      const ap = h24 >= 12 ? "PM" : "AM";
+      const h12 = String(h24 % 12 || 12).padStart(2, "0");
+      slots.push({
+        ts: t,
+        hhmm,
+        timeIst: `${h12}:${mm} ${ap}`,
+        available: false,
+        snap: null,
+      });
+    }
+  }
+  return slots;
 }
 
 function buildPriceSeries(dateData) {
@@ -80,13 +109,72 @@ export class SnapshotAnalyzer {
   }
 
   getCheckpoint({ date, engine = "orderblock", hhmm = null, index = 0, stepMinutes = 1, topN = 10, search = "" }) {
-    const snaps = filterByStep(this.recorder.loadEngineSnapshots(date, engine), stepMinutes);
-    if (!snaps.length) {
+    const rawSnaps = this.recorder.loadEngineSnapshots(date, engine);
+    const filtered = Number(stepMinutes) > 1
+      ? rawSnaps.filter((s) => Number(String(s.hhmm || "00:00").split(":")[1]) % Number(stepMinutes) === 0)
+      : rawSnaps;
+    const slots = buildTimelineSlots(filtered, stepMinutes);
+    if (!slots.length) {
       return {
         date,
         engine,
+        available: false,
+        reason: "No snapshots recorded for this engine/date.",
         checkpoints: [],
         checkpoint: null,
+        bullish: [],
+        bearish: [],
+        totalBullish: 0,
+        totalBearish: 0,
+        gapCount: 0,
+      };
+    }
+
+    let resolvedIdx = 0;
+    if (hhmm) {
+      resolvedIdx = slots.findIndex((s) => s.hhmm === hhmm);
+      if (resolvedIdx < 0) resolvedIdx = 0;
+    } else {
+      resolvedIdx = Math.max(0, Math.min(Number(index) || 0, slots.length - 1));
+    }
+
+    const slot = slots[resolvedIdx];
+    const gapCount = slots.filter((s) => !s.available).length;
+    const checkpoints = slots.map((s) => ({
+      ts: s.ts,
+      hhmm: s.hhmm,
+      timeIst: s.timeIst,
+      available: s.available,
+    }));
+
+    let nextAvailableIdx = null;
+    for (let i = resolvedIdx + 1; i < slots.length; i++) {
+      if (slots[i].available) {
+        nextAvailableIdx = i;
+        break;
+      }
+    }
+    let prevAvailableIdx = null;
+    for (let i = resolvedIdx - 1; i >= 0; i--) {
+      if (slots[i].available) {
+        prevAvailableIdx = i;
+        break;
+      }
+    }
+
+    if (!slot.available || !slot.snap) {
+      return {
+        date,
+        engine,
+        available: false,
+        reason: `Data not available at ${slot.timeIst} (server was offline or restarted).`,
+        index: resolvedIdx,
+        totalCheckpoints: slots.length,
+        gapCount,
+        nextAvailableIdx,
+        prevAvailableIdx,
+        checkpoints,
+        checkpoint: { ts: slot.ts, hhmm: slot.hhmm, timeIst: slot.timeIst, available: false },
         bullish: [],
         bearish: [],
         totalBullish: 0,
@@ -94,16 +182,7 @@ export class SnapshotAnalyzer {
       };
     }
 
-    let snap = null;
-    let resolvedIdx = 0;
-    if (hhmm) {
-      resolvedIdx = snaps.findIndex((s) => s.hhmm === hhmm);
-      if (resolvedIdx < 0) resolvedIdx = 0;
-    } else {
-      resolvedIdx = Math.max(0, Math.min(Number(index) || 0, snaps.length - 1));
-    }
-    snap = snaps[resolvedIdx];
-
+    const snap = slot.snap;
     const q = String(search || "").trim().toUpperCase();
     const limit = Number(topN) > 0 ? Number(topN) : 999;
 
@@ -121,10 +200,14 @@ export class SnapshotAnalyzer {
     return {
       date,
       engine,
+      available: true,
       index: resolvedIdx,
-      totalCheckpoints: snaps.length,
-      checkpoints: snaps.map((s) => ({ ts: s.ts, hhmm: s.hhmm, timeIst: s.timeIst })),
-      checkpoint: { ts: snap.ts, hhmm: snap.hhmm, timeIst: snap.timeIst },
+      totalCheckpoints: slots.length,
+      gapCount,
+      nextAvailableIdx,
+      prevAvailableIdx,
+      checkpoints,
+      checkpoint: { ts: snap.ts, hhmm: snap.hhmm, timeIst: snap.timeIst, available: true },
       bullish: allBull.slice(0, limit),
       bearish: allBear.slice(0, limit),
       totalBullish: allBull.length,
@@ -219,30 +302,169 @@ export class SnapshotAnalyzer {
     };
   }
 
+  getConfluenceTimeline({ date, topN = 10, stepMinutes = 5, minEngines = 4, onlyHits = false, marketBarsBySymbol = null }) {
+    const dateData = this.recorder.loadDate(date);
+    const limit = Number(topN) > 0 ? Number(topN) : 10;
+    const step = Number(stepMinutes) >= 1 ? Number(stepMinutes) : 5;
+    const reqEngines = Math.max(2, Math.min(4, Number(minEngines) || 4));
+    const snapPriceSeries = buildPriceSeries(dateData);
+
+    // Index each engine's snapshots by hhmm
+    const tsSet = new Map(); // hhmm -> { ts, hhmm, timeIst }
+    const engineByHhmm = {};
+    for (const engineId of ENGINES) {
+      engineByHhmm[engineId] = new Map();
+      for (const s of dateData[engineId] || []) {
+        const mm = Number(String(s.hhmm || "00:00").split(":")[1]);
+        if (step > 1 && mm % step !== 0) continue;
+        engineByHhmm[engineId].set(s.hhmm, s);
+        if (!tsSet.has(s.hhmm)) {
+          tsSet.set(s.hhmm, { ts: s.ts, hhmm: s.hhmm, timeIst: s.timeIst });
+        }
+      }
+    }
+
+    const sortedTimes = [...tsSet.values()].sort((a, b) => a.ts - b.ts);
+    const intervals = [];
+    const seenBySide = { BULL: new Set(), BEAR: new Set() };
+
+    for (const slot of sortedTimes) {
+      const findSide = (side) => {
+        const seen = seenBySide[side];
+        const bySym = new Map();
+        for (const engineId of ENGINES) {
+          const snap = engineByHhmm[engineId].get(slot.hhmm);
+          if (!snap) continue;
+          const topList = (snap.stocks || [])
+            .filter((x) => x.side === side && x.rank > 0 && x.rank <= limit);
+          for (const st of topList) {
+            if (seen.has(st.symbol)) continue;
+            let entry = bySym.get(st.symbol);
+            if (!entry) {
+              entry = {
+                symbol: st.symbol,
+                price: st.price,
+                changePct: st.changePct,
+                ranks: {},
+                count: 0,
+                avgRank: 0,
+              };
+              bySym.set(st.symbol, entry);
+            }
+            entry.ranks[engineId] = st.rank;
+          }
+        }
+        const matched = [];
+        for (const entry of bySym.values()) {
+          const vals = Object.values(entry.ranks);
+          if (vals.length >= reqEngines) {
+            entry.count = vals.length;
+            entry.avgRank = round(vals.reduce((a, b) => a + b, 0) / vals.length, 1);
+            // Compute chart-aligned signed MAX Move from signal bar close to subsequent peak high/low
+            const mBars = marketBarsBySymbol?.get(entry.symbol);
+            let maxMovePct = 0;
+            let eodReturnPct = null;
+            const dirMult = side === "BULL" ? 1 : -1;
+            const entryPrice = entry.price;
+            if (Array.isArray(mBars) && mBars.length) {
+              const signalBar = mBars.find((b) => b.time >= slot.ts) || mBars[mBars.length - 1];
+              const basePrice = signalBar?.close > 0 ? signalBar.close : entryPrice;
+              const afterBars = signalBar ? mBars.filter((b) => b.time > signalBar.time) : [];
+              if (afterBars.length && basePrice > 0) {
+                let peakBar = afterBars[0];
+                for (const b of afterBars) {
+                  if (side === "BULL" ? (b.high ?? b.close) > (peakBar.high ?? peakBar.close) : (b.low ?? b.close) < (peakBar.low ?? peakBar.close)) {
+                    peakBar = b;
+                  }
+                }
+                const extreme = side === "BULL" ? (peakBar.high ?? peakBar.close) : (peakBar.low ?? peakBar.close);
+                const movePct = ((extreme - basePrice) / basePrice) * 100;
+                if ((side === "BULL" && movePct > 0) || (side === "BEAR" && movePct < 0)) {
+                  maxMovePct = movePct;
+                }
+              }
+              const lastB = mBars[mBars.length - 1];
+              if (lastB && signalBar && lastB.time > signalBar.time && basePrice > 0 && lastB.close > 0) {
+                eodReturnPct = round(((lastB.close - basePrice) / basePrice) * 100 * dirMult, 2);
+              }
+            } else {
+              const sBars = snapPriceSeries.get(entry.symbol);
+              if (Array.isArray(sBars) && sBars.length && entryPrice > 0) {
+                for (const b of sBars) {
+                  if (b.ts <= slot.ts) continue;
+                  const move = ((b.price - entryPrice) / entryPrice) * 100;
+                  if (side === "BULL" ? move > maxMovePct : move < maxMovePct) maxMovePct = move;
+                }
+                const lastB = sBars[sBars.length - 1];
+                if (lastB && lastB.ts > slot.ts && lastB.price > 0) {
+                  eodReturnPct = round(((lastB.price - entryPrice) / entryPrice) * 100 * dirMult, 2);
+                }
+              }
+            }
+            entry.maxMovePct = round(maxMovePct, 2);
+            entry.eodReturnPct = eodReturnPct;
+            seen.add(entry.symbol);
+            matched.push(entry);
+          }
+        }
+        matched.sort((a, b) => a.avgRank - b.avgRank || a.symbol.localeCompare(b.symbol));
+        return matched;
+      };
+
+      const bullish = findSide("BULL");
+      const bearish = findSide("BEAR");
+      if (onlyHits && !bullish.length && !bearish.length) continue;
+      intervals.push({
+        ts: slot.ts,
+        hhmm: slot.hhmm,
+        timeIst: slot.timeIst,
+        bullish,
+        bearish,
+      });
+    }
+
+    return {
+      date,
+      topN: limit,
+      stepMinutes: step,
+      minEngines: reqEngines,
+      intervals,
+    };
+  }
+
   getStockTimeline({ date, symbol, engines = ENGINES, stepMinutes = 1 }) {
     const sym = String(symbol || "").trim().toUpperCase();
     const activeEngines = (Array.isArray(engines) ? engines : [engines]).filter((e) =>
       ENGINES.includes(e),
     );
     const dateData = this.recorder.loadDate(date);
+    const step = Number(stepMinutes) > 1 ? Number(stepMinutes) : 1;
 
     // Collect union of timestamps
-    const rowByHhmm = new Map();
+    const rowByTs = new Map();
+    let minTs = Infinity;
+    let maxTs = -Infinity;
     for (const engineId of activeEngines) {
-      const snaps = filterByStep(dateData[engineId] || [], stepMinutes);
+      const raw = dateData[engineId] || [];
+      const snaps = step > 1
+        ? raw.filter((s) => Number(String(s.hhmm || "00:00").split(":")[1]) % step === 0)
+        : raw;
       for (const snap of snaps) {
+        if (snap.ts < minTs) minTs = snap.ts;
+        if (snap.ts > maxTs) maxTs = snap.ts;
         const st = (snap.stocks || []).find((x) => x.symbol === sym);
-        let row = rowByHhmm.get(snap.hhmm);
+        let row = rowByTs.get(snap.ts);
         if (!row) {
           row = {
             ts: snap.ts,
             hhmm: snap.hhmm,
             timeIst: snap.timeIst,
+            available: true,
             price: st?.price ?? null,
             changePct: st?.changePct ?? null,
             engines: {},
           };
-          rowByHhmm.set(snap.hhmm, row);
+          rowByTs.set(snap.ts, row);
         }
         if (st) {
           if (row.price == null) row.price = st.price;
@@ -258,13 +480,266 @@ export class SnapshotAnalyzer {
       }
     }
 
-    const timeline = [...rowByHhmm.values()].sort((a, b) => a.ts - b.ts);
+    const timeline = [];
+    if (Number.isFinite(minTs) && Number.isFinite(maxTs)) {
+      const stepMs = step * 60000;
+      for (let t = minTs; t <= maxTs; t += stepMs) {
+        const existing = rowByTs.get(t);
+        if (existing) {
+          timeline.push(existing);
+        } else {
+          const d = new Date(t + 19800000);
+          const h24 = d.getUTCHours();
+          const mm = String(d.getUTCMinutes()).padStart(2, "0");
+          const hhmm = `${String(h24).padStart(2, "0")}:${mm}`;
+          const ap = h24 >= 12 ? "PM" : "AM";
+          const h12 = String(h24 % 12 || 12).padStart(2, "0");
+          timeline.push({
+            ts: t,
+            hhmm,
+            timeIst: `${h12}:${mm} ${ap}`,
+            available: false,
+            price: null,
+            changePct: null,
+            engines: {},
+          });
+        }
+      }
+    }
+
     return {
       date,
       symbol: sym,
       engines: activeEngines,
-      stepMinutes: Number(stepMinutes) || 1,
+      stepMinutes: step,
       timeline,
+    };
+  }
+
+  getStockSummary({ date, symbol, slPct = 1.0, eodPrice = null, eodTimeIst = null }) {
+    const sym = String(symbol || "").trim().toUpperCase();
+    const sl = Math.max(0.1, Number(slPct) || 1.0);
+    const dateData = this.recorder.loadDate(date);
+
+    // Build unified 1m price series for this symbol across all engines
+    const priceByTs = new Map();
+    for (const engineId of ENGINES) {
+      for (const snap of dateData[engineId] || []) {
+        const st = (snap.stocks || []).find((x) => x.symbol === sym);
+        if (st?.price > 0 && !priceByTs.has(snap.ts)) {
+          priceByTs.set(snap.ts, {
+            ts: snap.ts,
+            hhmm: snap.hhmm,
+            timeIst: snap.timeIst,
+            price: st.price,
+            changePct: st.changePct,
+          });
+        }
+      }
+    }
+    const series = [...priceByTs.values()].sort((a, b) => a.ts - b.ts);
+    if (!series.length) {
+      return { date, symbol: sym, available: false, entries: [] };
+    }
+
+    const firstBar = series[0];
+    const lastSnapBar = series[series.length - 1];
+    let highBar = firstBar;
+    let lowBar = firstBar;
+    for (const b of series) {
+      if (b.price > highBar.price) highBar = b;
+      if (b.price < lowBar.price) lowBar = b;
+    }
+
+    const hasMarketClose = eodPrice != null && Number(eodPrice) > 0;
+    const finalPrice = hasMarketClose ? Number(eodPrice) : lastSnapBar.price;
+    const finalTimeIst = hasMarketClose ? (eodTimeIst || "03:30 PM (Close)") : lastSnapBar.timeIst;
+    const eodSource = hasMarketClose ? "market_close" : "last_snapshot";
+    const pctFromFirst = (p) => (firstBar.price > 0 ? round(((p - firstBar.price) / firstBar.price) * 100, 2) : null);
+
+    // Fallback 1m bars from snapshot prices if market close bars are unavailable
+    const snapshotBars = series.map((b, idx) => {
+      const prev = idx > 0 ? series[idx - 1].price : b.price;
+      return {
+        time: b.ts,
+        open: prev,
+        high: Math.max(prev, b.price),
+        low: Math.min(prev, b.price),
+        close: b.price,
+        volume: 0,
+      };
+    });
+
+    // Peak confluence in Top 10 across 4 engines
+    const top10ByTsSide = new Map(); // `${ts}|${side}` -> count
+    const entries = [];
+
+    for (const engineId of ENGINES) {
+      const snaps = dateData[engineId] || [];
+      for (const side of ["BULL", "BEAR"]) {
+        let firstSnap = null;
+        let firstRow = null;
+        let bestRank = Infinity;
+        let minutesInTop10 = 0;
+
+        for (const snap of snaps) {
+          const st = (snap.stocks || []).find((x) => x.symbol === sym && x.side === side);
+          if (st && st.rank > 0 && st.rank <= 10) {
+            minutesInTop10++;
+            if (st.rank < bestRank) bestRank = st.rank;
+            if (!firstSnap) {
+              firstSnap = snap;
+              firstRow = st;
+            }
+            const ck = `${snap.ts}|${side}`;
+            top10ByTsSide.set(ck, (top10ByTsSide.get(ck) || 0) + 1);
+          }
+        }
+
+        if (!firstSnap || !firstRow || !firstRow.price) continue;
+
+        const dirMult = side === "BULL" ? 1 : -1;
+        const entryPrice = firstRow.price;
+        let mfe = 0;
+        let mfePrice = entryPrice;
+        let mfeTimeIst = firstSnap.timeIst;
+        let mae = 0;
+        let maePrice = entryPrice;
+        let maeTimeIst = firstSnap.timeIst;
+        let hitSl = false;
+        let slTimeIst = null;
+        let madeFavorableMove = false;
+        let returnedToEntryAfterMove = false;
+
+        for (const b of series) {
+          if (b.ts <= firstSnap.ts) continue;
+          const move = ((b.price - entryPrice) / entryPrice) * 100 * dirMult;
+          if (move > mfe) {
+            mfe = move;
+            mfePrice = b.price;
+            mfeTimeIst = b.timeIst;
+          }
+          if (move < mae) {
+            mae = move;
+            maePrice = b.price;
+            maeTimeIst = b.timeIst;
+          }
+          if (!hitSl && move <= -sl) {
+            hitSl = true;
+            slTimeIst = b.timeIst;
+          }
+          if (move >= 0.5) madeFavorableMove = true;
+          if (madeFavorableMove && move <= 0) returnedToEntryAfterMove = true;
+        }
+
+        const eodReturn = round(((finalPrice - entryPrice) / entryPrice) * 100 * dirMult, 2);
+        if (madeFavorableMove && eodReturn <= 0) {
+          returnedToEntryAfterMove = true;
+        }
+        const mfeRounded = round(mfe, 2);
+        const maeRounded = round(mae, 2);
+        const retainedPct = mfeRounded > 0
+          ? Math.max(0, Math.min(100, Math.round((eodReturn / mfeRounded) * 100)))
+          : null;
+
+        entries.push({
+          engine: engineId,
+          side,
+          firstTs: firstSnap.ts,
+          firstTimeIst: firstSnap.timeIst,
+          entryRank: firstRow.rank,
+          entryPrice: round(entryPrice, 2),
+          entryChangePct: firstRow.changePct,
+          bestRank,
+          minutesInTop10,
+          mfe: mfeRounded,
+          mfePrice: round(mfePrice, 2),
+          mfeTimeIst,
+          mae: maeRounded,
+          maePrice: round(maePrice, 2),
+          maeTimeIst,
+          hitSl,
+          slTimeIst,
+          reversedToEntry: returnedToEntryAfterMove,
+          eodReturn,
+          retainedPct,
+        });
+      }
+    }
+
+    entries.sort((a, b) => a.firstTs - b.firstTs || a.entryRank - b.entryRank);
+
+    let peakConfluence = null;
+    const confluence4Events = [];
+    const confluenceProgression = { BULL: {}, BEAR: {} };
+    const seenConfSide = new Set();
+    const sortedConfKeys = [...top10ByTsSide.entries()].sort((a, b) => {
+      const tsA = Number(a[0].split("|")[0]);
+      const tsB = Number(b[0].split("|")[0]);
+      return tsA - tsB;
+    });
+    for (const [k, count] of sortedConfKeys) {
+      const [tsStr, side] = k.split("|");
+      const tsNum = Number(tsStr);
+      const bar = priceByTs.get(tsNum);
+      const timeIst = bar?.timeIst || "—";
+      if (side === "BULL" || side === "BEAR") {
+        for (let level = 1; level <= Math.min(4, count); level++) {
+          if (!confluenceProgression[side][level]) {
+            confluenceProgression[side][level] = timeIst;
+          }
+        }
+      }
+      if (!peakConfluence || count > peakConfluence.count) {
+        peakConfluence = { count, side, timeIst };
+      }
+      if (count >= 4 && !seenConfSide.has(side)) {
+        seenConfSide.add(side);
+        confluence4Events.push({
+          time: tsNum,
+          side,
+          timeIst,
+        });
+      }
+    }
+
+    const earliest = entries[0] || null;
+    let verdict = "Never Top 10";
+    if (earliest) {
+      if (earliest.hitSl && earliest.eodReturn <= 0) verdict = "SL Hit / Failed";
+      else if (earliest.reversedToEntry) verdict = "Moved & Reversed";
+      else if (earliest.eodReturn > 0) verdict = "Sustained Trend";
+      else verdict = "Flat / Choppy";
+    }
+
+    return {
+      date,
+      symbol: sym,
+      available: true,
+      slPct: sl,
+      overview: {
+        firstPrice: round(firstBar.price, 2),
+        firstTimeIst: firstBar.timeIst,
+        highPrice: round(highBar.price, 2),
+        highTimeIst: highBar.timeIst,
+        highPctFromFirst: pctFromFirst(highBar.price),
+        lowPrice: round(lowBar.price, 2),
+        lowTimeIst: lowBar.timeIst,
+        lowPctFromFirst: pctFromFirst(lowBar.price),
+        eodPrice: round(finalPrice, 2),
+        eodTimeIst: finalTimeIst,
+        eodPctFromFirst: pctFromFirst(finalPrice),
+        eodSource,
+        earliestTop10: earliest
+          ? { engine: earliest.engine, side: earliest.side, rank: earliest.entryRank, timeIst: earliest.firstTimeIst }
+          : null,
+        peakConfluence,
+        confluenceProgression,
+        verdict,
+      },
+      bars: snapshotBars,
+      confluence4Events,
+      entries,
     };
   }
 
@@ -275,9 +750,15 @@ export class SnapshotAnalyzer {
     side = "BOTH",
     stepMinutes = 5,
     minConfluence = 1,
+    minJump = 5,
+    surgeMaxRank = 20,
   }) {
     const dateData = this.recorder.loadDate(date);
-    const snaps = filterByStep(dateData[engine] || [], stepMinutes);
+    const rawSnaps = dateData[engine] || [];
+    const step = Number(stepMinutes) > 1 ? Number(stepMinutes) : 1;
+    const snaps = step > 1
+      ? rawSnaps.filter((s) => Number(String(s.hhmm || "00:00").split(":")[1]) % step === 0)
+      : rawSnaps;
     if (!snaps.length) {
       return {
         date,
@@ -312,7 +793,29 @@ export class SnapshotAnalyzer {
     const persistenceMap = new Map(); // `${symbol}|${side}` -> { symbol, side, count, bestRank, firstTime, lastTime }
     const rapidMovers = [];
 
-    // Use 1m snapshots for persistence & rapid movers even if audit steps at 5m
+    const jumpThreshold = Math.max(1, Number(minJump) || 5);
+    const maxRankThreshold = Number(surgeMaxRank) > 0 ? Number(surgeMaxRank) : 999;
+
+    const calcForwardFrom = (symbol, entryTs, entryPrice, dirSide, mins) => {
+      const series = priceSeries.get(symbol);
+      if (!series || !series.length || !entryPrice || entryPrice <= 0) return null;
+      const dirMult = dirSide === "BULL" ? 1 : -1;
+      const targetTs = entryTs + mins * 60000;
+      const bar = series.find((b) => b.ts >= targetTs);
+      if (!bar) return null;
+      return round(((bar.price - entryPrice) / entryPrice) * 100 * dirMult, 2);
+    };
+
+    const calcEndFrom = (symbol, entryTs, entryPrice, dirSide) => {
+      const series = priceSeries.get(symbol);
+      if (!series || !series.length || !entryPrice || entryPrice <= 0) return null;
+      const dirMult = dirSide === "BULL" ? 1 : -1;
+      const endBar = series[series.length - 1];
+      if (!endBar || endBar.ts <= entryTs) return null;
+      return round(((endBar.price - entryPrice) / entryPrice) * 100 * dirMult, 2);
+    };
+
+    // Use 1m snapshots for persistence & interval-by-interval rapid movers
     for (const s1m of dateData[engine] || []) {
       for (const st of s1m.stocks || []) {
         if (st.rank <= limit) {
@@ -333,16 +836,28 @@ export class SnapshotAnalyzer {
           if (st.rank < p.bestRank) p.bestRank = st.rank;
           p.lastTime = s1m.timeIst;
         }
-        if (typeof st.rankDelta === "number" && st.rankDelta >= 10 && st.rank <= 20) {
+        if (
+          (side === "BOTH" || st.side === side) &&
+          typeof st.rankDelta === "number" &&
+          st.rankDelta >= jumpThreshold &&
+          st.rank <= maxRankThreshold
+        ) {
           rapidMovers.push({
+            ts: s1m.ts,
             timeIst: s1m.timeIst,
             hhmm: s1m.hhmm,
             symbol: st.symbol,
             side: st.side,
+            prevRank: st.rank + st.rankDelta,
             rank: st.rank,
             jump: st.rankDelta,
             score: st.score,
+            entryPrice: st.price,
             changePct: st.changePct,
+            ret5m: calcForwardFrom(st.symbol, s1m.ts, st.price, st.side, 5),
+            ret15m: calcForwardFrom(st.symbol, s1m.ts, st.price, st.side, 15),
+            ret30m: calcForwardFrom(st.symbol, s1m.ts, st.price, st.side, 30),
+            retEnd: calcEndFrom(st.symbol, s1m.ts, st.price, st.side),
           });
         }
       }
@@ -438,7 +953,7 @@ export class SnapshotAnalyzer {
       .sort((a, b) => b.minutesInTopN - a.minutesInTopN || a.bestRank - b.bestRank)
       .slice(0, 25);
 
-    rapidMovers.sort((a, b) => b.jump - a.jump);
+    rapidMovers.sort((a, b) => a.ts - b.ts || b.jump - a.jump);
 
     return {
       date,
@@ -447,10 +962,12 @@ export class SnapshotAnalyzer {
       side,
       stepMinutes: Number(stepMinutes) || 5,
       minConfluence: minConf,
+      minJump: jumpThreshold,
+      surgeMaxRank: maxRankThreshold,
       summary,
       signals: signals.slice(0, 250),
       persistence,
-      rapidMovers: rapidMovers.slice(0, 40),
+      rapidMovers: rapidMovers.slice(0, 200),
     };
   }
 }

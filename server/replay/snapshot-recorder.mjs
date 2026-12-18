@@ -6,7 +6,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "../..");
 
 export const DEFAULT_SNAPSHOTS_DIR = path.join(ROOT_DIR, "data", "snapshots");
-export const DEFAULT_REPLAY_CONFIG = path.join(ROOT_DIR, "data", "configs", "replay.json");
+export const DEFAULT_REPLAY_CONFIG = path.join(
+  ROOT_DIR,
+  "data",
+  "configs",
+  "replay.json",
+);
 export const ENGINES = ["orderblock", "tredye", "blockradar", "market-lab"];
 
 const IST_OFFSET_MS = 19800000;
@@ -40,10 +45,25 @@ export const ENGINE_METRICS = {
   ],
   tredye: [
     { key: "flowScore", label: "Flow Score", simplified: true, format: "num1" },
-    { key: "rupeeFlowCr", label: "Rupee Flow Cr", simplified: true, format: "num2" },
+    {
+      key: "rupeeFlowCr",
+      label: "Rupee Flow Cr",
+      simplified: true,
+      format: "num2",
+    },
     { key: "buyPct", label: "Buy %", simplified: true, format: "pct0" },
-    { key: "setupScore", label: "Setup Score", simplified: false, format: "num1" },
-    { key: "bookBuyPct", label: "Book Buy %", simplified: false, format: "pct0" },
+    {
+      key: "setupScore",
+      label: "Setup Score",
+      simplified: false,
+      format: "num1",
+    },
+    {
+      key: "bookBuyPct",
+      label: "Book Buy %",
+      simplified: false,
+      format: "pct0",
+    },
     { key: "agree", label: "Confluence", simplified: false, format: "int" },
     { key: "cvd", label: "CVD", simplified: false, format: "num0" },
     { key: "vwap", label: "VWAP", simplified: false, format: "price" },
@@ -53,7 +73,12 @@ export const ENGINE_METRICS = {
   blockradar: [
     { key: "rvol", label: "Rel Vol", simplified: true, format: "x2" },
     { key: "er", label: "Eff (ER)", simplified: true, format: "num2" },
-    { key: "zoneStatus", label: "Zone Status", simplified: true, format: "str" },
+    {
+      key: "zoneStatus",
+      label: "Zone Status",
+      simplified: true,
+      format: "str",
+    },
     { key: "vwap", label: "VWAP", simplified: false, format: "price" },
     { key: "htf", label: "HTF", simplified: false, format: "str" },
     { key: "inZone", label: "In Zone", simplified: false, format: "bool" },
@@ -66,7 +91,12 @@ export const ENGINE_METRICS = {
     { key: "disp", label: "Disp (xADR)", simplified: true, format: "num2" },
     { key: "buyersPct", label: "Buyers %", simplified: true, format: "pct0" },
     { key: "structure", label: "Structure", simplified: true, format: "str" },
-    { key: "fromOpen", label: "From Open %", simplified: false, format: "pct2" },
+    {
+      key: "fromOpen",
+      label: "From Open %",
+      simplified: false,
+      format: "pct2",
+    },
     { key: "vwap", label: "VWAP", simplified: false, format: "price" },
     { key: "regime", label: "Regime", simplified: false, format: "str" },
     { key: "fvgCount", label: "FVG Count", simplified: false, format: "int" },
@@ -121,16 +151,29 @@ export function loadReplayConfig(configPath = DEFAULT_REPLAY_CONFIG) {
   }
 }
 
-export function saveReplayConfig(patch = {}, configPath = DEFAULT_REPLAY_CONFIG) {
+export function saveReplayConfig(
+  patch = {},
+  configPath = DEFAULT_REPLAY_CONFIG,
+) {
   const current = loadReplayConfig(configPath);
   const next = {
     ...current,
-    ...(patch.autoRecord !== undefined ? { autoRecord: Boolean(patch.autoRecord) } : {}),
-    ...(patch.startHour !== undefined ? { startHour: Number(patch.startHour) } : {}),
-    ...(patch.startMinute !== undefined ? { startMinute: Number(patch.startMinute) } : {}),
+    ...(patch.autoRecord !== undefined
+      ? { autoRecord: Boolean(patch.autoRecord) }
+      : {}),
+    ...(patch.startHour !== undefined
+      ? { startHour: Number(patch.startHour) }
+      : {}),
+    ...(patch.startMinute !== undefined
+      ? { startMinute: Number(patch.startMinute) }
+      : {}),
     ...(patch.endHour !== undefined ? { endHour: Number(patch.endHour) } : {}),
-    ...(patch.endMinute !== undefined ? { endMinute: Number(patch.endMinute) } : {}),
-    ...(patch.retentionDays !== undefined ? { retentionDays: Math.max(1, Number(patch.retentionDays)) } : {}),
+    ...(patch.endMinute !== undefined
+      ? { endMinute: Number(patch.endMinute) }
+      : {}),
+    ...(patch.retentionDays !== undefined
+      ? { retentionDays: Math.max(1, Number(patch.retentionDays)) }
+      : {}),
     intervalMinutes: 1,
   };
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
@@ -153,7 +196,11 @@ export function extractEngineMetrics(engineId, row) {
       atr: round(row.atr, 2),
       rr: round(row.rr ?? row.rewardRisk, 1),
       choppy: Boolean(row.choppy),
-      zoneStatus: row.zone ? "OB Active" : row.choppy ? "Choppy" : "Awaiting OB",
+      zoneStatus: row.zone
+        ? "OB Active"
+        : row.choppy
+          ? "Choppy"
+          : "Awaiting OB",
     };
   }
   if (engineId === "tredye") {
@@ -162,7 +209,8 @@ export function extractEngineMetrics(engineId, row) {
       rupeeFlowCr: round(row.rupeeFlowCr, 2),
       buyPct: row.buyPct != null ? Math.round(Number(row.buyPct)) : null,
       setupScore: round(row.setupScore ?? row.score, 1),
-      bookBuyPct: row.bookBuyPct != null ? Math.round(Number(row.bookBuyPct)) : null,
+      bookBuyPct:
+        row.bookBuyPct != null ? Math.round(Number(row.bookBuyPct)) : null,
       agree: row.agree != null ? Number(row.agree) : null,
       cvd: round(row.cvd, 0),
       vwap: round(row.vwap, 2),
@@ -174,16 +222,28 @@ export function extractEngineMetrics(engineId, row) {
     return {
       rvol: round(row.rvol ?? row.relativeVolume, 2),
       er: round(row.efficiency ?? row.er, 2),
-      zoneStatus: row.trap ? row.trap.label : row.inZone ? "In Zone" : row.zoneStatus || "—",
+      zoneStatus: row.trap
+        ? row.trap.label
+        : row.inZone
+          ? "In Zone"
+          : row.zoneStatus || "—",
       vwap: round(row.vwap, 2),
-      htf: Array.isArray(row.htfConfluence) && row.htfConfluence.length
-        ? row.htfConfluence.join("+")
-        : typeof row.htf === "string" ? row.htf : "None",
+      htf:
+        Array.isArray(row.htfConfluence) && row.htfConfluence.length
+          ? row.htfConfluence.join("+")
+          : typeof row.htf === "string"
+            ? row.htf
+            : "None",
       inZone: Boolean(row.inZone),
-      trap: row.trap?.label || (typeof row.trap === "string" ? row.trap : "None"),
+      trap:
+        row.trap?.label || (typeof row.trap === "string" ? row.trap : "None"),
       oiBuildup: row.oiBuildup || row.oiRead || "—",
-      obCount: Array.isArray(row.orderBlocks) ? row.orderBlocks.length : (row.obCount ?? 0),
-      liqCount: Array.isArray(row.liquidityPools) ? row.liquidityPools.length : (row.liqCount ?? 0),
+      obCount: Array.isArray(row.orderBlocks)
+        ? row.orderBlocks.length
+        : (row.obCount ?? 0),
+      liqCount: Array.isArray(row.liquidityPools)
+        ? row.liquidityPools.length
+        : (row.liqCount ?? 0),
     };
   }
   // market-lab
@@ -192,10 +252,13 @@ export function extractEngineMetrics(engineId, row) {
     buyersPct: row.buyersPct != null ? Math.round(Number(row.buyersPct)) : null,
     structure: row.structure?.last
       ? `${row.structure.last.type} ${row.structure.last.dir}`
-      : (typeof row.structure === "string" ? row.structure : "—"),
+      : typeof row.structure === "string"
+        ? row.structure
+        : "—",
     fromOpen: round(row.fromOpen, 2),
     vwap: round(row.vwap, 2),
-    regime: row.regime?.trend || (typeof row.regime === "string" ? row.regime : "—"),
+    regime:
+      row.regime?.trend || (typeof row.regime === "string" ? row.regime : "—"),
     fvgCount: row.fvgCount ?? (Array.isArray(row.fvgs) ? row.fvgs.length : 0),
     obCount: row.obCount ?? (Array.isArray(row.obs) ? row.obs.length : 0),
     swept: Boolean(row.swept || (row.sweepCount ?? 0) > 0),
@@ -239,7 +302,10 @@ export class SnapshotRecorder {
     const filePath = this._engineFilePath(date, engineId);
     if (!fs.existsSync(filePath)) return;
     try {
-      const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/).filter(Boolean);
+      const lines = fs
+        .readFileSync(filePath, "utf8")
+        .split(/\r?\n/)
+        .filter(Boolean);
       for (const line of lines) {
         try {
           const parsed = JSON.parse(line);
@@ -310,7 +376,8 @@ export class SnapshotRecorder {
    * When `force` is true (manual capture), overwrites/appends even outside 09:15-12:00 window.
    */
   async captureAll({ ts = Date.now(), snapshot = null, force = false } = {}) {
-    if (!this.engines) return { ok: false, captured: 0, reason: "No engines registered" };
+    if (!this.engines)
+      return { ok: false, captured: 0, reason: "No engines registered" };
 
     const minuteTs = Math.floor(ts / 60000) * 60000;
     const cfg = this.getConfig();
@@ -318,8 +385,10 @@ export class SnapshotRecorder {
       return { ok: false, captured: 0, reason: "Outside recording window" };
     }
 
-    const snap = snapshot || (this.market?.snapshot ? this.market.snapshot() : null);
-    if (!Array.isArray(snap) || !snap.length) {
+    const rawSnap =
+      snapshot || (this.market?.snapshot ? this.market.snapshot() : null);
+    const snapObj = Array.isArray(rawSnap) ? { stocks: rawSnap } : rawSnap;
+    if (!snapObj || !Array.isArray(snapObj.stocks) || !snapObj.stocks.length) {
       return { ok: false, captured: 0, reason: "Empty market snapshot" };
     }
 
@@ -339,7 +408,7 @@ export class SnapshotRecorder {
       if (!engine) continue;
 
       try {
-        const board = await engine.board({}, snap);
+        const board = await engine.board({}, snapObj);
         const rows = board?.rows || board?.stocks || [];
         if (!rows.length) continue;
 
@@ -375,7 +444,8 @@ export class SnapshotRecorder {
     const bulls = [];
     const bears = [];
     for (const r of rows) {
-      const side = r.direction === "bearish" || r.side === "BEAR" ? "BEAR" : "BULL";
+      const side =
+        r.direction === "bearish" || r.side === "BEAR" ? "BEAR" : "BULL";
       if (side === "BULL") bulls.push(r);
       else bears.push(r);
     }
@@ -432,7 +502,10 @@ export class SnapshotRecorder {
   loadEngineSnapshots(date, engineId) {
     const filePath = this._engineFilePath(date, engineId);
     if (!fs.existsSync(filePath)) return [];
-    const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/).filter(Boolean);
+    const lines = fs
+      .readFileSync(filePath, "utf8")
+      .split(/\r?\n/)
+      .filter(Boolean);
     const byHhmm = new Map();
     for (const line of lines) {
       try {
@@ -484,17 +557,27 @@ export class SnapshotRecorder {
     const dates = this.listDates();
     const latestDate = dates[0] || null;
     const engineCounts = {};
+    let latestSnapTs = this.lastCaptureAt;
     if (latestDate) {
       for (const e of ENGINES) {
-        engineCounts[e] = this.loadEngineSnapshots(latestDate, e).length;
+        const snaps = this.loadEngineSnapshots(latestDate, e);
+        engineCounts[e] = snaps.length;
+        const last = snaps.at(-1);
+        if (last?.ts && (!latestSnapTs || last.ts > latestSnapTs)) {
+          latestSnapTs = last.ts;
+        }
       }
     }
     return {
       config: cfg,
+      isRecordingWindow: this.isWithinWindow(Date.now(), cfg),
+      isRecordingActive: Boolean(
+        cfg.autoRecord && this.isWithinWindow(Date.now(), cfg),
+      ),
       latestDate,
       engineCounts,
-      lastCaptureAt: this.lastCaptureAt,
-      lastCaptureIst: this.lastCaptureAt ? formatIstAmPm(this.lastCaptureAt) : null,
+      lastCaptureAt: latestSnapTs,
+      lastCaptureIst: latestSnapTs ? formatIstAmPm(latestSnapTs) : null,
       lastCaptureError: this.lastCaptureError,
       storage: this.getStorageStats(),
     };

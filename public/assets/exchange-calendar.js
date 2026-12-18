@@ -21,6 +21,7 @@ const special = {
 };
 export const MARKET_TIME_ZONE='Asia/Kolkata';
 export const IST_OFFSET_MS=19800000;
+export const PREOPEN_REFRESH_MINUTE=540;
 export const istDate = (time=Date.now()) => new Date(time+IST_OFFSET_MS).toISOString().slice(0,10);
 export const minuteOfDay = (time=Date.now()) => {const d=new Date(time+IST_OFFSET_MS);return d.getUTCHours()*60+d.getUTCMinutes();};
 export const sessionTimestamp=(date,minute=0)=>Date.parse(date+'T00:00:00+05:30')+minute*60000;
@@ -33,6 +34,9 @@ export function latestTradingSession(now=Date.now()){
 }
 export function nextTradingOpen(now=Date.now()){
  let date=istDate(now),session=exchangeSession(date);while(!session.trading||sessionTimestamp(date,session.open)<=now){date=new Date(sessionTimestamp(date)+86400000+43200000).toISOString().slice(0,10);session=exchangeSession(date);}return sessionTimestamp(date,session.open);
+}
+export function nextPreopenRefresh(now=Date.now()){
+ let date=istDate(now),session=exchangeSession(date);while(!session.trading||sessionTimestamp(date,PREOPEN_REFRESH_MINUTE)<=now){date=new Date(sessionTimestamp(date)+86400000+43200000).toISOString().slice(0,10);session=exchangeSession(date);}return sessionTimestamp(date,PREOPEN_REFRESH_MINUTE);
 }
 export const clockMinute = minute => `${String(Math.floor(minute/60)).padStart(2,'0')}:${String(minute%60).padStart(2,'0')}`;
 export function exchangeSession(date){

@@ -28,6 +28,7 @@ import { BlockRadarService } from "./engines/blockradar/blockradar-service.mjs";
 import { MarketLabService } from "./engines/market-lab/market-lab-service.mjs";
 import { createReplayApi } from "./replay/replay-api.mjs";
 import { SnapshotRecorder } from "./replay/snapshot-recorder.mjs";
+import { HomeConfluenceTracker } from "./replay/home-confluence-tracker.mjs";
 import { sendJson, sendBytes } from "./http-response.mjs";
 import path from "node:path";
 const fail = (message, status = 400) =>
@@ -120,6 +121,7 @@ export function createUtilityApi(
     .register(new MarketLabService({ market }))
     .bindHub(hub);
   const snapshotRecorder = new SnapshotRecorder({ market, engines }).startScheduler();
+  const homeTracker = new HomeConfluenceTracker({ snapshotRecorder });
   const replayApi = createReplayApi({ market, engines, snapshotRecorder });
   if (market.providerId === "upstox") {
     benchmark.setProvider(upstoxProvider);
@@ -435,32 +437,78 @@ export function createUtilityApi(
             lastCandleAt: s.lastCandleAt ?? null,
           });
           const byRank = (a, b) => (a.rank || 9999) - (b.rank || 9999);
+          const byLeader = (a, b) => (a.leaderRank || 9999) - (b.leaderRank || 9999);
+          const pickSide = (dir) => {
+            const ranked = stocks
+              .filter((s) => s.direction === dir && s.rank > 0)
+              .sort(byRank);
+            if (ranked.length) return ranked.slice(0, limit).map(toRow);
+            return stocks
+              .filter((s) => s.direction === dir && s.leaderRank > 0)
+              .sort(byLeader)
+              .slice(0, limit)
+              .map((s) => ({ ...toRow(s), rank: s.leaderRank }));
+          };
           return {
-            bullish: stocks
-              .filter((s) => s.direction === "bullish" && s.rank > 0)
-              .sort(byRank)
-              .slice(0, limit)
-              .map(toRow),
-            bearish: stocks
-              .filter((s) => s.direction === "bearish" && s.rank > 0)
-              .sort(byRank)
-              .slice(0, limit)
-              .map(toRow),
+            bullish: pickSide("bullish"),
+            bearish: pickSide("bearish"),
           };
         };
         const status = hub.getStatus();
+        const sessionDate =
+          obBoard.stocks?.[0]?.sessionDate || status?.sessionDate || null;
+        const asOf = obBoard.asOf ?? status?.asOf ?? Date.now();
+        const tracked = homeTracker.observe(
+          sessionDate,
+          {
+            orderblock: obBoard.stocks || [],
+            tredye: tredyeBoard.stocks || [],
+            blockradar: brBoard.stocks || [],
+            "market-lab": mlBoard.stocks || [],
+          },
+          asOf,
+        );
+        const obSummary = pickTop(obBoard.stocks);
+        const obDebug = obBoard.analysis?.debug
+          ? {
+              available: obBoard.analysis.available,
+              total: obBoard.analysis.total,
+              cutoff: obBoard.analysis.cutoff,
+              ...obBoard.analysis.debug,
+            }
+          : null;
+        if (
+          obBoard.stocks?.length &&
+          !obSummary.bullish.length &&
+          !obSummary.bearish.length
+        ) {
+          console.warn(
+            "[OrderBlock Debug] 0 ranked stocks:",
+            JSON.stringify({
+              total: obBoard.stocks.length,
+              available: obBoard.analysis?.available ?? 0,
+              cutoff: obBoard.analysis?.cutoff ?? null,
+              reasons: obDebug?.reasons || [],
+              minFirst: obDebug?.minFirst ?? null,
+              maxLast: obDebug?.maxLast ?? null,
+            }),
+          );
+        }
         await sendJson(req, res, {
           revision: obBoard.revision ?? status?.revision ?? 0,
-          asOf: obBoard.asOf ?? status?.asOf ?? Date.now(),
-          sessionDate: obBoard.stocks?.[0]?.sessionDate || status?.sessionDate || null,
+          asOf,
+          sessionDate,
           marketHours: !!status?.marketHours,
+          confluence4: tracked.confluence4,
+          firstTop10: tracked.firstTop10,
+          orderblockDebug: obDebug,
           engines: {
             orderblock: {
               id: "orderblock",
               name: "OrderBlock",
               view: "terminal",
               scoreLabel: "Conviction",
-              ...pickTop(obBoard.stocks),
+              ...obSummary,
             },
             tredye: {
               id: "tredye",

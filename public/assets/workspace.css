@@ -141,3 +141,25 @@ body[data-view=terminal] #source-terminal,body[data-view=tredye] #tredye-termina
 .hr-time{font-family:var(--mono,monospace);font-size:.64rem;color:var(--muted);white-space:nowrap}
 @media (max-width:1100px){.home-engines-grid{grid-template-columns:1fr}}
 @media (max-width:640px){.home-engine-cols{grid-template-columns:1fr}}
+
+body[data-view="home"] #workspace-controls,
+body[data-view="home"] .home-heading{display:none!important}
+.home.home-v2{display:flex!important;flex-direction:column;gap:12px}
+.home.home-v2 .home-sectors{grid-area:auto!important;width:100%}
+.home-tracker-panel{width:100%;margin-bottom:0}
+.home-col-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.home-col-head h4{margin:0}
+.home-copy-btn{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;font-size:.68rem;font-weight:600;border-radius:6px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.04);color:var(--text,#e6edf3);cursor:pointer}
+.home-copy-btn:hover{border-color:#4c8bf5;color:#93c5fd}
+.home-scroll-5{max-height:175px;overflow-y:auto;padding-right:4px}
+.home-scroll-10{max-height:340px;overflow-y:auto;padding-right:4px}
+.home-conf4-row{display:grid;grid-template-columns:64px minmax(0,1fr) auto;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.02);color:inherit;text-align:left;cursor:pointer;width:100%}
+.home-conf4-row.bullish{border-left:2.5px solid #2fd48f}
+.home-conf4-row.bearish{border-left:2.5px solid #ff5b6e}
+.home-conf4-row:hover{background:rgba(255,255,255,.06)}
+.home-first10-row{display:grid;grid-template-columns:62px 74px minmax(0,1fr) 74px auto;align-items:center;gap:7px;padding:5px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.02);color:inherit;text-align:left;cursor:pointer;width:100%}
+.home-first10-row.bullish{border-left:2.5px solid #2fd48f}
+.home-first10-row.bearish{border-left:2.5px solid #ff5b6e}
+.home-first10-row:hover{background:rgba(255,255,255,.06)}
+.hf-eng{font-size:.66rem;font-weight:700;padding:1px 5px;border-radius:4px;background:rgba(148,163,184,.14);color:#cbd5e1;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hf-rank{font-family:var(--mono,monospace);font-size:.68rem;color:#cbd5e1;white-space:nowrap}

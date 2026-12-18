@@ -399,6 +399,12 @@ function renderYahooStatus() {
                 : isClosed
                   ? "Snapshot OK"
                   : "Data ready";
+  const istNow = new Date((status?.serverTime || Date.now()) + 19800000);
+  const istMin = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
+  const istDay = istNow.getUTCDay();
+  const isWeekday = istDay >= 1 && istDay <= 5;
+  const isPreopenToday =
+    status?.session?.state === "preopen" && istMin >= 540;
   if (panel) {
     panel.classList.toggle("is-live", isLive);
     panel.classList.toggle("is-closed", isClosed);
@@ -411,11 +417,13 @@ function renderYahooStatus() {
         ? "WebSocket interrupted — attempting automatic reconnect."
         : isLive
           ? `Live ${providerLabel} stream active (${available} stocks).`
-          : isClosed
-            ? "Market closed — displaying saved snapshot. Next auto-refresh at 9:00 AM IST."
-            : warning
-              ? "Expand data status for coverage and provider details."
-              : "Expand data status for source, coverage and freshness.");
+          : isPreopenToday
+            ? "Pre-open — cleared for the new trading day. Market opens at 9:15 AM IST."
+            : isClosed
+              ? "Market closed — displaying saved snapshot. Next auto-refresh at 9:00 AM IST."
+              : warning
+                ? "Expand data status for coverage and provider details."
+                : "Expand data status for source, coverage and freshness.");
   }
   node.classList.toggle("loading", !!status?.refreshing);
   node.classList.toggle(
@@ -472,12 +480,10 @@ function renderYahooStatus() {
   const fetched =
     status?.latestFetchedAt ||
     (market.length ? Math.max(...market.map((s) => s.fetchedAt || 0)) : null);
-  const istNow = new Date(Date.now() + 19800000);
-  const istMin = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
-  const istDay = istNow.getUTCDay();
-  const isWeekday = istDay >= 1 && istDay <= 5;
   const nextRefresh =
-    isWeekday && istMin < 540 ? "9:00 AM IST today" : "9:00 AM IST next trading day";
+    (status?.session ? status.session.trading : isWeekday) && istMin < 540
+      ? "9:00 AM IST today"
+      : "9:00 AM IST next trading day";
   const updatedEl = $("yahoo-updated");
   if (updatedEl) {
     if (yahooError || wsDisconnected) {
@@ -487,6 +493,10 @@ function renderYahooStatus() {
       updatedEl.textContent = fetched
         ? `${isUpstox && status?.liveFeed?.connected ? "Live WS" : "Live"} · ${available} stocks · ${timeLabel(fetched)} IST`
         : "Connecting live feed...";
+    } else if (isPreopenToday) {
+      updatedEl.textContent = fetched
+        ? `Pre-open · Refreshed ${timeLabel(fetched)} IST · Market opens 9:15 AM IST`
+        : "Pre-open · Cleared for new day · Market opens 9:15 AM IST";
     } else {
       updatedEl.textContent = fetched
         ? `Closed · Snapshot ${timeLabel(fetched)} IST · Next auto-refresh ${nextRefresh}`
@@ -642,6 +652,7 @@ dataHub.addEventListener("board", async (event) => {
     boardAnalysis?.contentKey === data.analysis.contentKey;
   boardToken = data.token || "";
   boardAnalysis = data.analysis || null;
+  if (!data.stocks?.length) rankTracker.reset();
   market = data.stocks;
   yahooRevision = data.revision;
   yahooLastRead = Date.now();
@@ -676,6 +687,10 @@ function renderOverview() {
   const last = snapshot.length
     ? Math.max(...snapshot.map((s) => s.lastCandleAt ?? s.bars.at(-1).time))
     : null;
+  const isPreopenReady =
+    source === "yahoo" &&
+    yahooStatus?.session?.state === "preopen" &&
+    !yahooStatus?.refreshing;
   $("session-date").textContent = last
     ? new Date(last).toLocaleDateString("en-GB", {
         timeZone: "Asia/Kolkata",
@@ -683,14 +698,26 @@ function renderOverview() {
         month: "short",
         year: "numeric",
       })
-    : yahooStatus?.refreshing
-      ? "Loading stocks..."
-      : "Connecting...";
+    : isPreopenReady
+      ? new Date(yahooStatus?.serverTime || Date.now()).toLocaleDateString(
+          "en-GB",
+          {
+            timeZone: "Asia/Kolkata",
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+          },
+        )
+      : yahooStatus?.refreshing
+        ? "Loading stocks..."
+        : "Connecting...";
   $("session-time").textContent = last
     ? timeLabel(last) + " IST"
-    : yahooStatus?.refreshing
-      ? "Please wait"
-      : "—";
+    : isPreopenReady
+      ? "Pre-open"
+      : yahooStatus?.refreshing
+        ? "Please wait"
+        : "—";
   $("source-badge").textContent =
     source === "sample"
       ? "SAMPLE DATA"

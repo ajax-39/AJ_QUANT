@@ -31,10 +31,20 @@ export function marketFetchPlan(status, now, state = {}) {
     // When the WebSocket live feed is connected and today's session is already backfilled,
     // REST scans are redundant — the feed streams every 1-min candle in real time.
     // Sleep until close+settle so we do one final REST fetch for confirmed closing data.
+    const openRetryCount =
+      state.openRetryDate === target.date ? state.openRetryAttempts || 0 : 0;
+    const needsOpenBackfill =
+      (status.missingOpen ?? 0) > 0 &&
+      openRetryCount < 3 &&
+      now >= (state.openRetryAt ? state.openRetryAt + 120000 : 0);
     const liveAndBackfilled =
       status.liveFeed?.connected &&
       status.available > 0 &&
-      status.sessionDate === target.date;
+      status.coverage?.complete &&
+      !status.liveSeeded &&
+      !needsOpenBackfill &&
+      status.sessionDate === target.date &&
+      (status.latestFetchedAt ?? 0) >= target.openAt;
     if (liveAndBackfilled)
       return {
         ...common,

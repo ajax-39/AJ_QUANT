@@ -1,7 +1,7 @@
 import {IndicatorPrimitive} from './indicator-primitive.js';
 import {seriesUpdateStart} from './render-utils.js';
 import {formatNumber} from './format.js';
-import {createChart,CandlestickSeries,LineSeries,HistogramSeries,LineStyle,ColorType,CrosshairMode} from './vendor/lightweight-charts-5.3.0.mjs';
+import {createChart,CandlestickSeries,LineSeries,HistogramSeries,LineStyle,ColorType,CrosshairMode,createSeriesMarkers} from './vendor/lightweight-charts-5.3.0.mjs';
 import {aggregateBars,vwapSeries} from './engine.js';
 import {layoutChartLabels} from './chart-labels.js';
 import {displayedOrderBlocks} from './order-block-display.js';
@@ -9,19 +9,19 @@ import {displayedOrderBlocks} from './order-block-display.js';
 const IST_SECONDS=19800;
 export const chartTime=milliseconds=>Math.floor(milliseconds/1000)+IST_SECONDS;
 const number=value=>formatNumber(value);
-function colors(){const light=document.documentElement.dataset.theme==='light';return {light,background:light?'#ffffff':'#0b1015',text:light?'#5b687a':'#748092',grid:light?'#e9edf1':'#161f27',green:light?'#009c6d':'#00e79a',red:light?'#d93156':'#ff426a',grey:light?'#8794a1':'#657384',gold:light?'#ab7300':'#ffc345',white:light?'#182b35':'#e4f8ef',blue:light?'#5277bf':'#5f86c1'};}
+function colors(){const light=document.documentElement.dataset.theme==='light';return {light,background:light?'#ffffff':'#000000',text:light?'#5b687a':'#848e9c',grid:light?'#e9edf1':'#000000',green:'#089981',red:'#f23645',grey:light?'#8794a1':'#657384',gold:light?'#ab7300':'#ffc345',white:light?'#182b35':'#e4f8ef',blue:light?'#5277bf':'#5f86c1'};}
 
 class SetupPrimitive{
-  constructor(){this.stock=null;this.bars=[];this.shown=true;this.optionLevels=[];this.views=[{zOrder:()=> 'bottom',renderer:()=>({draw:target=>this.draw(target,false)})},{zOrder:()=> 'top',renderer:()=>({draw:target=>this.draw(target,true)})}];}
+  constructor(){this.stock=null;this.bars=[];this.shown=true;this.showLevels=true;this.optionLevels=[];this.views=[{zOrder:()=> 'bottom',renderer:()=>({draw:target=>this.draw(target,false)})},{zOrder:()=> 'top',renderer:()=>({draw:target=>this.draw(target,true)})}];}
   attached({chart,series,requestUpdate}){this.chart=chart;this.series=series;this.requestUpdate=requestUpdate;}
   detached(){this.chart=null;this.series=null;this.requestUpdate=null;}
   paneViews(){return this.views;}
   autoscaleInfo(){
     if(!this.stock)return null;
-    const s=this.stock,levels=[...(this.shown&&s.zone?[s.zone.low,s.zone.high,s.zoneLevel,s.stop,s.target1,s.target2,...s.ladder.map(l=>l.price)]:[]),...this.optionLevels.map(l=>l.price)].filter(Number.isFinite);
+    const s=this.stock,levels=[...(this.shown&&this.showLevels&&s.zone?[s.zone.low,s.zone.high,s.zoneLevel,s.stop,s.target1,s.target2,...s.ladder.map(l=>l.price)]:[]),...this.optionLevels.map(l=>l.price)].filter(Number.isFinite);
     return levels.length?{priceRange:{minValue:Math.min(...levels),maxValue:Math.max(...levels)}}:null;
   }
-  update(stock,bars,shown,optionLevels=[]){this.stock=stock;this.bars=bars;this.shown=shown;this.optionLevels=optionLevels;this.requestUpdate?.();}
+  update(stock,bars,shown,optionLevels=[],showLevels=true){this.stock=stock;this.bars=bars;this.shown=shown;this.showLevels=showLevels;this.optionLevels=optionLevels;this.requestUpdate?.();}
   x(time){
     if(!this.chart||!this.bars.length)return null;
     const ts=chartTime(time),bars=this.bars;
@@ -51,9 +51,9 @@ class SetupPrimitive{
       }
       if(foreground){
         if(this.shown&&stock.zone){const z=stock.zone,zoneX=this.x(z.confirmedTime??(z.formedTime??z.time)+300000),highY=this.series.priceToCoordinate(z.high),lowY=this.series.priceToCoordinate(z.low);if(zoneX!=null&&highY!=null&&lowY!=null){const color=stock.direction==='bullish'?c.green:c.red,text='OB '+number(z.low)+'–'+number(z.high);ctx.font='600 9px "JetBrains Mono",monospace';const w=Math.min(width-12,ctx.measureText(text).width+10),x=Math.max(5,Math.min(width-w-6,zoneX+4)),y=Math.max(4,Math.min(height-30,(highY+lowY)/2-7));ctx.fillStyle=c.background;ctx.globalAlpha=.9;ctx.fillRect(x,y,w,15);ctx.strokeStyle=color;ctx.globalAlpha=.8;ctx.lineWidth=.8;ctx.strokeRect(x,y,w,15);ctx.globalAlpha=1;ctx.fillStyle=color;ctx.textBaseline='middle';ctx.fillText(text,x+5,y+7.5);zoneTag={x,y,w,h:15};}}
-        if(this.shown&&stock.zone||this.optionLevels.length){
-          const zoneX=this.shown&&stock.zone?(this.x(stock.zone.formedTime??stock.zone.time)??0):0;
-          const annotations=[...(this.shown&&stock.zone?[
+        if(this.showLevels&&this.shown&&stock.zone||this.optionLevels.length){
+          const zoneX=this.showLevels&&this.shown&&stock.zone?(this.x(stock.zone.formedTime??stock.zone.time)??0):0;
+          const annotations=[...(this.showLevels&&this.shown&&stock.zone?[
             {price:stock.target2,label:stock.direction==='bullish'?'R2':'S2',color:stock.direction==='bullish'?c.green:c.red,from:zoneX,solid:true},
             {price:stock.target1,label:stock.direction==='bullish'?'R1':'S1',color:stock.direction==='bullish'?c.green:c.red,from:zoneX,solid:true},
             {price:stock.zoneLevel,label:'OB Z',color:c.white,from:zoneX},
@@ -79,8 +79,9 @@ export function createStockChart(container,{onHover}={}){
   container.dataset.canvasPalette='native';
   let current=null,options={},previousKey='',previousSeriesKey='',previousStyle='',previousRaw=[];
   const c=colors();
-  const chart=createChart(container,{autoSize:true,layout:{background:{type:ColorType.Solid,color:c.background},textColor:c.text,fontFamily:'JetBrains Mono, monospace',fontSize:10,attributionLogo:true},grid:{vertLines:{color:c.grid},horzLines:{color:c.grid}},rightPriceScale:{visible:false,borderVisible:false,scaleMargins:{top:.13,bottom:.08}},leftPriceScale:{visible:false},timeScale:{timeVisible:true,secondsVisible:false,borderColor:c.grid,rightOffset:5,barSpacing:7,minBarSpacing:1,fixLeftEdge:false,fixRightEdge:false,tickMarkFormatter:time=>new Date(Number(time)*1000).toISOString().slice(11,16)},localization:{timeFormatter:time=>new Date(Number(time)*1000).toISOString().slice(11,16),priceFormatter:number},crosshair:{mode:CrosshairMode.Normal,vertLine:{color:'#71819180',style:LineStyle.Dashed,labelBackgroundColor:'#263441'},horzLine:{color:'#71819180',style:LineStyle.Dashed,labelBackgroundColor:'#263441'}},handleScroll:{mouseWheel:true,pressedMouseMove:true,horzTouchDrag:true,vertTouchDrag:false},handleScale:{axisPressedMouseMove:true,mouseWheel:true,pinch:true},kineticScroll:{touch:true,mouse:false}});
-  const candles=chart.addSeries(CandlestickSeries,{borderVisible:false,priceLineVisible:false,lastValueVisible:false,upColor:c.green,downColor:c.grey,wickUpColor:c.green,wickDownColor:c.grey});
+  const chart=createChart(container,{autoSize:true,layout:{background:{type:ColorType.Solid,color:c.background},textColor:c.text,fontFamily:'JetBrains Mono, monospace',fontSize:10,attributionLogo:true},grid:{vertLines:{visible:false,color:c.grid},horzLines:{visible:false,color:c.grid}},rightPriceScale:{visible:false,borderVisible:false,scaleMargins:{top:.13,bottom:.08}},leftPriceScale:{visible:false},timeScale:{timeVisible:true,secondsVisible:false,borderColor:'#1a1a1a',rightOffset:5,barSpacing:7,minBarSpacing:1,fixLeftEdge:false,fixRightEdge:false,tickMarkFormatter:time=>new Date(Number(time)*1000).toISOString().slice(11,16)},localization:{timeFormatter:time=>new Date(Number(time)*1000).toISOString().slice(11,16),priceFormatter:number},crosshair:{mode:CrosshairMode.Normal,vertLine:{color:'#71819180',style:LineStyle.Dashed,labelBackgroundColor:'#263441'},horzLine:{color:'#71819180',style:LineStyle.Dashed,labelBackgroundColor:'#263441'}},handleScroll:{mouseWheel:true,pressedMouseMove:true,horzTouchDrag:true,vertTouchDrag:false},handleScale:{axisPressedMouseMove:true,mouseWheel:true,pinch:true},kineticScroll:{touch:true,mouse:false}});
+  const candles=chart.addSeries(CandlestickSeries,{borderVisible:false,priceLineVisible:false,lastValueVisible:false,upColor:c.green,downColor:c.red,wickUpColor:c.green,wickDownColor:c.red});
+  const seriesMarkers=createSeriesMarkers(candles,[]);
   // Inspect immediately on touch while the chart engine keeps owning pan/zoom.
   let candleReadout=null;
   function showCandleReadout(bar){if(onHover){onHover(bar?.open!=null?{...bar,displayTime:new Date(Number(bar.time)*1000).toISOString().slice(11,16)}:null);return;}if(!bar||bar.open==null){if(candleReadout)candleReadout.hidden=true;return;}if(!candleReadout){candleReadout=document.createElement('output');candleReadout.className='card-candle-readout';candleReadout.setAttribute('aria-live','off');container.before(candleReadout);}candleReadout.hidden=false;candleReadout.textContent=new Date(Number(bar.time)*1000).toISOString().slice(11,16)+' IST · O '+number(bar.open)+' H '+number(bar.high)+' L '+number(bar.low)+' C '+number(bar.close);}
@@ -101,8 +102,8 @@ export function createStockChart(container,{onHover}={}){
     const palette=colors(),side=stock.direction,tf=options.timeframe??5,raw=aggregateBars(stock.bars,tf),bars=raw.map(b=>({...b,time:chartTime(b.time)}));
     const seriesKey=stock.symbol+'|'+tf+'|'+stock.sessionDate,key=seriesKey+'|'+raw.map(b=>[b.time,b.open,b.high,b.low,b.close,b.volume].join(',')).join(';');
     const styleKey=JSON.stringify([palette.light,side,options.showVWAP!==false,!!options.showVolume]);
-    if(styleKey!==previousStyle){chart.applyOptions({layout:{background:{type:ColorType.Solid,color:palette.background},textColor:palette.text},grid:{vertLines:{color:palette.grid},horzLines:{color:palette.grid}},timeScale:{borderColor:palette.grid},crosshair:{vertLine:{color:palette.light?'#8091a180':'#71819180',labelBackgroundColor:palette.light?'#e2e8f0':'#263441'},horzLine:{color:palette.light?'#8091a180':'#71819180',labelBackgroundColor:palette.light?'#e2e8f0':'#263441'}},rightPriceScale:{scaleMargins:{top:.13,bottom:options.showVolume?.22:.08}}});
-    candles.applyOptions({upColor:side==='bullish'?palette.green:palette.grey,wickUpColor:side==='bullish'?palette.green:palette.grey,downColor:side==='bullish'?palette.grey:palette.red,wickDownColor:side==='bullish'?palette.grey:palette.red});
+    if(styleKey!==previousStyle){chart.applyOptions({layout:{background:{type:ColorType.Solid,color:palette.background},textColor:palette.text},grid:{vertLines:{visible:false,color:palette.grid},horzLines:{visible:false,color:palette.grid}},timeScale:{borderColor:palette.light?'#e9edf1':'#1a1a1a'},crosshair:{vertLine:{color:palette.light?'#8091a180':'#71819180',labelBackgroundColor:palette.light?'#e2e8f0':'#263441'},horzLine:{color:palette.light?'#8091a180':'#71819180',labelBackgroundColor:palette.light?'#e2e8f0':'#263441'}},rightPriceScale:{scaleMargins:{top:.13,bottom:options.showVolume?.22:.08}}});
+    candles.applyOptions({upColor:palette.green,wickUpColor:palette.green,downColor:palette.red,wickDownColor:palette.red});
     vwap.applyOptions({visible:options.showVWAP!==false,color:palette.blue});volume.applyOptions({visible:!!options.showVolume});previousStyle=styleKey;}
     if(key!==previousKey){
       const visibleRange=seriesKey===previousSeriesKey?chart.timeScale().getVisibleLogicalRange():null;
@@ -114,8 +115,42 @@ export function createStockChart(container,{onHover}={}){
       else if(visibleRange)chart.timeScale().setVisibleLogicalRange(visibleRange);
       previousKey=key;previousSeriesKey=seriesKey;
     }
+    const rawMarkers=Array.isArray(stock.confluenceMarkers)?stock.confluenceMarkers:[];
+    if(rawMarkers.length&&bars.length){
+      const tfMs=tf*60000;
+      const mapped=[];
+      for(const m of rawMarkers){
+        const snappedMs=Math.floor(m.time/tfMs)*tfMs;
+        const t=chartTime(snappedMs);
+        const signalBar=bars.find(b=>b.time>=t)||bars.at(-1);
+        const isBull=m.side==='BULL'||m.side==='bullish';
+        mapped.push({time:signalBar.time,position:isBull?'belowBar':'aboveBar',color:'#facc15',shape:isBull?'arrowUp':'arrowDown',text:'4/4'});
+        const afterBars=bars.filter(b=>b.time>signalBar.time);
+        if(afterBars.length&&signalBar.close>0){
+          let peakBar=afterBars[0];
+          for(const b of afterBars){
+            if(isBull?b.high>peakBar.high:b.low<peakBar.low)peakBar=b;
+          }
+          const extreme=isBull?peakBar.high:peakBar.low;
+          const movePct=((extreme-signalBar.close)/signalBar.close)*100;
+          if((isBull&&movePct>0)||(!isBull&&movePct<0)){
+            mapped.push({
+              time:peakBar.time,
+              position:isBull?'aboveBar':'belowBar',
+              color:'#ffffff',
+              shape:'circle',
+              text:`MAX Move : ${movePct>0?'+':''}${movePct.toFixed(2)}%`,
+            });
+          }
+        }
+      }
+      mapped.sort((a,b)=>a.time-b.time);
+      seriesMarkers.setMarkers(mapped);
+    }else{seriesMarkers.setMarkers([]);}
     const chain=stock.derivatives?.optionChains?.find(c=>c.available&&c.expiry===options.oiExpiry),optionLevels=options.showOptionOI&&chain?[...chain.putSupportStrikes.map(price=>({price,side:'put',label:'PUT OI '+chain.expiry})),...chain.callResistanceStrikes.map(price=>({price,side:'call',label:'CALL OI '+chain.expiry}))]:[];
-    setups.update(stock,bars,options.showZones!==false,optionLevels);indicators.update(raw,tf,options.indicators,options.asOf??Math.min(Date.now(),(stock.lastCandleAt??stock.bars.at(-1).time)+60000));for(const line of annotationLines)candles.removePriceLine(line);annotationLines=(options.annotations||[]).map(note=>candles.createPriceLine({price:note.price,color:'#b39450',lineWidth:1,lineStyle:LineStyle.Dashed,axisLabelVisible:false,title:''}));container.dataset.indicatorBars=String(indicators.data?.bars.length||0);container.dataset.indicatorVolumeAvailable=String(!!indicators.data?.volumeAvailable);container.dispatchEvent(new Event('orderbook-indicators'));container.dataset.optionOiLevels=String(optionLevels.length);
+    setups.update(stock,bars,options.showZones!==false,optionLevels,options.showLevels!==false);indicators.update(raw,tf,options.indicators,options.asOf??Math.min(Date.now(),(stock.lastCandleAt??stock.bars.at(-1).time)+60000));for(const line of annotationLines)candles.removePriceLine(line);annotationLines=(options.annotations||[]).map(note=>candles.createPriceLine({price:note.price,color:'#b39450',lineWidth:1,lineStyle:LineStyle.Dashed,axisLabelVisible:false,title:''}));
+    if(Number.isFinite(stock.pdh))annotationLines.push(candles.createPriceLine({price:stock.pdh,color:palette.red,lineWidth:1.5,lineStyle:LineStyle.Solid,axisLabelVisible:true,title:'PDH'}));
+    if(Number.isFinite(stock.pdl))annotationLines.push(candles.createPriceLine({price:stock.pdl,color:palette.green,lineWidth:1.5,lineStyle:LineStyle.Solid,axisLabelVisible:true,title:'PDL'}));container.dataset.indicatorBars=String(indicators.data?.bars.length||0);container.dataset.indicatorVolumeAvailable=String(!!indicators.data?.volumeAvailable);container.dispatchEvent(new Event('orderbook-indicators'));container.dataset.optionOiLevels=String(optionLevels.length);
     container.dataset.theme=palette.light?'light':'dark';container.dataset.background=palette.background;container.dataset.symbol=stock.symbol;container.dataset.timeframe=String(tf);container.dataset.candles=String(bars.length);container.dataset.engine='TradingView Lightweight Charts 5.3.0';
     container.dataset.orderBlocks=String(displayedOrderBlocks(stock).length);container.dataset.activeOrderBlock=stock.zone?stock.zone.low+'–'+stock.zone.high:'';container.setAttribute('aria-label',stock.symbol+' price chart'+(stock.zone?', '+stock.zone.direction+' order block '+number(stock.zone.low)+' to '+number(stock.zone.high):', no active order block'));container.removeAttribute('title');
   }

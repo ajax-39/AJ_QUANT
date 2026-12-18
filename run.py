@@ -134,116 +134,12 @@ def open_browser_when_ready(port):
     webbrowser.open(f"http://localhost:{port}")
 
 
-def find_ngrok():
-    ng = shutil.which("ngrok")
-    if ng:
-        return ng
-    local = os.environ.get("LOCALAPPDATA", "")
-    for p in (
-        Path(local) / "Microsoft" / "WinGet" / "Links" / "ngrok.exe",
-        Path(local) / "Microsoft" / "WindowsApps" / "ngrok.exe",
-        Path(r"C:\Program Files\ngrok\ngrok.exe"),
-        Path(r"C:\ProgramData\chocolatey\bin\ngrok.exe"),
-    ):
-        if p.exists():
-            return str(p)
-    return None
-
-
-def start_share_listener(port):
-    ng = find_ngrok()
-    if not ng:
-        print("  Share link  ngrok not installed (winget install Ngrok.Ngrok)", flush=True)
-        return None
-
-    state = {"proc": None, "stopped": False, "lock": threading.Lock()}
-    print("  Share link  Press 's' in this terminal anytime to generate/stop an ngrok link", flush=True)
-
-    def _stop_ngrok():
-        proc = state["proc"]
-        state["proc"] = None
-        if proc:
-            try:
-                proc.terminate()
-                proc.wait(timeout=4)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-
-    def _start_ngrok():
-        print("  Share link  starting ngrok...", flush=True)
-        proc = subprocess.Popen(
-            [ng, "http", f"http://127.0.0.1:{port}", "--log=stdout"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        state["proc"] = proc
-        url = None
-        for _ in range(30):
-            if state["stopped"] or proc.poll() is not None:
-                break
-            try:
-                with urllib.request.urlopen("http://127.0.0.1:4040/api/tunnels", timeout=1.5) as r:
-                    data = json.loads(r.read())
-                    for t in data.get("tunnels", []):
-                        pub = t.get("public_url", "")
-                        if pub.startswith("https://"):
-                            url = pub
-                            break
-                    if url:
-                        break
-            except Exception:
-                pass
-            time.sleep(0.4)
-        if url:
-            print(f"\n  Share link  {url}  (press 's' to stop)\n", flush=True)
-        else:
-            _stop_ngrok()
-            print("  Share link  failed to start ngrok (check authtoken / existing ngrok session)", flush=True)
-
-    def _toggle():
-        with state["lock"]:
-            if state["stopped"]:
-                return
-            if state["proc"] and state["proc"].poll() is None:
-                _stop_ngrok()
-                print("\n  Share link  stopped. (press 's' to generate a new link)\n", flush=True)
-            else:
-                _start_ngrok()
-
-    def _key_loop():
-        if os.name == "nt":
-            import msvcrt
-            while not state["stopped"]:
-                if msvcrt.kbhit():
-                    ch = msvcrt.getwch()
-                    if ch in ("s", "S"):
-                        _toggle()
-                time.sleep(0.1)
-        else:
-            while not state["stopped"]:
-                try:
-                    line = sys.stdin.readline()
-                    if not line:
-                        break
-                    if line.strip().lower() == "s":
-                        _toggle()
-                except Exception:
-                    break
-
-    threading.Thread(target=_key_loop, daemon=True).start()
-    return state
-
-
 # ── main ─────────────────────────────────────────────────────────────────────
 
 def main():
     ap = argparse.ArgumentParser(description="Orderbook Launcher")
     ap.add_argument("--skip-tests", action="store_true")
     ap.add_argument("--no-browser", action="store_true")
-    ap.add_argument("--no-share",   action="store_true")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     args = ap.parse_args()
 
@@ -272,28 +168,18 @@ def main():
     env = os.environ.copy()
     if args.port != DEFAULT_PORT:
         env["PORT"] = str(args.port)
-    if not args.no_share:
-        env["ORDERBOOK_TUNNEL_SHARE"] = "1"
 
     server = subprocess.Popen(["node", "--no-warnings", "server.mjs"], cwd=str(ROOT), env=env)
-    cf     = None if args.no_share else start_share_listener(args.port)
 
     try:
         sys.exit(server.wait())
     except KeyboardInterrupt:
         print("\n  Stopping...", flush=True)
-        if isinstance(cf, dict):
-            cf["stopped"] = True
-            cf_proc = cf.get("proc")
-        else:
-            cf_proc = cf
-        for p in (cf_proc, server):
-            if p:
-                p.terminate()
-        for p in (cf_proc, server):
-            if p:
-                try:    p.wait(timeout=5)
-                except: p.kill()
+        server.terminate()
+        try:
+            server.wait(timeout=5)
+        except Exception:
+            server.kill()
         sys.exit(0)
 
 
