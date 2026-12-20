@@ -39,6 +39,8 @@ const state = {
   chartShowOB: false,
   chartShowSR: false,
   popupSummary: null,
+  confluenceMinEngines: 4,
+  confluenceFilter: "none",
   confluence4Data: null,
   backtestData: null,
   backtestSubTab: "signals",
@@ -181,7 +183,7 @@ async function loadSession(date) {
   await Promise.all([
     loadCurrentViewData(),
     apiJson(
-      `/api/replay/cross-engine-confluence?date=${encodeURIComponent(date)}&topN=10&step=1&minEngines=4&onlyHits=1`,
+      `/api/replay/cross-engine-confluence?date=${encodeURIComponent(date)}&topN=10&step=1&minEngines=${state.confluenceMinEngines}&onlyHits=1`,
     )
       .then((res) => {
         state.confluence4Data = res;
@@ -246,7 +248,10 @@ function renderBoardColumn(rows, side, total) {
     <div class="rl-card">
       <div class="rl-card-head ${isBull ? "bull" : "bear"}">
         <span>${isBull ? "▲ Bullish Leaders" : "▼ Bearish Leaders"}</span>
-        <span class="rl-badge">Showing ${rows.length} of ${total}</span>
+        <div class="rl-group">
+          <span class="rl-badge">Showing ${rows.length} of ${total}</span>
+          <button type="button" class="rl-btn" data-copy-table="board-${side}" style="padding:2px 7px;font-size:11px" title="Copy ${side} symbols for TradingView">📋 Copy</button>
+        </div>
       </div>
       <div class="rl-table-wrap">
         <table class="rl-table">
@@ -298,7 +303,10 @@ function renderCrossEngineView() {
     <div class="rl-card">
       <div class="rl-card-head">
         <span>Multi-Engine Confluence (Top ${data.topN} Agreement @ ${data.hhmm || "—"})</span>
-        <span class="rl-badge good">${conf.length} Confluence Stocks</span>
+        <div class="rl-group">
+          <span class="rl-badge good">${conf.length} Confluence Stocks</span>
+          <button type="button" class="rl-btn" data-copy-table="cross" style="padding:2px 7px;font-size:11px" title="Copy symbols for TradingView">📋 Copy</button>
+        </div>
       </div>
       <div class="rl-table-wrap">
         <table class="rl-table">
@@ -472,6 +480,10 @@ function renderStockSummaryCard() {
         </div>
 
         <div class="rl-table-wrap">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 2px 6px">
+            <span class="rl-label">Top-10 Engine Entries (${entries.length})</span>
+            <button type="button" class="rl-btn" data-copy-table="summary-entries" style="padding:2px 7px;font-size:11px" title="Copy symbol">📋 Copy</button>
+          </div>
           <table class="rl-table">
             <thead>
               <tr>
@@ -531,23 +543,46 @@ function renderStockSummaryCard() {
   `;
 }
 
+function filterConfluenceList(list) {
+  if (state.confluenceFilter === "pdhl-only") {
+    return (list || []).filter((st) => st.pdhlBreakoutTimeIst != null);
+  }
+  return list || [];
+}
+
 function renderConfluence4Card() {
   const cData = state.confluence4Data;
   if (!cData) return "";
-  const intervals = cData.intervals || [];
-  const renderSidePills = (list, side) => {
+  const rawIntervals = cData.intervals || [];
+  const filterMode = state.confluenceFilter || "none";
+  const intervals =
+    filterMode === "pdhl-only"
+      ? rawIntervals
+          .map((row) => ({
+            ...row,
+            bullish: filterConfluenceList(row.bullish),
+            bearish: filterConfluenceList(row.bearish),
+          }))
+          .filter((row) => row.bullish.length || row.bearish.length)
+      : rawIntervals;
+  const lvl = cData.minEngines || state.confluenceMinEngines || 4;
+  const bullCount = new Set(intervals.flatMap((iv) => (iv.bullish || []).map((s) => s.symbol))).size;
+  const bearCount = new Set(intervals.flatMap((iv) => (iv.bearish || []).map((s) => s.symbol))).size;
+  const renderSidePills = (list, side, arrivalTimeIst) => {
     if (!list.length) return `<span class="rl-muted">—</span>`;
     return `<div class="rl-chip-row">${list
       .map((st) => {
-        const ranksStr = ENGINES.map((e) => `#${st.ranks[e]}`).join(" · ");
+        const ranksStr = ENGINES.filter((e) => st.ranks?.[e] != null).map((e) => `${ENGINE_LABELS[e]} #${st.ranks[e]}`).join(" | ");
         const cls = side === "BULL" ? "rl-pos" : "rl-neg";
-        const maxVal = st.maxMovePct != null ? Number(st.maxMovePct) : null;
-        const maxCls = maxVal > 0 ? "rl-pos" : maxVal < 0 ? "rl-neg" : "rl-muted";
-        const maxStr = maxVal != null ? `<span class="${maxCls}">MAX Move ${maxVal > 0 ? "+" : ""}${maxVal.toFixed(2)}%</span>` : "";
-        return `<button type="button" class="rl-chip" data-conf-sym="${st.symbol}" title="${ENGINES.map((e) => `${ENGINE_LABELS[e]}: #${st.ranks[e]}`).join(" | ")} | Entry: ${st.price} — Click for Chart">
-          <b class="${cls}">${st.symbol}</b>
-          <span class="rl-muted" style="font-size:11px">(${ranksStr})</span>
-          ${maxStr}
+        let extra = "";
+        if (filterMode === "pdhl-only" || filterMode === "pdhl-all") {
+          const breakoutStr = st.pdhlBreakoutTimeIst
+            ? `<span class="${cls}">${st.pdhlBreakoutTimeIst}</span>`
+            : `<span class="rl-muted">⏳ Pending</span>`;
+          extra = ` <span class="rl-muted" style="font-size:11px">(${arrivalTimeIst} → ${breakoutStr})</span>`;
+        }
+        return `<button type="button" class="rl-chip" data-conf-sym="${st.symbol}" title="${ranksStr ? ranksStr + " | " : ""}Entry: ${st.price} — Click for Chart">
+          <b class="${cls}">${st.symbol}</b>${extra}
         </button>`;
       })
       .join("")}</div>`;
@@ -555,8 +590,16 @@ function renderConfluence4Card() {
   return `
     <div class="rl-card" style="border-color:rgba(34,197,94,0.4)">
       <div class="rl-card-head">
-        <span>4/4 Engine Confluence — Top 10 in All 4 Engines (Every 5m)</span>
+        <span>${lvl}/4 Engine Confluence — Top 10 in ${lvl === 4 ? "All 4" : `${lvl}+`} Engines (Every 1m)</span>
         <div class="rl-group">
+          <select id="rl-conf-level-card" class="rl-select" style="padding:2px 6px;font-size:12px">
+            ${[4, 3, 2, 1].map((n) => `<option value="${n}" ${lvl === n ? "selected" : ""}>${n}/4</option>`).join("")}
+          </select>
+          <select id="rl-conf-filter-card" class="rl-select" style="padding:2px 6px;font-size:12px" title="Filter confluence stocks by PDH/PDL 5m close breakout (≤ 1:00 PM IST)">
+            <option value="none" ${filterMode === "none" ? "selected" : ""}>No Filter (Names Only)</option>
+            <option value="pdhl-only" ${filterMode === "pdhl-only" ? "selected" : ""}>PDHL Filter (Breakout ≤ 1PM)</option>
+            <option value="pdhl-all" ${filterMode === "pdhl-all" ? "selected" : ""}>PDHL Filter (Breakout ≤ 1PM + Pending)</option>
+          </select>
           <span class="rl-badge good">${intervals.length} intervals</span>
           <button id="rl-tl-conf4-close" class="rl-btn">Close</button>
         </div>
@@ -566,8 +609,18 @@ function renderConfluence4Card() {
           <thead>
             <tr>
               <th>Time (IST)</th>
-              <th class="rl-pos">▲ Bullish 4/4 (Top 10 in All 4)</th>
-              <th class="rl-neg">▼ Bearish 4/4 (Top 10 in All 4)</th>
+              <th class="rl-pos">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                  <span>▲ Bullish ${lvl}/4 (${bullCount})</span>
+                  <button type="button" class="rl-btn" data-conf4-copy="bullish" style="padding:2px 7px;font-size:11px" title="Copy Bullish ${lvl}/4 symbols for TradingView">📋 Copy</button>
+                </div>
+              </th>
+              <th class="rl-neg">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                  <span>▼ Bearish ${lvl}/4 (${bearCount})</span>
+                  <button type="button" class="rl-btn" data-conf4-copy="bearish" style="padding:2px 7px;font-size:11px" title="Copy Bearish ${lvl}/4 symbols for TradingView">📋 Copy</button>
+                </div>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -578,12 +631,12 @@ function renderConfluence4Card() {
                       (row) => `
                 <tr>
                   <td><b>${row.timeIst}</b></td>
-                  <td style="white-space:normal">${renderSidePills(row.bullish, "BULL")}</td>
-                  <td style="white-space:normal">${renderSidePills(row.bearish, "BEAR")}</td>
+                  <td style="white-space:normal">${renderSidePills(row.bullish, "BULL", row.timeIst)}</td>
+                  <td style="white-space:normal">${renderSidePills(row.bearish, "BEAR", row.timeIst)}</td>
                 </tr>`,
                     )
                     .join("")
-                : `<tr><td colspan="3" class="rl-empty">No 5-minute intervals found for ${cData.date}.</td></tr>`
+                : `<tr><td colspan="3" class="rl-empty">No matching confluence intervals found for ${cData.date}.</td></tr>`
             }
           </tbody>
         </table>
@@ -607,7 +660,10 @@ function renderTimelineView() {
           <div id="rl-tl-suggest" class="rl-suggest" hidden></div>
         </div>
         <button id="rl-tl-summary-btn" class="rl-btn primary">Generate Summary</button>
-        <button id="rl-tl-conf4-btn" class="rl-btn">Run 4/4 Confluence</button>
+        <select id="rl-conf-level" class="rl-select">
+          ${[4, 3, 2, 1].map((n) => `<option value="${n}" ${state.confluenceMinEngines === n ? "selected" : ""}>${n}/4 Confluence</option>`).join("")}
+        </select>
+        <button id="rl-tl-conf4-btn" class="rl-btn">Run ${state.confluenceMinEngines}/4 Confluence</button>
         <span class="rl-label">Engines:</span>
         <div class="rl-chip-row">
           ${ENGINES.map(
@@ -656,7 +712,10 @@ function renderTimelineView() {
     <div class="rl-card">
       <div class="rl-card-head">
         <span>${state.timelineSymbol || "—"} — Cross-Engine Timeline (${state.stepMinutes}m · ${isSimp ? "Simplified" : "Detailed"})</span>
-        <span class="rl-badge">${rows.length} intervals</span>
+        <div class="rl-group">
+          <span class="rl-badge">${rows.length} intervals</span>
+          <button type="button" class="rl-btn" data-copy-table="timeline" style="padding:2px 7px;font-size:11px" title="Copy symbol">📋 Copy</button>
+        </div>
       </div>
       <div class="rl-table-wrap">
         <table class="rl-table">
@@ -798,6 +857,16 @@ function renderBacktestView() {
       </div>
 
       <div class="rl-card">
+        <div class="rl-card-head">
+          <span>${
+            state.backtestSubTab === "signals"
+              ? `Signals (${(bt.signals || []).length})`
+              : state.backtestSubTab === "persistence"
+                ? `Persistence (${(bt.persistence || []).length})`
+                : `Rapid Movers (${(bt.rapidMovers || []).length})`
+          }</span>
+          <button type="button" class="rl-btn" data-copy-table="bt-${state.backtestSubTab}" style="padding:2px 7px;font-size:11px" title="Copy symbols for TradingView">📋 Copy</button>
+        </div>
         <div class="rl-table-wrap">
           ${
             state.backtestSubTab === "signals"
@@ -1242,24 +1311,78 @@ function bindEvents(root) {
   );
 
   // Timeline controls
-  root.querySelector("#rl-tl-conf4-btn")?.addEventListener("click", async () => {
+  const runConfluence = async (minEngines = state.confluenceMinEngines) => {
     if (!state.selectedDate) return;
+    state.confluenceMinEngines = Number(minEngines) || 4;
     try {
-      state.notice = "Scanning 4/4 Confluence (1m)...";
+      state.notice = `Scanning ${state.confluenceMinEngines}/4 Confluence (1m)...`;
       render();
       state.confluence4Data = await apiJson(
-        `/api/replay/cross-engine-confluence?date=${encodeURIComponent(state.selectedDate)}&topN=10&step=1&minEngines=4&onlyHits=1`,
+        `/api/replay/cross-engine-confluence?date=${encodeURIComponent(state.selectedDate)}&topN=10&step=1&minEngines=${state.confluenceMinEngines}&onlyHits=1`,
       );
       state.notice = "";
     } catch (err) {
       state.notice = err.message;
     }
     render();
+  };
+  root.querySelector("#rl-conf-level")?.addEventListener("change", (e) => {
+    runConfluence(e.target.value);
+  });
+  root.querySelector("#rl-conf-level-card")?.addEventListener("change", (e) => {
+    runConfluence(e.target.value);
+  });
+  root.querySelector("#rl-tl-conf4-btn")?.addEventListener("click", () => runConfluence());
+  root.querySelectorAll("[data-copy-table]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const kind = btn.dataset.copyTable;
+      let syms = [];
+      if (kind === "board-BULL") syms = (state.boardData?.bullish || []).map((r) => r.symbol);
+      else if (kind === "board-BEAR") syms = (state.boardData?.bearish || []).map((r) => r.symbol);
+      else if (kind === "cross") syms = (state.crossData?.confluence || []).map((c) => c.symbol);
+      else if (kind === "summary-entries") syms = state.summaryData?.symbol ? [state.summaryData.symbol] : [];
+      else if (kind === "timeline") syms = state.timelineSymbol ? [state.timelineSymbol] : [];
+      else if (kind === "bt-signals") syms = (state.backtestData?.signals || []).map((x) => x.symbol);
+      else if (kind === "bt-persistence") syms = (state.backtestData?.persistence || []).map((p) => p.symbol);
+      else if (kind === "bt-surge") syms = (state.backtestData?.rapidMovers || []).map((m) => m.symbol);
+      const unique = [...new Set(syms.filter(Boolean))];
+      if (!unique.length) {
+        state.notice = "No symbols to copy.";
+        render();
+        return;
+      }
+      navigator.clipboard?.writeText(unique.join(",")).catch(() => {});
+      state.notice = `Copied ${unique.length} symbols: ${unique.join(",")}`;
+      render();
+    }),
+  );
+  root.querySelector("#rl-conf-filter-card")?.addEventListener("change", (e) => {
+    state.confluenceFilter = e.target.value || "none";
+    render();
   });
   root.querySelector("#rl-tl-conf4-close")?.addEventListener("click", () => {
     state.confluence4Data = null;
     render();
   });
+  root.querySelectorAll("[data-conf4-copy]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const side = btn.dataset.conf4Copy;
+      const intervals = state.confluence4Data?.intervals || [];
+      const syms = [
+        ...new Set(
+          intervals.flatMap((iv) => filterConfluenceList(iv[side] || []).map((st) => st.symbol)),
+        ),
+      ];
+      if (!syms.length) {
+        state.notice = `No ${side} 4/4 symbols to copy.`;
+        render();
+        return;
+      }
+      navigator.clipboard?.writeText(syms.join(",")).catch(() => {});
+      state.notice = `Copied ${syms.length} ${side} 4/4 symbols: ${syms.join(",")}`;
+      render();
+    }),
+  );
 
   // Timeline controls (typeahead stock search)
   const tlInput = root.querySelector("#rl-tl-symbol");

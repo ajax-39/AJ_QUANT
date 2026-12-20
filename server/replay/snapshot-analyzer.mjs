@@ -1,4 +1,8 @@
-import { ENGINES, ENGINE_METRICS } from "./snapshot-recorder.mjs";
+import { ENGINES, ENGINE_METRICS, formatIstAmPm } from "./snapshot-recorder.mjs";
+import { aggregateBars } from "../../public/assets/engine.js";
+import { minuteOfDay } from "../../public/assets/exchange-calendar.js";
+
+export const PDHL_CUTOFF_MINUTE = 780; // 1:00 PM IST (13:00)
 
 function round(val, digits = 2) {
   if (val == null || !Number.isFinite(Number(val))) return null;
@@ -302,12 +306,45 @@ export class SnapshotAnalyzer {
     };
   }
 
-  getConfluenceTimeline({ date, topN = 10, stepMinutes = 5, minEngines = 4, onlyHits = false, marketBarsBySymbol = null }) {
+  getConfluenceTimeline({ date, topN = 10, stepMinutes = 5, minEngines = 4, onlyHits = false, marketBarsBySymbol = null, dailyLevelsBySymbol = null }) {
     const dateData = this.recorder.loadDate(date);
     const limit = Number(topN) > 0 ? Number(topN) : 10;
     const step = Number(stepMinutes) >= 1 ? Number(stepMinutes) : 5;
-    const reqEngines = Math.max(2, Math.min(4, Number(minEngines) || 4));
+    const reqEngines = Math.max(1, Math.min(4, Number(minEngines) || 4));
     const snapPriceSeries = buildPriceSeries(dateData);
+
+    // Precompute completed 5m PDH/PDL breakout times per symbol
+    const pdhlBySymbol = new Map();
+    if (dailyLevelsBySymbol && marketBarsBySymbol) {
+      for (const [sym, mBars] of marketBarsBySymbol.entries()) {
+        const lvl = dailyLevelsBySymbol.get?.(sym);
+        if (!lvl || !Array.isArray(mBars) || !mBars.length) continue;
+        const lastBar = mBars[mBars.length - 1];
+        const lastMinuteEnd = lastBar.time + 60000;
+        const completed5m = aggregateBars(mBars, 5).filter((b) => b.time + 5 * 60000 <= lastMinuteEnd);
+        let pdhBreakoutTs = null;
+        let pdlBreakoutTs = null;
+        for (const b of completed5m) {
+          const closeTs = b.time + 5 * 60000;
+          if (minuteOfDay(closeTs) > PDHL_CUTOFF_MINUTE) break;
+          if (pdhBreakoutTs == null && lvl.pdh != null && b.close > lvl.pdh) {
+            pdhBreakoutTs = closeTs;
+          }
+          if (pdlBreakoutTs == null && lvl.pdl != null && b.close < lvl.pdl) {
+            pdlBreakoutTs = closeTs;
+          }
+          if (pdhBreakoutTs != null && pdlBreakoutTs != null) break;
+        }
+        pdhlBySymbol.set(sym, {
+          pdh: lvl.pdh ?? null,
+          pdl: lvl.pdl ?? null,
+          pdhBreakoutTs,
+          pdhBreakoutTimeIst: pdhBreakoutTs != null ? formatIstAmPm(pdhBreakoutTs) : null,
+          pdlBreakoutTs,
+          pdlBreakoutTimeIst: pdlBreakoutTs != null ? formatIstAmPm(pdlBreakoutTs) : null,
+        });
+      }
+    }
 
     // Index each engine's snapshots by hhmm
     const tsSet = new Map(); // hhmm -> { ts, hhmm, timeIst }
@@ -403,6 +440,13 @@ export class SnapshotAnalyzer {
             }
             entry.maxMovePct = round(maxMovePct, 2);
             entry.eodReturnPct = eodReturnPct;
+            const pdhl = pdhlBySymbol.get(entry.symbol);
+            if (pdhl) {
+              entry.pdh = pdhl.pdh;
+              entry.pdl = pdhl.pdl;
+              entry.pdhlBreakoutTs = side === "BULL" ? pdhl.pdhBreakoutTs : pdhl.pdlBreakoutTs;
+              entry.pdhlBreakoutTimeIst = side === "BULL" ? pdhl.pdhBreakoutTimeIst : pdhl.pdlBreakoutTimeIst;
+            }
             seen.add(entry.symbol);
             matched.push(entry);
           }

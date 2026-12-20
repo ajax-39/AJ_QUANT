@@ -125,7 +125,14 @@ export function createReplayApi({
         const minEngines = Number(url.searchParams.get("minEngines") || 4);
         const onlyHits = url.searchParams.get("onlyHits") === "1";
         let marketBarsBySymbol = null;
-        const snap = market?.snapshot?.();
+        let snap = market?.snapshot?.();
+        if (!snap || snap.sessionDate !== date) {
+          try {
+            snap = await market?.historical?.get?.(date);
+          } catch {
+            snap = null;
+          }
+        }
         if (snap && snap.sessionDate === date && Array.isArray(snap.stocks)) {
           marketBarsBySymbol = new Map();
           for (const s of snap.stocks) {
@@ -134,10 +141,41 @@ export function createReplayApi({
             }
           }
         }
+        let dailyLevelsBySymbol = null;
+        try {
+          const mlEngine = engines?.get?.("market-lab");
+          if (mlEngine) {
+            dailyLevelsBySymbol =
+              mlEngine.dailyCache?.get(date) || (await mlEngine._getDailyContext?.(date)) || null;
+          }
+          if ((!dailyLevelsBySymbol || !dailyLevelsBySymbol.size) && market?.historical) {
+            const prevDates = (await market.historical.list()).filter((d) => d < date);
+            if (prevDates.length) {
+              const prevSnap = await market.historical.get(prevDates[0]);
+              dailyLevelsBySymbol = new Map();
+              for (const s of prevSnap?.stocks || []) {
+                if (!s?.symbol || !Array.isArray(s.bars) || !s.bars.length) continue;
+                const hi = Math.max(...s.bars.map((b) => b.high));
+                const lo = Math.min(...s.bars.map((b) => b.low));
+                dailyLevelsBySymbol.set(s.symbol.toUpperCase(), { pdh: hi, pdl: lo });
+              }
+            }
+          }
+        } catch {
+          // Historical PDH/PDL optional
+        }
         await sendJson(
           req,
           res,
-          analyzer.getConfluenceTimeline({ date, topN, stepMinutes, minEngines, onlyHits, marketBarsBySymbol }),
+          analyzer.getConfluenceTimeline({
+            date,
+            topN,
+            stepMinutes,
+            minEngines,
+            onlyHits,
+            marketBarsBySymbol,
+            dailyLevelsBySymbol,
+          }),
         );
         return true;
       }
@@ -212,7 +250,7 @@ export function createReplayApi({
         try {
           const mlEngine = engines?.get?.("market-lab");
           if (mlEngine) {
-            const dailyMap = mlEngine.dailyCache?.get(date) || (await mlEngine._getDailyLevels?.(date));
+            const dailyMap = mlEngine.dailyCache?.get(date) || (await mlEngine._getDailyContext?.(date));
             const lvl = dailyMap?.get(symbol);
             if (lvl) {
               summary.pdh = lvl.pdh ?? null;

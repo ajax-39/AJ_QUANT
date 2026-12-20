@@ -4,6 +4,8 @@ import {marketFetchPlan} from '../server/fetch-policy.mjs';import {MarketService
 import {marketPollDelay} from '../public/assets/refresh-policy.js';
 import {nextPreopenRefresh} from '../public/assets/exchange-calendar.js';
 import {HomeConfluenceTracker} from '../server/replay/home-confluence-tracker.mjs';
+import {SnapshotRecorder} from '../server/replay/snapshot-recorder.mjs';
+import {SnapshotAnalyzer} from '../server/replay/snapshot-analyzer.mjs';
 import {BoardService} from '../server/board-service.mjs';
 import {importMarketData} from '../public/assets/engine.js';
 const at=value=>Date.parse(value+'+05:30');
@@ -226,4 +228,79 @@ test('MarketService retries missing opening candles up to 3 times when liveFeed 
   assert.equal(calls,3);
   now+=130000;
   assert.equal(service.status().fetchPolicy.shouldFetch,false);
+});
+
+test('SnapshotRecorder auto-record window only runs on trading weekdays, skipping weekends and NSE holidays',()=>{
+  const recorder=new SnapshotRecorder({snapshotsDir:os.tmpdir(),configPath:path.join(os.tmpdir(),'nonexistent-replay-cfg.json')});
+  const cfg={autoRecord:true,startHour:9,startMinute:15,endHour:12,endMinute:0};
+  assert.equal(recorder.isWithinWindow(at('2026-12-18T09:30:00'),cfg),true);
+  assert.equal(recorder.isWithinWindow(at('2026-12-19T09:30:00'),cfg),false); // Saturday
+  assert.equal(recorder.isWithinWindow(at('2026-12-20T09:30:00'),cfg),false); // Sunday
+  assert.equal(recorder.isWithinWindow(at('2026-12-25T09:30:00'),cfg),false); // Christmas holiday
+});
+
+test('getConfluenceTimeline supports 1/4..4/4 levels and records PDH/PDL breakouts only on completed 5m candles',()=>{
+  const stubRecorder={
+    loadDate:()=>({
+      orderblock:[{ts:at('2026-12-18T09:15:00'),hhmm:'09:15',timeIst:'09:15 AM',stocks:[
+        {symbol:'BULLOK',side:'BULL',rank:1,price:105},
+        {symbol:'BULLRUN',side:'BULL',rank:2,price:101},
+        {symbol:'BEAROK',side:'BEAR',rank:1,price:95},
+      ]}],
+      tredye:[],
+      blockradar:[],
+      'market-lab':[],
+    }),
+  };
+  const analyzer=new SnapshotAnalyzer(stubRecorder);
+  // 09:15-09:19 (completed because 09:20 exists) + 09:20-09:22 (running, must NOT count)
+  const bars=(closes)=>closes.map((c,i)=>({time:at('2026-12-18T09:15:00')+i*60000,open:c,high:c+1,low:c-1,close:c,volume:10}));
+  const marketBarsBySymbol=new Map([
+    ['BULLOK',bars([100,101,102,103,106, 106])], // 09:15-09:19 closes at 106 > 105 PDH -> confirmed 09:20 AM
+    ['BULLRUN',bars([100,100,100,100,100, 109])], // running 09:20 candle at 109 > 105, NOT completed -> null
+    ['BEAROK',bars([100,99,98,97,94, 94])], // 09:15-09:19 closes at 94 < 95 PDL -> confirmed 09:20 AM
+  ]);
+  const dailyLevelsBySymbol=new Map([
+    ['BULLOK',{pdh:105,pdl:95}],
+    ['BULLRUN',{pdh:105,pdl:95}],
+    ['BEAROK',{pdh:105,pdl:95}],
+  ]);
+  const res=analyzer.getConfluenceTimeline({date:'2026-12-18',topN:10,stepMinutes:1,minEngines:1,onlyHits:true,marketBarsBySymbol,dailyLevelsBySymbol});
+  assert.equal(res.minEngines,1);
+  assert.equal(res.intervals.length,1);
+  const iv=res.intervals[0];
+  assert.equal(iv.bullish.find(s=>s.symbol==='BULLOK').pdhlBreakoutTimeIst,'09:20 AM');
+  assert.equal(iv.bullish.find(s=>s.symbol==='BULLRUN').pdhlBreakoutTimeIst,null);
+  assert.equal(iv.bearish.find(s=>s.symbol==='BEAROK').pdhlBreakoutTimeIst,'09:20 AM');
+});
+
+test('PDHL breakout ignores any completed 5m candle closing after 1:00 PM IST',()=>{
+  const stubRecorder={
+    loadDate:()=>({
+      orderblock:[{ts:at('2026-12-18T09:15:00'),hhmm:'09:15',timeIst:'09:15 AM',stocks:[
+        {symbol:'AT1PM',side:'BULL',rank:1,price:100},
+        {symbol:'AFTER1PM',side:'BULL',rank:2,price:100},
+      ]}],
+      tredye:[],
+      blockradar:[],
+      'market-lab':[],
+    }),
+  };
+  const analyzer=new SnapshotAnalyzer(stubRecorder);
+  // 12:55-12:59 closes at 13:00 (1:00 PM) -> allowed; 13:00-13:04 closes at 13:05 (1:05 PM) -> ignored
+  const makeBars=(breakAt)=>{
+    const start=at('2026-12-18T12:55:00');
+    return Array.from({length:12},(_,i)=>({time:start+i*60000,open:100,high:101,low:99,close:i===breakAt?106:100,volume:10}));
+  };
+  const marketBarsBySymbol=new Map([
+    ['AT1PM',makeBars(4)],     // 12:59 close = 106 -> 5m close at 01:00 PM
+    ['AFTER1PM',makeBars(9)],  // 13:04 close = 106 -> 5m close at 01:05 PM
+  ]);
+  const dailyLevelsBySymbol=new Map([
+    ['AT1PM',{pdh:105,pdl:95}],
+    ['AFTER1PM',{pdh:105,pdl:95}],
+  ]);
+  const res=analyzer.getConfluenceTimeline({date:'2026-12-18',topN:10,stepMinutes:1,minEngines:1,onlyHits:true,marketBarsBySymbol,dailyLevelsBySymbol});
+  assert.equal(res.intervals[0].bullish.find(s=>s.symbol==='AT1PM').pdhlBreakoutTimeIst,'01:00 PM');
+  assert.equal(res.intervals[0].bullish.find(s=>s.symbol==='AFTER1PM').pdhlBreakoutTimeIst,null);
 });

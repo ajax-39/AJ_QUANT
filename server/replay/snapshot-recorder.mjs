@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { exchangeSession, istDate } from "../../public/assets/exchange-calendar.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "../..");
@@ -23,7 +24,7 @@ export const DEFAULT_CONFIG = {
   startMinute: 15,
   endHour: 12,
   endMinute: 0,
-  retentionDays: 60,
+  retentionDays: 365,
 };
 
 /**
@@ -330,6 +331,7 @@ export class SnapshotRecorder {
   }
 
   isWithinWindow(ts, cfg = this.getConfig()) {
+    if (!exchangeSession(istDate(ts)).trading) return false;
     const mins = istMinuteOfDay(ts);
     const startMins = (cfg.startHour ?? 9) * 60 + (cfg.startMinute ?? 15);
     const endMins = (cfg.endHour ?? 12) * 60 + (cfg.endMinute ?? 0);

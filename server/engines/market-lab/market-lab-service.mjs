@@ -121,7 +121,7 @@ export class MarketLabService {
       }
     }
     this.dailyCache.set(sessionDate, bySymbol);
-    while (this.dailyCache.size > 3) {
+    while (this.dailyCache.size > 365) {
       this.dailyCache.delete(this.dailyCache.keys().next().value);
     }
     return bySymbol;
