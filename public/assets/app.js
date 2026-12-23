@@ -173,6 +173,10 @@ const headings = {
     "Less noise. More focus. Your shortlist in one place.",
   ],
   journal: ["Trading journal", "Record the setup. Review the process."],
+  alerts: [
+    "Engine Alerts",
+    "5-minute multi-engine filter signals (BUY / SELL & Pre-Alerts) matching AJAX_Engine_Filter.",
+  ],
 };
 
 function toast(message) {

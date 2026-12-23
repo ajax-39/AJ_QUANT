@@ -43,6 +43,30 @@ function assertValidDate(date) {
   return d;
 }
 
+async function loadReplaySessionSnapshot(market, date) {
+  const liveSnap = market?.snapshot?.();
+  if (liveSnap && liveSnap.sessionDate === date && Array.isArray(liveSnap.stocks)) {
+    return liveSnap;
+  }
+  try {
+    const histSnap = await market?.historical?.get?.(date);
+    if (histSnap && Array.isArray(histSnap.stocks) && histSnap.stocks.length) {
+      return histSnap;
+    }
+  } catch {
+    // Fall back to recorded session if historical cache is unavailable
+  }
+  try {
+    const recSnap = await market?.recorder?.replay?.(date);
+    if (recSnap && Array.isArray(recSnap.stocks) && recSnap.stocks.length) {
+      return recSnap;
+    }
+  } catch {
+    // Fall back to snapshot analyzer bars
+  }
+  return null;
+}
+
 /**
  * Isolated HTTP API handler for /api/replay/*
  * Powered by 1-minute 4-engine NDJSON snapshots (zero tick-by-tick overhead).
@@ -96,7 +120,7 @@ export function createReplayApi({
 
       if (req.method === "GET" && p === "/api/replay/checkpoint") {
         const date = assertValidDate(url.searchParams.get("date"));
-        const engine = url.searchParams.get("engine") || "orderblock";
+        const engine = url.searchParams.get("engine") || "all";
         const hhmm = url.searchParams.get("hhmm") || null;
         const index = url.searchParams.get("index");
         const stepMinutes = Number(url.searchParams.get("step") || 1);
@@ -118,21 +142,9 @@ export function createReplayApi({
         return true;
       }
 
-      if (req.method === "GET" && p === "/api/replay/cross-engine-confluence") {
-        const date = assertValidDate(url.searchParams.get("date"));
-        const topN = Number(url.searchParams.get("topN") || 10);
-        const stepMinutes = Number(url.searchParams.get("step") || 1);
-        const minEngines = Number(url.searchParams.get("minEngines") || 4);
-        const onlyHits = url.searchParams.get("onlyHits") === "1";
+      const loadDatePdhlContext = async (date) => {
         let marketBarsBySymbol = null;
-        let snap = market?.snapshot?.();
-        if (!snap || snap.sessionDate !== date) {
-          try {
-            snap = await market?.historical?.get?.(date);
-          } catch {
-            snap = null;
-          }
-        }
+        const snap = await loadReplaySessionSnapshot(market, date);
         if (snap && snap.sessionDate === date && Array.isArray(snap.stocks)) {
           marketBarsBySymbol = new Map();
           for (const s of snap.stocks) {
@@ -140,6 +152,32 @@ export function createReplayApi({
               marketBarsBySymbol.set(s.symbol, s.bars);
             }
           }
+        }
+        let obTimesBySymbol = null;
+        try {
+          const obEngine = engines?.get?.("orderblock");
+          if (obEngine && snap && Array.isArray(snap.stocks) && snap.stocks.length) {
+            const obBoard = await obEngine.board({ window: "day" }, snap);
+            obTimesBySymbol = new Map();
+            for (const st of obBoard?.stocks || []) {
+              if (!st?.symbol) continue;
+              const allZones = [...(st.zones || []), ...(st.zone ? [st.zone] : [])];
+              let bullObTs = null;
+              let bearObTs = null;
+              for (const z of allZones) {
+                const confirmed = z.confirmedTime ?? (z.formedTime ?? z.time) + 300000;
+                if (!Number.isFinite(confirmed)) continue;
+                if (z.direction === "bullish" && (bullObTs == null || confirmed < bullObTs)) {
+                  bullObTs = confirmed;
+                } else if (z.direction === "bearish" && (bearObTs == null || confirmed < bearObTs)) {
+                  bearObTs = confirmed;
+                }
+              }
+              obTimesBySymbol.set(st.symbol, { bullObTs, bearObTs });
+            }
+          }
+        } catch {
+          // OrderBlock confirmation times optional
         }
         let dailyLevelsBySymbol = null;
         try {
@@ -164,6 +202,16 @@ export function createReplayApi({
         } catch {
           // Historical PDH/PDL optional
         }
+        return { marketBarsBySymbol, dailyLevelsBySymbol, obTimesBySymbol };
+      };
+
+      if (req.method === "GET" && p === "/api/replay/cross-engine-confluence") {
+        const date = assertValidDate(url.searchParams.get("date"));
+        const topN = Number(url.searchParams.get("topN") || 10);
+        const stepMinutes = Number(url.searchParams.get("step") || 1);
+        const minEngines = Number(url.searchParams.get("minEngines") || 4);
+        const onlyHits = url.searchParams.get("onlyHits") === "1";
+        const { marketBarsBySymbol, dailyLevelsBySymbol } = await loadDatePdhlContext(date);
         await sendJson(
           req,
           res,
@@ -209,12 +257,14 @@ export function createReplayApi({
         let eodPrice = null;
         let eodTimeIst = null;
         let marketMatch = null;
-        const snap = market?.snapshot?.();
-        if (snap && snap.sessionDate === date && Array.isArray(snap.stocks)) {
-          marketMatch = snap.stocks.find((s) => s.symbol === symbol) || null;
-          if (marketMatch?.price > 0) {
-            eodPrice = marketMatch.price;
-            const lastBarTs = marketMatch.lastCandleAt || marketMatch.bars?.at?.(-1)?.time;
+        const targetSnap = await loadReplaySessionSnapshot(market, date);
+        if (targetSnap && Array.isArray(targetSnap.stocks)) {
+          marketMatch = targetSnap.stocks.find((s) => s.symbol === symbol) || null;
+          const lastBar = marketMatch?.bars?.at?.(-1);
+          const matchPrice = marketMatch?.price > 0 ? marketMatch.price : lastBar?.close;
+          if (matchPrice > 0) {
+            eodPrice = matchPrice;
+            const lastBarTs = marketMatch.lastCandleAt || lastBar?.time;
             if (lastBarTs) {
               const d = new Date(lastBarTs + 19800000);
               let h = d.getUTCHours();
@@ -228,14 +278,17 @@ export function createReplayApi({
         const summary = analyzer.getStockSummary({ date, symbol, slPct, eodPrice, eodTimeIst });
         if (marketMatch?.bars?.length) {
           summary.bars = marketMatch.bars;
-          summary.previousClose = marketMatch.previousClose;
-          summary.direction = marketMatch.direction;
+          if (marketMatch.previousClose != null) summary.previousClose = marketMatch.previousClose;
+          if (marketMatch.direction) summary.direction = marketMatch.direction;
           try {
             const obEngine = engines?.get?.("orderblock");
             if (obEngine) {
-              const obBoard = await obEngine.board({ window: "day" }, snap);
+              const obBoard = await obEngine.board({ window: "day" }, targetSnap);
               const obStock = (obBoard?.stocks || []).find((s) => s.symbol === symbol);
               if (obStock) {
+                if (!summary.direction && obStock.direction) {
+                  summary.direction = obStock.direction;
+                }
                 summary.orderblockStock = {
                   ...obStock,
                   bars: marketMatch.bars,
@@ -261,6 +314,26 @@ export function createReplayApi({
           // Historical PDH/PDL optional
         }
         await sendJson(req, res, summary);
+        return true;
+      }
+
+      if (req.method === "GET" && p === "/api/replay/day-top-entries") {
+        const date = assertValidDate(url.searchParams.get("date"));
+        const engine = url.searchParams.get("engine") || "all";
+        const topN = Number(url.searchParams.get("topN") || 5);
+        const { marketBarsBySymbol, dailyLevelsBySymbol, obTimesBySymbol } = await loadDatePdhlContext(date);
+        await sendJson(
+          req,
+          res,
+          analyzer.getDayTopEntries({
+            date,
+            engine,
+            topN,
+            dailyLevelsBySymbol,
+            marketBarsBySymbol,
+            obTimesBySymbol,
+          }),
+        );
         return true;
       }
 

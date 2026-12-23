@@ -104,7 +104,10 @@ export function createWorkspace({ getState, actions: A }) {
     journalPage = 1,
     journalSort = "date",
     homeSummaryData = null,
-    homeSummaryFetching = false;
+    homeSummaryFetching = false,
+    alertsData = null,
+    alertsDate = "",
+    alertsFetching = false;
   const homeRankState = new Map();
   const formatRankTime = (ms) =>
     ms
@@ -806,11 +809,150 @@ export function createWorkspace({ getState, actions: A }) {
     $("detail-analysis").insertAdjacentHTML("beforeend", derivativePanel(s));
   }
 
+  async function loadAlerts(date = alertsDate, forceScan = false) {
+    if (alertsFetching) return;
+    alertsFetching = true;
+    try {
+      let res;
+      if (forceScan) {
+        res = await fetch("/api/alerts/engine-filter/scan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ date: date || undefined }),
+        });
+      } else {
+        const qs = date ? `?date=${encodeURIComponent(date)}` : "";
+        res = await fetch(`/api/alerts/engine-filter${qs}`);
+      }
+      if (res.ok) {
+        alertsData = await res.json();
+        alertsDate = alertsData.date || date || "";
+        if (active === "alerts") renderAlerts();
+      }
+    } catch {
+      // Ignore transient poll errors
+    } finally {
+      alertsFetching = false;
+    }
+  }
+
+  function renderAlerts() {
+    const viewEl = $("alerts-view");
+    if (!viewEl) return;
+    if (!alertsData && !alertsFetching) {
+      loadAlerts();
+    }
+    const d = alertsData || {
+      date: alertsDate || "—",
+      availableDates: [],
+      confirmed: { bullish: [], bearish: [] },
+      unconfirmed: { bullish: [], bearish: [] },
+    };
+    const dates = d.availableDates?.length ? d.availableDates : [d.date].filter(Boolean);
+    const updStr = d.updatedAt ? formatRankTime(d.updatedAt) : "—";
+
+    const renderAlertRows = (list, isConfirmed) =>
+      list.length
+        ? list
+            .map((r) => {
+              const badgeCls =
+                r.tag === "BUY"
+                  ? "positive"
+                  : r.tag === "SELL"
+                    ? "negative"
+                    : r.tag === "RVOL ❌"
+                      ? "aqua"
+                      : "pink";
+              const bgStyle =
+                r.tag === "BUY"
+                  ? "background:#16a34a;color:#fff"
+                  : r.tag === "SELL"
+                    ? "background:#dc2626;color:#fff"
+                    : r.tag === "RVOL ❌"
+                      ? "background:#22d3ee;color:#0f172a"
+                      : "background:#f472b6;color:#0f172a";
+              return `<button type="button" class="home-first10-row ${r.side === "BULL" ? "bullish" : "bearish"}" data-open-stock="${esc(r.symbol)}">
+                <span class="hr-time">${esc(r.timeIst)}</span>
+                <span class="hf-eng" style="padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;${bgStyle}">${esc(r.tag)}</span>
+                <b class="hr-sym">${esc(r.symbol)}</b>
+                <span class="hf-rank">${Number(r.price).toFixed(2)}</span>
+                <span class="rl-muted" style="font-size:11px">OB ${r.obScore ?? "—"} · BR ${r.brScore ?? "—"}</span>
+              </button>`;
+            })
+            .join("")
+        : `<p class="muted pick-none">${isConfirmed ? "No confirmed signals yet (≤ 1:00 PM IST)…" : "No pending pre-alerts…"}</p>`;
+
+    viewEl.innerHTML = `
+      <section class="workspace-card" style="margin-bottom:14px">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <label for="alerts-date-select" class="muted" style="font-size:13px">Session Date:</label>
+            <select id="alerts-date-select" class="select" style="min-width:140px">
+              ${dates.map((dt) => `<option value="${esc(dt)}" ${dt === d.date ? "selected" : ""}>${esc(dt)}</option>`).join("")}
+            </select>
+            <button type="button" id="alerts-scan-btn" class="button primary" ${alertsFetching ? "disabled" : ""}>${alertsFetching ? "Scanning..." : "Scan / Refresh"}</button>
+          </div>
+          <div class="muted" style="font-size:12px">
+            5m Completed Candles (≤ 1:00 PM IST) · Last scan: <b>${esc(updStr)}</b> · Log: <code>data/alerts/${esc(d.date)}.json</code>
+          </div>
+        </div>
+      </section>
+
+      <section class="workspace-card home-tracker-panel" style="margin-bottom:14px" aria-label="Confirmed Engine Signals">
+        <header class="home-engine-head">
+          <h3>Confirmed Signals <small class="muted">(All Rules + PDHL + RVol Passed · BUY / SELL)</small></h3>
+        </header>
+        <div class="home-engine-cols">
+          <div class="home-engine-col bull">
+            <div class="home-col-head">
+              <h4>▲ Bullish Confirmed (${d.confirmed.bullish.length})</h4>
+              <button type="button" class="home-copy-btn" data-alerts-copy="confirmed:bullish" title="Copy Bullish Confirmed symbols for TradingView">📋 Copy</button>
+            </div>
+            <div class="home-rank-list">${renderAlertRows(d.confirmed.bullish, true)}</div>
+          </div>
+          <div class="home-engine-col bear">
+            <div class="home-col-head">
+              <h4>▼ Bearish Confirmed (${d.confirmed.bearish.length})</h4>
+              <button type="button" class="home-copy-btn" data-alerts-copy="confirmed:bearish" title="Copy Bearish Confirmed symbols for TradingView">📋 Copy</button>
+            </div>
+            <div class="home-rank-list">${renderAlertRows(d.confirmed.bearish, true)}</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="workspace-card home-tracker-panel" aria-label="Unconfirmed Pre-Alerts">
+        <header class="home-engine-head">
+          <h3>Unconfirmed Pre-Alerts <small class="muted">(Waiting on PDHL ❌ or RVOL ❌ · Auto-Promotes on Confirmation)</small></h3>
+        </header>
+        <div class="home-engine-cols">
+          <div class="home-engine-col bull">
+            <div class="home-col-head">
+              <h4>▲ Bullish Pre-Alerts (${d.unconfirmed.bullish.length})</h4>
+              <button type="button" class="home-copy-btn" data-alerts-copy="unconfirmed:bullish" title="Copy Bullish Pre-Alert symbols for TradingView">📋 Copy</button>
+            </div>
+            <div class="home-rank-list">${renderAlertRows(d.unconfirmed.bullish, false)}</div>
+          </div>
+          <div class="home-engine-col bear">
+            <div class="home-col-head">
+              <h4>▼ Bearish Pre-Alerts (${d.unconfirmed.bearish.length})</h4>
+              <button type="button" class="home-copy-btn" data-alerts-copy="unconfirmed:bearish" title="Copy Bearish Pre-Alert symbols for TradingView">📋 Copy</button>
+            </div>
+            <div class="home-rank-list">${renderAlertRows(d.unconfirmed.bearish, false)}</div>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
   function render(view) {
     const changed = active !== view;
     active = view;
     if (changed) hidePreview();
     if (view === "home") renderHome();
+    if (view === "alerts") {
+      if (changed) loadAlerts();
+      renderAlerts();
+    }
     if (
       view === "settings" &&
       (changed || !$("settings-view").querySelector("#preferences-form"))
@@ -822,6 +964,13 @@ export function createWorkspace({ getState, actions: A }) {
     )
       renderFeedback();
   }
+  document.addEventListener("change", (e) => {
+    const sel = e.target.closest("#alerts-date-select");
+    if (sel) {
+      alertsData = null;
+      loadAlerts(sel.value, false);
+    }
+  });
   document.addEventListener("click", (e) => {
     const section = e.target.closest("[data-settings-section]");
     if (section) {
@@ -881,6 +1030,23 @@ export function createWorkspace({ getState, actions: A }) {
       if (matchMedia("(hover:hover)").matches)
         A.openStock(pick.dataset.sym, homePickContext(pick));
       else showPreview(pick, true);
+      return;
+    }
+    const alertsCopyBtn = e.target.closest("[data-alerts-copy]");
+    if (alertsCopyBtn) {
+      const [bucket, side] = alertsCopyBtn.dataset.alertsCopy.split(":");
+      const list = alertsData?.[bucket]?.[side] || [];
+      const text = [...new Set(list.map((r) => r.symbol))].join(",");
+      if (!text) {
+        A.toast?.(`No ${side} symbols to copy yet`);
+        return;
+      }
+      navigator.clipboard?.writeText(text).catch(() => {});
+      A.toast?.(`Copied ${list.length} ${side} symbols`);
+      return;
+    }
+    if (e.target.closest("#alerts-scan-btn")) {
+      loadAlerts(alertsDate, true);
       return;
     }
     const copyBtn = e.target.closest("[data-home-copy]");

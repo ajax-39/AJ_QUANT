@@ -28,6 +28,7 @@ import { BlockRadarService } from "./engines/blockradar/blockradar-service.mjs";
 import { MarketLabService } from "./engines/market-lab/market-lab-service.mjs";
 import { createReplayApi } from "./replay/replay-api.mjs";
 import { SnapshotRecorder } from "./replay/snapshot-recorder.mjs";
+import { EngineFilterScanner } from "./alerts/engine-filter-scanner.mjs";
 import { HomeConfluenceTracker } from "./replay/home-confluence-tracker.mjs";
 import { sendJson, sendBytes } from "./http-response.mjs";
 import path from "node:path";
@@ -121,6 +122,7 @@ export function createUtilityApi(
     .register(new MarketLabService({ market }))
     .bindHub(hub);
   const snapshotRecorder = new SnapshotRecorder({ market, engines }).startScheduler();
+  const alertScanner = new EngineFilterScanner({ market, engines }).startScheduler();
   const homeTracker = new HomeConfluenceTracker({ snapshotRecorder });
   const replayApi = createReplayApi({ market, engines, snapshotRecorder });
   if (market.providerId === "upstox") {
@@ -130,9 +132,11 @@ export function createUtilityApi(
   }
   process.once("SIGINT", () => {
     snapshotRecorder.stopScheduler();
+    alertScanner.stopScheduler();
   });
   process.once("SIGTERM", () => {
     snapshotRecorder.stopScheduler();
+    alertScanner.stopScheduler();
   });
   hub.onSnapshotPersist(async (snapshot) => {
     const result = await boards.analyze(snapshot),
@@ -414,6 +418,28 @@ export function createUtilityApi(
       }
       if (p === "/api/engines") {
         await sendJson(req, res, { engines: engines.list() });
+        return true;
+      }
+      if (p === "/api/alerts/engine-filter") {
+        const date = q.get("date") || market.status()?.sessionDate || istDate(Date.now());
+        let summary = alertScanner.getSummary(date);
+        if (!summary.updatedAt) {
+          await alertScanner.scanDate(date);
+          summary = alertScanner.getSummary(date);
+        }
+        const histDates = (await market.historical?.list?.().catch(() => [])) || [];
+        const allDates = [...new Set([date, ...summary.availableDates, ...histDates])].filter(Boolean).sort().reverse();
+        await sendJson(req, res, { ...summary, availableDates: allDates });
+        return true;
+      }
+      if (req.method === "POST" && p === "/api/alerts/engine-filter/scan") {
+        const body = await readJson(req);
+        const date = body?.date || market.status()?.sessionDate || istDate(Date.now());
+        await alertScanner.scanDate(date);
+        const summary = alertScanner.getSummary(date);
+        const histDates = (await market.historical?.list?.().catch(() => [])) || [];
+        const allDates = [...new Set([date, ...summary.availableDates, ...histDates])].filter(Boolean).sort().reverse();
+        await sendJson(req, res, { ...summary, availableDates: allDates });
         return true;
       }
       if (p === "/api/engines/home-summary") {

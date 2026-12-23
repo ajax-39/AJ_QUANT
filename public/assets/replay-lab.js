@@ -36,12 +36,20 @@ const state = {
   timelineData: null,
   summaryData: null,
   summaryChartTf: 5,
-  chartShowOB: false,
+  chartShowOB: true,
   chartShowSR: false,
+  chartShowORB: true,
   popupSummary: null,
   confluenceMinEngines: 4,
-  confluenceFilter: "none",
+  confluenceFilterPdhl: false,
+  confluenceFilterOrb: false,
+  confluenceFilterPending: false,
   confluence4Data: null,
+  dayTopN: 5,
+  dayTopEngine: "all",
+  dayTopFilter: "none",
+  dayTopSort: "arrival",
+  dayTopData: null,
   backtestData: null,
   backtestSubTab: "signals",
   backtestConfluence: 1,
@@ -212,6 +220,11 @@ async function loadCurrentViewData() {
       `/api/replay/timeline?date=${encodeURIComponent(state.selectedDate)}&symbol=${encodeURIComponent(state.timelineSymbol)}&engines=${encodeURIComponent(state.timelineEngines.join(","))}&step=${state.stepMinutes}`,
     );
     state.timelineData = res;
+  } else if (state.activeTab === "daytop") {
+    const res = await apiJson(
+      `/api/replay/day-top-entries?date=${encodeURIComponent(state.selectedDate)}&engine=${encodeURIComponent(state.dayTopEngine)}&topN=${state.dayTopN}`,
+    );
+    state.dayTopData = res;
   }
 }
 
@@ -533,6 +546,9 @@ function renderStockSummaryCard() {
               <label class="rl-chip ${state.chartShowSR ? "active" : ""}">
                 <input type="checkbox" class="rl-toggle-sr" ${state.chartShowSR ? "checked" : ""} /> S/R
               </label>
+              <label class="rl-chip ${state.chartShowORB ? "active" : ""}">
+                <input type="checkbox" class="rl-toggle-orb" ${state.chartShowORB ? "checked" : ""} /> ORB
+              </label>
             </div>
             <span id="rl-summary-tooltip" class="rl-muted" style="font-size:12px">Hover chart for OHLC</span>
           </div>
@@ -544,27 +560,34 @@ function renderStockSummaryCard() {
 }
 
 function filterConfluenceList(list) {
-  if (state.confluenceFilter === "pdhl-only") {
-    return (list || []).filter((st) => st.pdhlBreakoutTimeIst != null);
+  const usePdhl = Boolean(state.confluenceFilterPdhl);
+  const useOrb = Boolean(state.confluenceFilterOrb);
+  if ((!usePdhl && !useOrb) || state.confluenceFilterPending) {
+    return list || [];
   }
-  return list || [];
+  return (list || []).filter(
+    (st) =>
+      (!usePdhl || st.pdhlBreakoutTimeIst != null) &&
+      (!useOrb || st.orbBreakoutTimeIst != null),
+  );
 }
 
 function renderConfluence4Card() {
   const cData = state.confluence4Data;
   if (!cData) return "";
   const rawIntervals = cData.intervals || [];
-  const filterMode = state.confluenceFilter || "none";
-  const intervals =
-    filterMode === "pdhl-only"
-      ? rawIntervals
-          .map((row) => ({
-            ...row,
-            bullish: filterConfluenceList(row.bullish),
-            bearish: filterConfluenceList(row.bearish),
-          }))
-          .filter((row) => row.bullish.length || row.bearish.length)
-      : rawIntervals;
+  const usePdhl = Boolean(state.confluenceFilterPdhl);
+  const useOrb = Boolean(state.confluenceFilterOrb);
+  const hasStrictFilter = (usePdhl || useOrb) && !state.confluenceFilterPending;
+  const intervals = hasStrictFilter
+    ? rawIntervals
+        .map((row) => ({
+          ...row,
+          bullish: filterConfluenceList(row.bullish),
+          bearish: filterConfluenceList(row.bearish),
+        }))
+        .filter((row) => row.bullish.length || row.bearish.length)
+    : rawIntervals;
   const lvl = cData.minEngines || state.confluenceMinEngines || 4;
   const bullCount = new Set(intervals.flatMap((iv) => (iv.bullish || []).map((s) => s.symbol))).size;
   const bearCount = new Set(intervals.flatMap((iv) => (iv.bearish || []).map((s) => s.symbol))).size;
@@ -575,11 +598,25 @@ function renderConfluence4Card() {
         const ranksStr = ENGINES.filter((e) => st.ranks?.[e] != null).map((e) => `${ENGINE_LABELS[e]} #${st.ranks[e]}`).join(" | ");
         const cls = side === "BULL" ? "rl-pos" : "rl-neg";
         let extra = "";
-        if (filterMode === "pdhl-only" || filterMode === "pdhl-all") {
-          const breakoutStr = st.pdhlBreakoutTimeIst
-            ? `<span class="${cls}">${st.pdhlBreakoutTimeIst}</span>`
-            : `<span class="rl-muted">⏳ Pending</span>`;
-          extra = ` <span class="rl-muted" style="font-size:11px">(${arrivalTimeIst} → ${breakoutStr})</span>`;
+        if (usePdhl || useOrb) {
+          const parts = [];
+          if (usePdhl) {
+            const pTag = side === "BULL" ? "PDH" : "PDL";
+            parts.push(
+              st.pdhlBreakoutTimeIst
+                ? `<span class="${cls}">${pTag} ${st.pdhlBreakoutTimeIst}</span>`
+                : `<span class="rl-muted">${pTag} ⏳</span>`,
+            );
+          }
+          if (useOrb) {
+            const oTag = st.orbBreakoutTag || "ORB";
+            parts.push(
+              st.orbBreakoutTimeIst
+                ? `<span class="${cls}">${oTag} ${st.orbBreakoutTimeIst}</span>`
+                : `<span class="rl-muted">${oTag} ⏳</span>`,
+            );
+          }
+          extra = ` <span class="rl-muted" style="font-size:11px">(${arrivalTimeIst} → ${parts.join(" · ")})</span>`;
         }
         return `<button type="button" class="rl-chip" data-conf-sym="${st.symbol}" title="${ranksStr ? ranksStr + " | " : ""}Entry: ${st.price} — Click for Chart">
           <b class="${cls}">${st.symbol}</b>${extra}
@@ -595,11 +632,19 @@ function renderConfluence4Card() {
           <select id="rl-conf-level-card" class="rl-select" style="padding:2px 6px;font-size:12px">
             ${[4, 3, 2, 1].map((n) => `<option value="${n}" ${lvl === n ? "selected" : ""}>${n}/4</option>`).join("")}
           </select>
-          <select id="rl-conf-filter-card" class="rl-select" style="padding:2px 6px;font-size:12px" title="Filter confluence stocks by PDH/PDL 5m close breakout (≤ 1:00 PM IST)">
-            <option value="none" ${filterMode === "none" ? "selected" : ""}>No Filter (Names Only)</option>
-            <option value="pdhl-only" ${filterMode === "pdhl-only" ? "selected" : ""}>PDHL Filter (Breakout ≤ 1PM)</option>
-            <option value="pdhl-all" ${filterMode === "pdhl-all" ? "selected" : ""}>PDHL Filter (Breakout ≤ 1PM + Pending)</option>
-          </select>
+          <label class="rl-chip ${usePdhl ? "active" : ""}" style="padding:2px 8px;font-size:12px" title="PDH/PDL 5m close breakout (≤ 1:00 PM IST)">
+            <input type="checkbox" id="rl-conf-f-pdhl" ${usePdhl ? "checked" : ""} /> PDHL
+          </label>
+          <label class="rl-chip ${useOrb ? "active" : ""}" style="padding:2px 8px;font-size:12px" title="1st 30m High/Low (09:15–09:45) 5m close breakout (≤ 1:00 PM IST)">
+            <input type="checkbox" id="rl-conf-f-orb" ${useOrb ? "checked" : ""} /> 1st 30m ORB
+          </label>
+          ${
+            usePdhl || useOrb
+              ? `<label class="rl-chip ${state.confluenceFilterPending ? "active" : ""}" style="padding:2px 8px;font-size:12px" title="Also show stocks still pending breakout">
+                  <input type="checkbox" id="rl-conf-f-pending" ${state.confluenceFilterPending ? "checked" : ""} /> + Pending
+                </label>`
+              : ""
+          }
           <span class="rl-badge good">${intervals.length} intervals</span>
           <button id="rl-tl-conf4-close" class="rl-btn">Close</button>
         </div>
@@ -802,6 +847,211 @@ function renderTimelineView() {
         </table>
       </div>
     </div>
+  `;
+}
+
+function filterAndSortDayTopRows(rows) {
+  const filterMode = state.dayTopFilter || "none";
+  const sortMode = state.dayTopSort || "arrival";
+  let list = Array.isArray(rows) ? [...rows] : [];
+  if (filterMode === "pdhl-only") {
+    list = list.filter((r) => r.pdhlBreakoutTs != null);
+  } else if (filterMode === "ob-only") {
+    list = list.filter((r) => r.firstObTs != null);
+  } else if (filterMode === "orb-only") {
+    list = list.filter((r) => r.orbBreakoutTs != null);
+  } else if (filterMode === "all4-only") {
+    list = list.filter((r) => r.allFourTs != null);
+  }
+  if (sortMode === "pdhl") {
+    list.sort(
+      (a, b) =>
+        (a.pdhlBreakoutTs ?? Number.POSITIVE_INFINITY) - (b.pdhlBreakoutTs ?? Number.POSITIVE_INFINITY) ||
+        a.firstTs - b.firstTs ||
+        a.symbol.localeCompare(b.symbol),
+    );
+  } else if (sortMode === "ob") {
+    list.sort(
+      (a, b) =>
+        (a.firstObTs ?? Number.POSITIVE_INFINITY) - (b.firstObTs ?? Number.POSITIVE_INFINITY) ||
+        a.firstTs - b.firstTs ||
+        a.symbol.localeCompare(b.symbol),
+    );
+  } else if (sortMode === "orb") {
+    list.sort(
+      (a, b) =>
+        (a.orbBreakoutTs ?? Number.POSITIVE_INFINITY) - (b.orbBreakoutTs ?? Number.POSITIVE_INFINITY) ||
+        a.firstTs - b.firstTs ||
+        a.symbol.localeCompare(b.symbol),
+    );
+  } else if (sortMode === "all4") {
+    list.sort(
+      (a, b) =>
+        (a.allFourTs ?? Number.POSITIVE_INFINITY) - (b.allFourTs ?? Number.POSITIVE_INFINITY) ||
+        a.firstTs - b.firstTs ||
+        a.symbol.localeCompare(b.symbol),
+    );
+  } else {
+    list.sort(
+      (a, b) =>
+        a.firstTs - b.firstTs ||
+        a.entryRank - b.entryRank ||
+        a.symbol.localeCompare(b.symbol),
+    );
+  }
+  return list;
+}
+
+function renderDayTopView() {
+  const d = state.dayTopData;
+  const n = state.dayTopN || 5;
+  const eng = state.dayTopEngine || "all";
+  const filterMode = state.dayTopFilter || "none";
+  const sortMode = state.dayTopSort || "arrival";
+  const enginesToShow = eng === "all" ? ENGINES : [eng];
+
+  const renderCol = (engId, rawRows, side) => {
+    const isBull = side === "BULL";
+    const engLabel = ENGINE_LABELS[engId] || engId;
+    const rows = filterAndSortDayTopRows(rawRows);
+    return `
+      <div class="rl-card">
+        <div class="rl-card-head ${isBull ? "bull" : "bear"}">
+          <span>${isBull ? `▲ ${engLabel} — Bullish Top-${n}` : `▼ ${engLabel} — Bearish Top-${n}`} (${rows.length})</span>
+          <div class="rl-group">
+            <span class="rl-badge">${rows.length} stocks</span>
+            <button type="button" class="rl-btn" data-copy-table="daytop-${engId}-${side}" style="padding:2px 7px;font-size:11px" title="Copy ${engLabel} ${side} Top-${n} symbols for TradingView">📋 Copy</button>
+          </div>
+        </div>
+        <div class="rl-table-wrap">
+          <table class="rl-table">
+            <thead>
+              <tr>
+                <th>1st Arrival</th>
+                <th>PDHL Breakout</th>
+                <th>1st OB</th>
+                <th>30M/1H ORB</th>
+                <th>All 4 Time</th>
+                <th>Symbol</th>
+                <th>Engines</th>
+                <th>Entry #</th>
+                <th>Best #</th>
+                <th>In Top ${n}</th>
+                <th>Entry Price</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                rows.length
+                  ? rows
+                      .map((r) => {
+                        const engNames = (r.enginesInTopN || [engId])
+                          .map((e) => ENGINE_LABELS[e] || e)
+                          .join(", ");
+                        const lvlLabel = isBull ? "PDH" : "PDL";
+                        const lvlVal = isBull ? r.pdh : r.pdl;
+                        const lvlTitle = lvlVal != null ? `${lvlLabel}: ${Number(lvlVal).toFixed(2)}` : `${lvlLabel} unavailable`;
+                        const pdhlCell = r.pdhlBreakoutTimeIst
+                          ? `<span title="${lvlTitle} · 5m close ≤ 1:00 PM"><b>${r.pdhlBreakoutTimeIst}</b></span>`
+                          : filterMode === "pdhl-all"
+                            ? `<span class="rl-muted" title="${lvlTitle}">⏳ Pending</span>`
+                            : `<span class="rl-muted" title="${lvlTitle}">—</span>`;
+                        const obCell = r.firstObTimeIst
+                          ? `<span title="First ${isBull ? "bullish" : "bearish"} Order Block confirmed"><b>${r.firstObTimeIst}</b></span>`
+                          : `<span class="rl-muted" title="No ${isBull ? "bullish" : "bearish"} OB confirmed">—</span>`;
+                        const orbCell = r.orbBreakoutTimeIst
+                          ? `<span title="5m close beyond 1st 30M or 1H ORB ≤ 1:00 PM"><b>${r.orbBreakoutTimeIst}</b></span>`
+                          : `<span class="rl-muted">—</span>`;
+                        const all4Cell = r.allFourTimeIst
+                          ? `<span class="${isBull ? "rl-pos" : "rl-neg"}" title="All 4 conditions satisfied (Arrival + PDHL + OB + ORB)"><b>${r.allFourTimeIst}</b></span>`
+                          : `<span class="rl-muted">—</span>`;
+                        return `
+                  <tr>
+                    <td><b>${r.firstTimeIst}</b></td>
+                    <td>${pdhlCell}</td>
+                    <td>${obCell}</td>
+                    <td>${orbCell}</td>
+                    <td>${all4Cell}</td>
+                    <td><button class="rl-sym-link" data-sym="${r.symbol}">${r.symbol}</button></td>
+                    <td title="In Top ${n} across: ${engNames}"><span class="rl-badge">${r.engineCount || 1}/4</span></td>
+                    <td>${fmtRank(r.entryRank, r.side, false)}</td>
+                    <td>${fmtRank(r.bestRank, r.side, false)}</td>
+                    <td><b>${r.minutesInTopN}m</b></td>
+                    <td>${r.entryPrice != null ? Number(r.entryPrice).toFixed(2) : "—"} ${r.entryChangePct != null ? `<span class="rl-muted">(${r.entryChangePct >= 0 ? "+" : ""}${Number(r.entryChangePct).toFixed(2)}%)</span>` : ""}</td>
+                  </tr>`;
+                      })
+                      .join("")
+                  : `<tr><td colspan="11" class="rl-empty">No ${isBull ? "bullish" : "bearish"} stocks ${filterMode !== "none" ? "matching filter " : ""}entered Top ${n} in ${engLabel} on ${d?.date || state.selectedDate || "—"}.</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  };
+
+  return `
+    <div class="rl-bar">
+      <div class="rl-group">
+        <span class="rl-label">Top N Cutoff:</span>
+        ${[3, 5, 10]
+          .map(
+            (k) =>
+              `<button type="button" class="rl-btn ${n === k ? "active" : ""}" data-daytop-n="${k}">Top ${k}</button>`,
+          )
+          .join("")}
+        <span class="rl-label">Engines:</span>
+        <select id="rl-daytop-engine" class="rl-select">
+          <option value="all" ${eng === "all" ? "selected" : ""}>All 4 Engines</option>
+          ${ENGINES.map((e) => `<option value="${e}" ${eng === e ? "selected" : ""}>${ENGINE_LABELS[e]}</option>`).join("")}
+        </select>
+        <span class="rl-label">Filter:</span>
+        <select id="rl-daytop-filter" class="rl-select" title="Filter stocks by condition">
+          <option value="none" ${filterMode === "none" ? "selected" : ""}>No Filter</option>
+          <option value="pdhl-only" ${filterMode === "pdhl-only" ? "selected" : ""}>PDHL Filter (Breakout ≤ 1PM)</option>
+          <option value="pdhl-all" ${filterMode === "pdhl-all" ? "selected" : ""}>PDHL Filter (Breakout ≤ 1PM + Pending)</option>
+          <option value="ob-only" ${filterMode === "ob-only" ? "selected" : ""}>OB Filter (Confirmed ≤ 1PM)</option>
+          <option value="orb-only" ${filterMode === "orb-only" ? "selected" : ""}>30M/1H ORB Filter (≤ 1PM)</option>
+          <option value="all4-only" ${filterMode === "all4-only" ? "selected" : ""}>All 4 Ready (≤ 1PM)</option>
+        </select>
+        <span class="rl-label">Sort:</span>
+        <select id="rl-daytop-sort" class="rl-select">
+          <option value="arrival" ${sortMode === "arrival" ? "selected" : ""}>1st Arrival Time</option>
+          <option value="pdhl" ${sortMode === "pdhl" ? "selected" : ""}>PDHL Breakout Time</option>
+          <option value="ob" ${sortMode === "ob" ? "selected" : ""}>1st OB Time</option>
+          <option value="orb" ${sortMode === "orb" ? "selected" : ""}>30M/1H ORB Time</option>
+          <option value="all4" ${sortMode === "all4" ? "selected" : ""}>All 4 Ready Time</option>
+        </select>
+        ${d ? `<span class="rl-muted" style="font-size:12px">Scanned ${d.totalMinutes} 1m snapshots on ${d.date}</span>` : ""}
+      </div>
+    </div>
+    ${
+      d
+        ? enginesToShow
+            .map((engId) => {
+              const ed = d.byEngine?.[engId] || { totalMinutes: 0, bullish: [], bearish: [] };
+              const bullShown = filterAndSortDayTopRows(ed.bullish || []);
+              const bearShown = filterAndSortDayTopRows(ed.bearish || []);
+              return `
+                <div style="margin-bottom:14px">
+                  <div class="rl-bar" style="margin-bottom:6px;padding:6px 10px">
+                    <div class="rl-group">
+                      <b style="font-size:13px">${ENGINE_LABELS[engId] || engId}</b>
+                      <span class="rl-badge good">${bullShown.length} Bull</span>
+                      <span class="rl-badge bad">${bearShown.length} Bear</span>
+                      <span class="rl-muted" style="font-size:12px">${ed.totalMinutes} 1m snapshots</span>
+                    </div>
+                  </div>
+                  <div class="rl-grid-2">
+                    ${renderCol(engId, ed.bullish || [], "BULL")}
+                    ${renderCol(engId, ed.bearish || [], "BEAR")}
+                  </div>
+                </div>
+              `;
+            })
+            .join("")
+        : `<div class="rl-empty">Loading Day Top-${n} arrivals…</div>`
+    }
   `;
 }
 
@@ -1020,6 +1270,7 @@ function render() {
           <button class="rl-btn ${state.activeTab === "timeline" ? "active" : ""}" data-tab="timeline">Stock Timeline</button>
           <button class="rl-btn ${state.activeTab === "board" ? "active" : ""}" data-tab="board">Replay Board</button>
           <button class="rl-btn ${state.activeTab === "cross" ? "active" : ""}" data-tab="cross">Cross-Engine Matrix</button>
+          <button class="rl-btn ${state.activeTab === "daytop" ? "active" : ""}" data-tab="daytop">Day Top-N</button>
           <button class="rl-btn ${state.activeTab === "backtest" ? "active" : ""}" data-tab="backtest">Backtest Audit</button>
         </div>
         <div class="rl-group">
@@ -1081,7 +1332,9 @@ function render() {
             ? renderCrossEngineView()
             : state.activeTab === "timeline"
               ? renderTimelineView()
-              : renderBacktestView()
+              : state.activeTab === "daytop"
+                ? renderDayTopView()
+                : renderBacktestView()
       }
       ${
         state.popupSummary
@@ -1101,6 +1354,9 @@ function render() {
                     </label>
                     <label class="rl-chip ${state.chartShowSR ? "active" : ""}">
                       <input type="checkbox" class="rl-toggle-sr" ${state.chartShowSR ? "checked" : ""} /> S/R
+                    </label>
+                    <label class="rl-chip ${state.chartShowORB ? "active" : ""}">
+                      <input type="checkbox" class="rl-toggle-orb" ${state.chartShowORB ? "checked" : ""} /> ORB
                     </label>
                   </div>
                   <div class="rl-group">
@@ -1299,15 +1555,24 @@ function bindEvents(root) {
     }),
   );
 
-  // Jump to Stock Timeline when clicking any symbol
-  root.querySelectorAll("[data-sym]").forEach((btn) =>
-    btn.addEventListener("click", async () => {
-      stopPlayback();
-      state.timelineSymbol = btn.dataset.sym;
-      state.activeTab = "timeline";
-      await loadCurrentViewData();
+  const openStockPopup = async (sym) => {
+    if (!state.selectedDate || !sym) return;
+    try {
+      state.notice = `Loading ${sym} chart...`;
       render();
-    }),
+      state.popupSummary = await apiJson(
+        `/api/replay/summary?date=${encodeURIComponent(state.selectedDate)}&symbol=${encodeURIComponent(sym)}`,
+      );
+      state.notice = "";
+    } catch (err) {
+      state.notice = err.message;
+    }
+    render();
+  };
+
+  // Open stock chart popup modal when clicking any symbol across all replay tabs
+  root.querySelectorAll("[data-sym]").forEach((btn) =>
+    btn.addEventListener("click", () => openStockPopup(btn.dataset.sym)),
   );
 
   // Timeline controls
@@ -1333,12 +1598,40 @@ function bindEvents(root) {
     runConfluence(e.target.value);
   });
   root.querySelector("#rl-tl-conf4-btn")?.addEventListener("click", () => runConfluence());
+  root.querySelector("#rl-daytop-engine")?.addEventListener("change", async (e) => {
+    state.dayTopEngine = e.target.value || "all";
+    await loadCurrentViewData();
+    render();
+  });
+  root.querySelector("#rl-daytop-filter")?.addEventListener("change", (e) => {
+    state.dayTopFilter = e.target.value || "none";
+    render();
+  });
+  root.querySelector("#rl-daytop-sort")?.addEventListener("change", (e) => {
+    state.dayTopSort = e.target.value || "arrival";
+    render();
+  });
+  root.querySelectorAll("[data-daytop-n]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      state.dayTopN = Number(btn.dataset.daytopN) || 5;
+      await loadCurrentViewData();
+      render();
+    }),
+  );
   root.querySelectorAll("[data-copy-table]").forEach((btn) =>
     btn.addEventListener("click", () => {
       const kind = btn.dataset.copyTable;
       let syms = [];
       if (kind === "board-BULL") syms = (state.boardData?.bullish || []).map((r) => r.symbol);
       else if (kind === "board-BEAR") syms = (state.boardData?.bearish || []).map((r) => r.symbol);
+      else if (kind.startsWith("daytop-")) {
+        const m = kind.match(/^daytop-(.+)-(BULL|BEAR)$/);
+        if (m) {
+          const [, engId, side] = m;
+          const raw = state.dayTopData?.byEngine?.[engId]?.[side === "BULL" ? "bullish" : "bearish"] || [];
+          syms = filterAndSortDayTopRows(raw).map((r) => r.symbol);
+        }
+      }
       else if (kind === "cross") syms = (state.crossData?.confluence || []).map((c) => c.symbol);
       else if (kind === "summary-entries") syms = state.summaryData?.symbol ? [state.summaryData.symbol] : [];
       else if (kind === "timeline") syms = state.timelineSymbol ? [state.timelineSymbol] : [];
@@ -1356,8 +1649,16 @@ function bindEvents(root) {
       render();
     }),
   );
-  root.querySelector("#rl-conf-filter-card")?.addEventListener("change", (e) => {
-    state.confluenceFilter = e.target.value || "none";
+  root.querySelector("#rl-conf-f-pdhl")?.addEventListener("change", (e) => {
+    state.confluenceFilterPdhl = Boolean(e.target.checked);
+    render();
+  });
+  root.querySelector("#rl-conf-f-orb")?.addEventListener("change", (e) => {
+    state.confluenceFilterOrb = Boolean(e.target.checked);
+    render();
+  });
+  root.querySelector("#rl-conf-f-pending")?.addEventListener("change", (e) => {
+    state.confluenceFilterPending = Boolean(e.target.checked);
     render();
   });
   root.querySelector("#rl-tl-conf4-close")?.addEventListener("click", () => {
@@ -1492,6 +1793,7 @@ function bindEvents(root) {
       showVWAP: true,
       showZones: state.chartShowOB,
       showLevels: state.chartShowSR,
+      showOrb: state.chartShowORB,
       showVolume: chartStock.bars.some((b) => b.volume > 0),
     });
   }
@@ -1531,6 +1833,7 @@ function bindEvents(root) {
       showVWAP: true,
       showZones: state.chartShowOB,
       showLevels: state.chartShowSR,
+      showOrb: state.chartShowORB,
       showVolume: chartStock.bars.some((b) => b.volume > 0),
     });
   }
@@ -1553,6 +1856,12 @@ function bindEvents(root) {
       render();
     }),
   );
+  root.querySelectorAll(".rl-toggle-orb").forEach((chk) =>
+    chk.addEventListener("change", (e) => {
+      state.chartShowORB = e.target.checked;
+      render();
+    }),
+  );
   root.querySelector("#rl-popup-close")?.addEventListener("click", () => {
     state.popupSummary = null;
     render();
@@ -1564,21 +1873,7 @@ function bindEvents(root) {
     }
   });
   root.querySelectorAll("[data-conf-sym]").forEach((btn) =>
-    btn.addEventListener("click", async () => {
-      const sym = btn.dataset.confSym;
-      if (!state.selectedDate || !sym) return;
-      try {
-        state.notice = `Loading ${sym} chart...`;
-        render();
-        state.popupSummary = await apiJson(
-          `/api/replay/summary?date=${encodeURIComponent(state.selectedDate)}&symbol=${encodeURIComponent(sym)}`,
-        );
-        state.notice = "";
-      } catch (err) {
-        state.notice = err.message;
-      }
-      render();
-    }),
+    btn.addEventListener("click", () => openStockPopup(btn.dataset.confSym)),
   );
   root.querySelectorAll("[data-tl-engine]").forEach((btn) =>
     btn.addEventListener("click", async () => {

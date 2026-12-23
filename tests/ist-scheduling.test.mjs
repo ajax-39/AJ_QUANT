@@ -6,6 +6,7 @@ import {nextPreopenRefresh} from '../public/assets/exchange-calendar.js';
 import {HomeConfluenceTracker} from '../server/replay/home-confluence-tracker.mjs';
 import {SnapshotRecorder} from '../server/replay/snapshot-recorder.mjs';
 import {SnapshotAnalyzer} from '../server/replay/snapshot-analyzer.mjs';
+import {EngineFilterScanner} from '../server/alerts/engine-filter-scanner.mjs';
 import {BoardService} from '../server/board-service.mjs';
 import {importMarketData} from '../public/assets/engine.js';
 const at=value=>Date.parse(value+'+05:30');
@@ -303,4 +304,148 @@ test('PDHL breakout ignores any completed 5m candle closing after 1:00 PM IST',(
   const res=analyzer.getConfluenceTimeline({date:'2026-12-18',topN:10,stepMinutes:1,minEngines:1,onlyHits:true,marketBarsBySymbol,dailyLevelsBySymbol});
   assert.equal(res.intervals[0].bullish.find(s=>s.symbol==='AT1PM').pdhlBreakoutTimeIst,'01:00 PM');
   assert.equal(res.intervals[0].bullish.find(s=>s.symbol==='AFTER1PM').pdhlBreakoutTimeIst,null);
+});
+
+test('1st 30m ORB breakout checks 5m close beyond 09:15-09:45 range up to 1:00 PM IST',()=>{
+  const stubRecorder={
+    loadDate:()=>({
+      orderblock:[{ts:at('2026-12-18T09:15:00'),hhmm:'09:15',timeIst:'09:15 AM',stocks:[
+        {symbol:'ORB30',side:'BULL',rank:1,price:100},
+        {symbol:'ORB_LATE',side:'BULL',rank:2,price:100},
+        {symbol:'ORB_BEAR',side:'BEAR',rank:1,price:100},
+      ]}],
+      tredye:[],
+      blockradar:[],
+      'market-lab':[],
+    }),
+  };
+  const analyzer=new SnapshotAnalyzer(stubRecorder);
+  const start=at('2026-12-18T09:15:00');
+  // ORB30: 30m high = 105 (09:15-09:44), closes 106 at 09:49 (5m close 09:50 AM)
+  const orb30Bars=Array.from({length:80},(_,i)=>({
+    time:start+i*60000,open:100,high:i<30?105:107,low:99,close:i===34?106:100,volume:10,
+  }));
+  // ORB_LATE: 30m high = 105 (09:15-09:44), stays <=105 until 10:24 where it closes 106 (5m close 10:25 AM)
+  const orbLateBars=Array.from({length:80},(_,i)=>({
+    time:start+i*60000,open:100,high:i<30?105:107,low:99,close:i===69?106:100,volume:10,
+  }));
+  // ORB_BEAR: 30m low = 95 (09:15-09:44), closes 94 at 10:24 (5m close 10:25 AM)
+  const orbBearBars=Array.from({length:80},(_,i)=>({
+    time:start+i*60000,open:100,high:101,low:i<30?95:93,close:i===69?94:100,volume:10,
+  }));
+  const marketBarsBySymbol=new Map([
+    ['ORB30',orb30Bars],
+    ['ORB_LATE',orbLateBars],
+    ['ORB_BEAR',orbBearBars],
+  ]);
+  const res=analyzer.getConfluenceTimeline({date:'2026-12-18',topN:10,stepMinutes:1,minEngines:1,onlyHits:true,marketBarsBySymbol});
+  const iv=res.intervals[0];
+  const s30=iv.bullish.find(s=>s.symbol==='ORB30');
+  const slate=iv.bullish.find(s=>s.symbol==='ORB_LATE');
+  const sb=iv.bearish.find(s=>s.symbol==='ORB_BEAR');
+  assert.equal(s30.orbBreakoutTimeIst,'09:50 AM');
+  assert.equal(s30.orbBreakoutTag,'30m');
+  assert.equal(slate.orbBreakoutTimeIst,'10:25 AM');
+  assert.equal(slate.orbBreakoutTag,'30m');
+  assert.equal(sb.orbBreakoutTimeIst,'10:25 AM');
+  assert.equal(sb.orbBreakoutTag,'30m');
+});
+
+test('EngineFilterScanner logs unconfirmed PDHL pre-alerts, promotes to confirmed BUY, and persists daily log',async()=>{
+  const alertsDir=await mkdtemp(path.join(os.tmpdir(),'orderblock-alerts-'));
+  try{
+    const start=at('2026-12-18T09:15:00');
+    // 10 completed 5m bars (50 1m bars): steady uptrend below PDH=130, then breaks 130 at bar 9 (10:00)
+    const prevStart=at('2026-12-17T09:15:00');
+    const prevBars=Array.from({length:165},(_,i)=>({time:prevStart+i*60000,open:100,high:i>=45&&i<60?104:i>=150?120:101,low:99,close:i>=120&&i<150?106:100.5,volume:1000}));
+    // 10 completed 5m bars: rise to 105 (pivot at 5m bar 3), pullback to 102, break above 105 to 112 (still below PDH=120)
+    const prices1m=[100,100.5,101,101.5,102, 102,102.5,103,103.5,104, 104,104.5,105,104.5,104, 104,105,106,105.5,105, 105,104.5,104,103.5,103, 103,103.5,104,104.5,104, 104,104.5,105,105.2,105, 105,107,109,111,113, 113,114,115,116,117];
+    const barsPhase1=prices1m.map((c,i)=>({time:start+i*60000,open:i?prices1m[i-1]:100,high:c+0.3,low:c-0.3,close:c,volume:1000+i*60}));
+    let stocks=[{symbol:'SUNPHARMA',sessionDate:'2026-12-18',previousClose:100,bars:barsPhase1}];
+    const stubMarket={
+      snapshot:()=>({sessionDate:'2026-12-18',stocks}),
+      historical:{list:async()=>['2026-12-17'],get:async()=>({stocks:[{symbol:'SUNPHARMA',bars:prevBars}]})},
+    };
+    const scanner=new EngineFilterScanner({market:stubMarket,alertsDir,now:()=>at('2026-12-18T10:00:00')});
+    await scanner.scanDate('2026-12-18');
+    let summary=scanner.getSummary('2026-12-18');
+    assert.equal(summary.confirmed.bullish.length,0);
+    assert.equal(summary.unconfirmed.bullish.length,1);
+    assert.equal(summary.unconfirmed.bullish[0].tag,'PDHL ❌');
+
+    // Now add 5 more 1m bars closing above PDH=120
+    const barsPhase2=[
+      ...barsPhase1,
+      ...Array.from({length:5},(_,i)=>({time:start+(45+i)*60000,open:117+i*1,high:123,low:116.8,close:122,volume:4000})),
+    ];
+    stocks=[{symbol:'SUNPHARMA',sessionDate:'2026-12-18',previousClose:100,bars:barsPhase2}];
+    await scanner.scanDate('2026-12-18');
+    summary=scanner.getSummary('2026-12-18');
+    assert.equal(summary.unconfirmed.bullish.length,0);
+    assert.equal(summary.confirmed.bullish.length,1);
+    assert.equal(summary.confirmed.bullish[0].tag,'BUY');
+    assert.equal(summary.eventsCount,2);
+  }finally{
+    await rm(alertsDir,{recursive:true,force:true});
+  }
+});
+
+test('SnapshotAnalyzer.getDayTopEntries returns all stocks entering Top 3/5/10 across entire day with 1st arrival time',()=>{
+  const stubRecorder={
+    loadDate:()=>({
+      orderblock:[
+        {ts:at('2026-12-18T09:15:00'),timeIst:'09:15 AM',stocks:[
+          {symbol:'AAA',side:'BULL',rank:2,price:100,changePct:1.1},
+          {symbol:'BBB',side:'BULL',rank:4,price:200,changePct:0.8},
+          {symbol:'CCC',side:'BEAR',rank:1,price:300,changePct:-2.0},
+        ]},
+        {ts:at('2026-12-18T09:16:00'),timeIst:'09:16 AM',stocks:[
+          {symbol:'AAA',side:'BULL',rank:1,price:101,changePct:2.1},
+          {symbol:'BBB',side:'BULL',rank:5,price:201,changePct:1.3},
+        ]},
+      ],
+      tredye:[
+        {ts:at('2026-12-18T09:16:00'),timeIst:'09:16 AM',stocks:[
+          {symbol:'AAA',side:'BULL',rank:3,price:101,changePct:2.1},
+          {symbol:'DDD',side:'BULL',rank:1,price:400,changePct:3.0},
+        ]},
+      ],
+    }),
+  };
+  const analyzer=new SnapshotAnalyzer(stubRecorder);
+  const top3=analyzer.getDayTopEntries({date:'2026-12-18',engine:'orderblock',topN:3});
+  assert.deepEqual(top3.bullish.map(x=>x.symbol),['AAA']);
+  assert.equal(top3.bullish[0].firstTimeIst,'09:15 AM');
+  assert.equal(top3.bullish[0].entryRank,2);
+  assert.equal(top3.bullish[0].bestRank,1);
+  assert.equal(top3.bullish[0].minutesInTopN,2);
+  assert.deepEqual(top3.bearish.map(x=>x.symbol),['CCC']);
+
+  const top5All=analyzer.getDayTopEntries({date:'2026-12-18',engine:'all',topN:5});
+  assert.deepEqual(top5All.byEngine.orderblock.bullish.map(x=>x.symbol),['AAA','BBB']);
+  assert.deepEqual(top5All.byEngine.tredye.bullish.map(x=>x.symbol),['DDD','AAA']);
+  assert.equal(top5All.byEngine.orderblock.bullish[0].engineCount,2);
+  assert.deepEqual(top5All.byEngine.orderblock.bullish[0].enginesInTopN,['orderblock','tredye']);
+  assert.equal(top5All.byEngine.tredye.bullish[0].firstTimeIst,'09:16 AM');
+
+  const dailyLevelsBySymbol=new Map([
+    ['AAA',{pdh:100.5,pdl:99}],
+    ['BBB',{pdh:205,pdl:198}],
+  ]);
+  const b0915=at('2026-12-18T09:15:00');
+  const marketBarsBySymbol=new Map([
+    ['AAA',[
+      {time:b0915,open:100,high:100.4,low:99.8,close:100.2},
+      {time:b0915+4*60000,open:100.2,high:100.5,low:100,close:100.3},
+      {time:b0915+5*60000,open:100.3,high:101,low:100.2,close:100.8},
+      {time:b0915+9*60000,open:100.8,high:101.2,low:100.7,close:101.1},
+    ]],
+    ['BBB',[
+      {time:b0915,open:200,high:201,low:199,close:200.5},
+      {time:b0915+4*60000,open:200.5,high:201,low:200,close:200.8},
+    ]],
+  ]);
+  const top5Pdhl=analyzer.getDayTopEntries({date:'2026-12-18',engine:'orderblock',topN:5,dailyLevelsBySymbol,marketBarsBySymbol});
+  assert.equal(top5Pdhl.byEngine.orderblock.bullish[0].pdhlBreakoutTimeIst,'09:25 AM');
+  assert.equal(top5Pdhl.byEngine.orderblock.bullish[1].pdhlBreakoutTimeIst,null);
 });

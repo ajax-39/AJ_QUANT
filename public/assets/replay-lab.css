@@ -1,5 +1,7 @@
 body[data-view="replay"] .market-overview,
-body[data-view="replay"] .workspace-toolbar {
+body[data-view="replay"] .workspace-toolbar,
+body[data-view="alerts"] .market-overview,
+body[data-view="alerts"] .workspace-toolbar {
   display: none !important;
 }
 

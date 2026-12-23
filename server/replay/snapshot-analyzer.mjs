@@ -306,6 +306,112 @@ export class SnapshotAnalyzer {
     };
   }
 
+  _computePdhlBreakouts(dailyLevelsBySymbol, marketBarsBySymbol) {
+    const pdhlBySymbol = new Map();
+    if (!dailyLevelsBySymbol || !marketBarsBySymbol) return pdhlBySymbol;
+    for (const [sym, mBars] of marketBarsBySymbol.entries()) {
+      const lvl = dailyLevelsBySymbol.get?.(sym);
+      if (!lvl || !Array.isArray(mBars) || !mBars.length) continue;
+      const lastBar = mBars[mBars.length - 1];
+      const lastMinuteEnd = lastBar.time + 60000;
+      const completed5m = aggregateBars(mBars, 5).filter((b) => b.time + 5 * 60000 <= lastMinuteEnd);
+      let pdhBreakoutTs = null;
+      let pdlBreakoutTs = null;
+      for (const b of completed5m) {
+        const closeTs = b.time + 5 * 60000;
+        if (minuteOfDay(closeTs) > PDHL_CUTOFF_MINUTE) break;
+        if (pdhBreakoutTs == null && lvl.pdh != null && b.close > lvl.pdh) {
+          pdhBreakoutTs = closeTs;
+        }
+        if (pdlBreakoutTs == null && lvl.pdl != null && b.close < lvl.pdl) {
+          pdlBreakoutTs = closeTs;
+        }
+        if (pdhBreakoutTs != null && pdlBreakoutTs != null) break;
+      }
+      pdhlBySymbol.set(sym, {
+        pdh: lvl.pdh ?? null,
+        pdl: lvl.pdl ?? null,
+        pdhBreakoutTs,
+        pdhBreakoutTimeIst: pdhBreakoutTs != null ? formatIstAmPm(pdhBreakoutTs) : null,
+        pdlBreakoutTs,
+        pdlBreakoutTimeIst: pdlBreakoutTs != null ? formatIstAmPm(pdlBreakoutTs) : null,
+      });
+    }
+    return pdhlBySymbol;
+  }
+
+  _computeOrbBreakouts(marketBarsBySymbol) {
+    const orbBySymbol = new Map();
+    if (!marketBarsBySymbol) return orbBySymbol;
+    for (const [sym, mBars] of marketBarsBySymbol.entries()) {
+      if (!Array.isArray(mBars) || !mBars.length) continue;
+      let orb30High = null;
+      let orb30Low = null;
+      let orb1hHigh = null;
+      let orb1hLow = null;
+      for (const b of mBars) {
+        const mod = minuteOfDay(b.time);
+        if (mod >= 555 && mod < 585) {
+          if (orb30High == null || b.high > orb30High) orb30High = b.high;
+          if (orb30Low == null || b.low < orb30Low) orb30Low = b.low;
+        }
+        if (mod >= 555 && mod < 615) {
+          if (orb1hHigh == null || b.high > orb1hHigh) orb1hHigh = b.high;
+          if (orb1hLow == null || b.low < orb1hLow) orb1hLow = b.low;
+        }
+      }
+      const lastBar = mBars[mBars.length - 1];
+      const lastMinuteEnd = lastBar.time + 60000;
+      const completed5m = aggregateBars(mBars, 5).filter((b) => b.time + 5 * 60000 <= lastMinuteEnd);
+
+      let orbBullTs = null;
+      let orbBullTag = null;
+      let orbBearTs = null;
+      let orbBearTag = null;
+
+      // Check completed 5m candle closes beyond 1st 30m (>= 09:50 close) or 1st 1h (>= 10:20 close) up to 1:00 PM IST
+      for (const b of completed5m) {
+        const closeTs = b.time + 5 * 60000;
+        const closeMod = minuteOfDay(closeTs);
+        if (closeMod <= 585) continue;
+        if (closeMod > PDHL_CUTOFF_MINUTE) break;
+        if (orbBullTs == null) {
+          if (orb30High != null && b.close >= orb30High) {
+            orbBullTs = closeTs;
+            orbBullTag = "30m";
+          } else if (closeMod > 615 && orb1hHigh != null && b.close >= orb1hHigh) {
+            orbBullTs = closeTs;
+            orbBullTag = "1h";
+          }
+        }
+        if (orbBearTs == null) {
+          if (orb30Low != null && b.close <= orb30Low) {
+            orbBearTs = closeTs;
+            orbBearTag = "30m";
+          } else if (closeMod > 615 && orb1hLow != null && b.close <= orb1hLow) {
+            orbBearTs = closeTs;
+            orbBearTag = "1h";
+          }
+        }
+        if (orbBullTs != null && orbBearTs != null) break;
+      }
+
+      orbBySymbol.set(sym, {
+        orb30High,
+        orb30Low,
+        orb1hHigh,
+        orb1hLow,
+        orbBullTs,
+        orbBullTimeIst: orbBullTs != null ? formatIstAmPm(orbBullTs) : null,
+        orbBullTag,
+        orbBearTs,
+        orbBearTimeIst: orbBearTs != null ? formatIstAmPm(orbBearTs) : null,
+        orbBearTag,
+      });
+    }
+    return orbBySymbol;
+  }
+
   getConfluenceTimeline({ date, topN = 10, stepMinutes = 5, minEngines = 4, onlyHits = false, marketBarsBySymbol = null, dailyLevelsBySymbol = null }) {
     const dateData = this.recorder.loadDate(date);
     const limit = Number(topN) > 0 ? Number(topN) : 10;
@@ -313,38 +419,9 @@ export class SnapshotAnalyzer {
     const reqEngines = Math.max(1, Math.min(4, Number(minEngines) || 4));
     const snapPriceSeries = buildPriceSeries(dateData);
 
-    // Precompute completed 5m PDH/PDL breakout times per symbol
-    const pdhlBySymbol = new Map();
-    if (dailyLevelsBySymbol && marketBarsBySymbol) {
-      for (const [sym, mBars] of marketBarsBySymbol.entries()) {
-        const lvl = dailyLevelsBySymbol.get?.(sym);
-        if (!lvl || !Array.isArray(mBars) || !mBars.length) continue;
-        const lastBar = mBars[mBars.length - 1];
-        const lastMinuteEnd = lastBar.time + 60000;
-        const completed5m = aggregateBars(mBars, 5).filter((b) => b.time + 5 * 60000 <= lastMinuteEnd);
-        let pdhBreakoutTs = null;
-        let pdlBreakoutTs = null;
-        for (const b of completed5m) {
-          const closeTs = b.time + 5 * 60000;
-          if (minuteOfDay(closeTs) > PDHL_CUTOFF_MINUTE) break;
-          if (pdhBreakoutTs == null && lvl.pdh != null && b.close > lvl.pdh) {
-            pdhBreakoutTs = closeTs;
-          }
-          if (pdlBreakoutTs == null && lvl.pdl != null && b.close < lvl.pdl) {
-            pdlBreakoutTs = closeTs;
-          }
-          if (pdhBreakoutTs != null && pdlBreakoutTs != null) break;
-        }
-        pdhlBySymbol.set(sym, {
-          pdh: lvl.pdh ?? null,
-          pdl: lvl.pdl ?? null,
-          pdhBreakoutTs,
-          pdhBreakoutTimeIst: pdhBreakoutTs != null ? formatIstAmPm(pdhBreakoutTs) : null,
-          pdlBreakoutTs,
-          pdlBreakoutTimeIst: pdlBreakoutTs != null ? formatIstAmPm(pdlBreakoutTs) : null,
-        });
-      }
-    }
+    // Precompute completed 5m PDH/PDL and 30m/1h ORB breakout times per symbol
+    const pdhlBySymbol = this._computePdhlBreakouts(dailyLevelsBySymbol, marketBarsBySymbol);
+    const orbBySymbol = this._computeOrbBreakouts(marketBarsBySymbol);
 
     // Index each engine's snapshots by hhmm
     const tsSet = new Map(); // hhmm -> { ts, hhmm, timeIst }
@@ -446,6 +523,12 @@ export class SnapshotAnalyzer {
               entry.pdl = pdhl.pdl;
               entry.pdhlBreakoutTs = side === "BULL" ? pdhl.pdhBreakoutTs : pdhl.pdlBreakoutTs;
               entry.pdhlBreakoutTimeIst = side === "BULL" ? pdhl.pdhBreakoutTimeIst : pdhl.pdlBreakoutTimeIst;
+            }
+            const orb = orbBySymbol.get(entry.symbol);
+            if (orb) {
+              entry.orbBreakoutTs = side === "BULL" ? orb.orbBullTs : orb.orbBearTs;
+              entry.orbBreakoutTimeIst = side === "BULL" ? orb.orbBullTimeIst : orb.orbBearTimeIst;
+              entry.orbBreakoutTag = side === "BULL" ? orb.orbBullTag : orb.orbBearTag;
             }
             seen.add(entry.symbol);
             matched.push(entry);
@@ -1012,6 +1095,139 @@ export class SnapshotAnalyzer {
       signals: signals.slice(0, 250),
       persistence,
       rapidMovers: rapidMovers.slice(0, 200),
+    };
+  }
+
+  getDayTopEntries({
+    date,
+    engine = "all",
+    topN = 5,
+    dailyLevelsBySymbol = null,
+    marketBarsBySymbol = null,
+    obTimesBySymbol = null,
+  } = {}) {
+    const dateData = this.recorder.loadDate(date);
+    const engineList = engine === "all" ? ENGINES : [engine];
+    const limit = Math.max(1, Math.min(25, Number(topN) || 5));
+    const pdhlBySymbol = this._computePdhlBreakouts(dailyLevelsBySymbol, marketBarsBySymbol);
+    const orbBySymbol = this._computeOrbBreakouts(marketBarsBySymbol);
+
+    // Precompute which engines had each (side, symbol) in Top-N for cross-engine badge context.
+    const crossTopMap = new Map();
+    for (const engId of ENGINES) {
+      for (const snap of dateData[engId] || []) {
+        for (const st of snap.stocks || []) {
+          if (!st?.symbol || !(st.rank > 0 && st.rank <= limit)) continue;
+          const side = st.side === "BEAR" ? "BEAR" : "BULL";
+          const key = `${side}|${st.symbol}`;
+          let set = crossTopMap.get(key);
+          if (!set) {
+            set = new Set();
+            crossTopMap.set(key, set);
+          }
+          set.add(engId);
+        }
+      }
+    }
+
+    const byEngine = {};
+    let totalMinutes = 0;
+
+    for (const engId of engineList) {
+      const snaps = [...(dateData[engId] || [])].sort((a, b) => a.ts - b.ts);
+      if (snaps.length > totalMinutes) totalMinutes = snaps.length;
+      const byKey = new Map();
+
+      for (const snap of snaps) {
+        for (const st of snap.stocks || []) {
+          if (!st?.symbol || !(st.rank > 0 && st.rank <= limit)) continue;
+          const side = st.side === "BEAR" ? "BEAR" : "BULL";
+          const key = `${side}|${st.symbol}`;
+          let item = byKey.get(key);
+          if (!item) {
+            const crossEngines = [...(crossTopMap.get(key) || [engId])];
+            const pdhl = pdhlBySymbol.get(st.symbol);
+            const orb = orbBySymbol.get(st.symbol);
+            const obTimes = obTimesBySymbol?.get(st.symbol);
+            const rawObTs = side === "BULL" ? (obTimes?.bullObTs ?? null) : (obTimes?.bearObTs ?? null);
+            const firstObTs = rawObTs != null && minuteOfDay(rawObTs) <= PDHL_CUTOFF_MINUTE ? rawObTs : null;
+            const orbBreakoutTs = side === "BULL" ? (orb?.orbBullTs ?? null) : (orb?.orbBearTs ?? null);
+            const orbBreakoutTimeIst = side === "BULL" ? (orb?.orbBullTimeIst ?? null) : (orb?.orbBearTimeIst ?? null);
+            item = {
+              symbol: st.symbol,
+              side,
+              engine: engId,
+              firstTs: snap.ts,
+              firstTimeIst: snap.timeIst,
+              minuteSet: new Set([snap.ts]),
+              entryRank: st.rank,
+              bestRank: st.rank,
+              entryPrice: st.price ?? null,
+              entryChangePct: st.changePct ?? null,
+              engineCount: crossEngines.length,
+              enginesInTopN: crossEngines,
+              pdh: pdhl?.pdh ?? null,
+              pdl: pdhl?.pdl ?? null,
+              pdhlBreakoutTs: side === "BULL" ? (pdhl?.pdhBreakoutTs ?? null) : (pdhl?.pdlBreakoutTs ?? null),
+              pdhlBreakoutTimeIst: side === "BULL" ? (pdhl?.pdhBreakoutTimeIst ?? null) : (pdhl?.pdlBreakoutTimeIst ?? null),
+              firstObTs,
+              firstObTimeIst: firstObTs != null ? formatIstAmPm(firstObTs) : null,
+              orbBreakoutTs,
+              orbBreakoutTimeIst,
+            };
+            byKey.set(key, item);
+          } else {
+            item.minuteSet.add(snap.ts);
+            if (snap.ts < item.firstTs) {
+              item.firstTs = snap.ts;
+              item.firstTimeIst = snap.timeIst;
+              item.entryRank = st.rank;
+              item.entryPrice = st.price ?? item.entryPrice;
+              item.entryChangePct = st.changePct ?? item.entryChangePct;
+            }
+            if (st.rank < item.bestRank) item.bestRank = st.rank;
+          }
+        }
+      }
+
+      const entries = [...byKey.values()]
+        .filter((item) => minuteOfDay(item.firstTs) <= PDHL_CUTOFF_MINUTE)
+        .map(({ minuteSet, ...rest }) => {
+          const allFourTs =
+            rest.firstTs != null &&
+            rest.pdhlBreakoutTs != null &&
+            rest.firstObTs != null &&
+            rest.orbBreakoutTs != null
+              ? Math.max(rest.firstTs, rest.pdhlBreakoutTs, rest.firstObTs, rest.orbBreakoutTs)
+              : null;
+          return {
+            ...rest,
+            minutesInTopN: minuteSet.size,
+            allFourTs,
+            allFourTimeIst: allFourTs != null ? formatIstAmPm(allFourTs) : null,
+          };
+        })
+        .sort(
+          (a, b) => a.firstTs - b.firstTs || a.entryRank - b.entryRank || a.symbol.localeCompare(b.symbol),
+        );
+
+      byEngine[engId] = {
+        engine: engId,
+        totalMinutes: snaps.length,
+        bullish: entries.filter((x) => x.side === "BULL"),
+        bearish: entries.filter((x) => x.side === "BEAR"),
+      };
+    }
+
+    const single = engineList.length === 1 ? byEngine[engineList[0]] : null;
+    return {
+      date,
+      engine,
+      topN: limit,
+      totalMinutes,
+      byEngine,
+      bullish: single ? single.bullish : [],
+      bearish: single ? single.bearish : [],
     };
   }
 }
