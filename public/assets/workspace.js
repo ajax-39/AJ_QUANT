@@ -17,6 +17,7 @@ import {
 } from "./journal-analytics.js";
 import { homeMarket } from "./home-market.js";
 import { createStockChart } from "./chart-loader.js";
+import { openStockChartModal } from "./stock-chart-modal.js";
 const $ = (id) => document.getElementById(id);
 const esc = (v) =>
   String(v ?? "").replace(
@@ -590,15 +591,42 @@ export function createWorkspace({ getState, actions: A }) {
     };
     const conf4 = homeSummaryData?.confluence4 || { bullish: [], bearish: [] };
     const first10 = homeSummaryData?.firstTop10 || { bullish: [], bearish: [] };
-    const renderConf4Rows = (list, side) =>
+    const renderConf4Rows = (list, side, timeField, emptyMsg) =>
       list.length
         ? list
             .map(
               (r) =>
-                `<button type="button" class="home-conf4-row ${side}" data-open-stock="${esc(r.symbol)}"><span class="hr-time">${esc(r.firstTimeIst)}</span><b class="hr-sym">${esc(r.symbol)}</b><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`,
+                `<button type="button" class="home-conf4-row ${side}" data-open-stock="${esc(r.symbol)}" data-all4-ts="${r.allFourTs ?? ""}" data-side="${side === "bullish" ? "BULL" : "BEAR"}"><span class="hr-time">${esc(r[timeField] || "—")}</span><b class="hr-sym">${esc(r.symbol)}</b><span class="home-sec-col">${esc(r.sector || "—")}</span><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`,
             )
             .join("")
-        : '<p class="muted pick-none">No 4/4 Confluence yet…</p>';
+        : `<p class="muted pick-none">${emptyMsg}</p>`;
+    const renderConf4Buckets = (list, side) => {
+      const all4Rows = list
+        .filter((r) => r.allFourTs != null)
+        .sort((a, b) => b.allFourTs - a.allFourTs || a.symbol.localeCompare(b.symbol));
+      const orbRows = list
+        .filter((r) => r.orbBreakoutTs != null)
+        .sort((a, b) => b.orbBreakoutTs - a.orbBreakoutTs || a.symbol.localeCompare(b.symbol));
+      const pdhlRows = list
+        .filter((r) => r.pdhlBreakoutTs != null)
+        .sort((a, b) => b.pdhlBreakoutTs - a.pdhlBreakoutTs || a.symbol.localeCompare(b.symbol));
+      const allRows = list;
+      const buckets = [
+        { title: "All 4 Ready (≤ 1PM)", rows: all4Rows, timeField: "allFourTimeIst", empty: "No All 4 Ready stocks yet…" },
+        { title: "30M / 1H ORB Breakout (≤ 1PM)", rows: orbRows, timeField: "orbBreakoutTimeIst", empty: "No ORB breakouts yet…" },
+        { title: "PDHL Breakout (≤ 1PM)", rows: pdhlRows, timeField: "pdhlBreakoutTimeIst", empty: "No PDHL breakouts yet…" },
+        { title: "All 4/4 Stocks", rows: allRows, timeField: "firstTimeIst", empty: "No 4/4 Confluence yet…" },
+      ];
+      return buckets
+        .map(
+          (b) => `
+            <div class="home-conf4-sub">
+              <div class="home-conf4-subhead"><span>${b.title}</span><span>${b.rows.length}</span></div>
+              <div class="home-rank-list home-scroll-5">${renderConf4Rows(b.rows, side, b.timeField, b.empty)}</div>
+            </div>`,
+        )
+        .join("");
+    };
     const renderFirst10Rows = (list, side) =>
       list.length
         ? list
@@ -607,7 +635,7 @@ export function createWorkspace({ getState, actions: A }) {
                 r.currentRank && r.currentRank !== r.entryRank
                   ? `#${r.entryRank}→#${r.currentRank}`
                   : `#${r.entryRank}`;
-              return `<button type="button" class="home-first10-row ${side}" data-open-stock="${esc(r.symbol)}"><span class="hr-time">${esc(r.firstTimeIst)}</span><span class="hf-eng">${esc(r.spotterName)}</span><b class="hr-sym">${esc(r.symbol)}</b><span class="hf-rank">${esc(rankText)}</span><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`;
+              return `<button type="button" class="home-first10-row with-sector ${side}" data-open-stock="${esc(r.symbol)}"><span class="hr-time">${esc(r.firstTimeIst)}</span><span class="hf-eng">${esc(r.spotterName)}</span><b class="hr-sym">${esc(r.symbol)}</b><span class="home-sec-col">${esc(r.sector || "—")}</span><span class="hf-rank">${esc(rankText)}</span><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`;
             })
             .join("")
         : '<p class="muted pick-none">Waiting for Top 10 entries…</p>';
@@ -623,14 +651,14 @@ export function createWorkspace({ getState, actions: A }) {
               <h4>Bullish Leaders (${conf4.bullish.length})</h4>
               <button type="button" class="home-copy-btn" data-home-copy="conf4:bullish" title="Copy Bullish symbols for TradingView">📋 Copy</button>
             </div>
-            <div class="home-rank-list home-scroll-5">${renderConf4Rows(conf4.bullish, "bullish")}</div>
+            ${renderConf4Buckets(conf4.bullish, "bullish")}
           </div>
           <div class="home-engine-col bear">
             <div class="home-col-head">
               <h4>Bearish Leaders (${conf4.bearish.length})</h4>
               <button type="button" class="home-copy-btn" data-home-copy="conf4:bearish" title="Copy Bearish symbols for TradingView">📋 Copy</button>
             </div>
-            <div class="home-rank-list home-scroll-5">${renderConf4Rows(conf4.bearish, "bearish")}</div>
+            ${renderConf4Buckets(conf4.bearish, "bearish")}
           </div>
         </div>
       </section>`;
@@ -646,14 +674,14 @@ export function createWorkspace({ getState, actions: A }) {
               <h4>Bullish (${first10.bullish.length})</h4>
               <button type="button" class="home-copy-btn" data-home-copy="first10:bullish" title="Copy Bullish symbols for TradingView">📋 Copy</button>
             </div>
-            <div class="home-rank-list home-scroll-10">${renderFirst10Rows(first10.bullish, "bullish")}</div>
+            <div class="home-rank-list home-scroll-5">${renderFirst10Rows(first10.bullish, "bullish")}</div>
           </div>
           <div class="home-engine-col bear">
             <div class="home-col-head">
               <h4>Bearish (${first10.bearish.length})</h4>
               <button type="button" class="home-copy-btn" data-home-copy="first10:bearish" title="Copy Bearish symbols for TradingView">📋 Copy</button>
             </div>
-            <div class="home-rank-list home-scroll-10">${renderFirst10Rows(first10.bearish, "bearish")}</div>
+            <div class="home-rank-list home-scroll-5">${renderFirst10Rows(first10.bearish, "bearish")}</div>
           </div>
         </div>
       </section>`;
@@ -1068,18 +1096,20 @@ export function createWorkspace({ getState, actions: A }) {
     const stock = e.target.closest("[data-open-stock]");
     if (stock) {
       hidePreview();
-      const sectorContainer = stock.closest(".sector-members");
-      const sectorEl = stock.closest("[data-sector-name]");
-      A.openStock(stock.dataset.openStock, {
-        symbols: sectorContainer
-          ? [...sectorContainer.querySelectorAll("[data-open-stock]")].map(
-              (el) => el.dataset.openStock,
-            )
-          : [stock.dataset.openStock],
-        label: sectorEl
-          ? "Sector · " + sectorEl.dataset.sectorName
-          : "Live Tracker",
+      const scope = stock.closest(".home-conf4-sub, .home-rank-list, .sector-members, .home-engine-col") || homeRoot;
+      const buttons = [...scope.querySelectorAll("[data-open-stock]")];
+      const queue = buttons.map((b) => {
+        const raw = b.dataset.all4Ts;
+        const allFourTs = raw ? Number(raw) : null;
+        return {
+          sym: b.dataset.openStock,
+          allFourTs: Number.isFinite(allFourTs) ? allFourTs : null,
+          side: b.dataset.side || null,
+        };
       });
+      const idx = Math.max(0, buttons.indexOf(stock));
+      const sessionDate = homeSummaryData?.sessionDate || getState().sessionDate || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+      openStockChartModal({ date: sessionDate, queue, index: idx });
       return;
     }
     if (e.target.closest("[data-expand-sectors]")) {

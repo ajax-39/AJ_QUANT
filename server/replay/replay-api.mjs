@@ -84,12 +84,19 @@ export function createReplayApi({
 
     try {
       if (req.method === "GET" && p === "/api/replay/dates") {
+        const sectorBySymbol = {};
+        for (const def of market?.universe || []) {
+          if (def?.[0] && def?.[2]) {
+            sectorBySymbol[def[0]] = def[2];
+          }
+        }
         await sendJson(req, res, {
           dates: snapshotRecorder.listDates(),
           config: snapshotRecorder.getConfig(),
           storage: snapshotRecorder.getStorageStats(),
           engines: ENGINES,
           metricsCatalog: ENGINE_METRICS,
+          sectorBySymbol,
         });
         return true;
       }

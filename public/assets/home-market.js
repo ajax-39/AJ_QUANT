@@ -274,7 +274,7 @@ export const homeMarket=(function () {
     const id = `obg-${side}-${String(p.symbol).replace(/[^A-Za-z0-9]/g, '')}`;
     return `<a class="${cls}" href="/app/orderblock" data-track="home:pick-${side}" data-sym="${esc(p.symbol)}" title="${esc(label)}"${ph}>
       <span class="lg" aria-hidden="true">${esc(monogram(p))}${logo}<span class="rk num">${String(p.rank).padStart(2, '0')}</span></span>
-      <span class="nm"><span class="t1"><b class="tkr">${esc(p.symbol)}</b><span class="pl"><span class="pl-l">${bear ? 'Bearish' : 'Bullish'}</span><span class="pl-s">${bear ? 'Bear' : 'Bull'}</span></span></span>
+      <span class="nm"><span class="t1"><b class="tkr">${esc(p.symbol)}</b>${p.sector ? `<span class="pl" style="opacity:.75">${esc(p.sector)}</span>` : ''}<span class="pl"><span class="pl-l">${bear ? 'Bearish' : 'Bullish'}</span><span class="pl-s">${bear ? 'Bear' : 'Bull'}</span></span></span>
         <em>${esc([p.name, p.sector].filter(Boolean).join(' · '))} · ${p.confirmed?'OB confirmed':'Awaiting OB'}</em>
         <span class="obm" aria-hidden="true"><svg viewBox="0 0 ${MW} 18" preserveAspectRatio="none">${meter(Math.min(N, along(p, side) / (ctx.scale || 0.5)), p.symbol, id)}</svg></span></span>
       <span class="pk-ch${p.chart||p.spark?.length ? '' : ' none'}" >${p.chart ? chart(p.chart, side) : priceOnlyChart(p.spark)}</span>

@@ -15,6 +15,7 @@ const state = {
   config: null,
   status: null,
   metricsCatalog: {},
+  sectorBySymbol: {},
   selectedDate: "",
   activeTab: "timeline", // "timeline" | "board" | "cross" | "backtest"
   engine: "orderblock",
@@ -37,9 +38,12 @@ const state = {
   summaryData: null,
   summaryChartTf: 5,
   chartShowOB: true,
+  chartFilterObBySide: true,
   chartShowSR: false,
   chartShowORB: true,
   popupSummary: null,
+  popupQueue: [],
+  popupIndex: -1,
   confluenceMinEngines: 4,
   confluenceFilterPdhl: false,
   confluenceFilterOrb: false,
@@ -47,8 +51,8 @@ const state = {
   confluence4Data: null,
   dayTopN: 5,
   dayTopEngine: "all",
-  dayTopFilter: "none",
-  dayTopSort: "arrival",
+  dayTopFilter: "all4-only",
+  dayTopSort: "all4",
   dayTopData: null,
   backtestData: null,
   backtestSubTab: "signals",
@@ -160,6 +164,7 @@ async function refreshMetadata() {
   state.dates = datesRes.dates || [];
   state.config = datesRes.config || {};
   state.metricsCatalog = datesRes.metricsCatalog || {};
+  state.sectorBySymbol = datesRes.sectorBySymbol || {};
   state.status = statusRes;
 
   // Initialize default timeline params (simplified metrics per engine)
@@ -251,6 +256,11 @@ async function runBacktest() {
   render();
 }
 
+function sectorCell(sym) {
+  const sec = state.sectorBySymbol?.[sym] || "—";
+  return `<td class="rl-muted" style="font-size:11px;white-space:nowrap">${sec}</td>`;
+}
+
 function renderBoardColumn(rows, side, total) {
   const isBull = side === "BULL";
   const isSimp = state.mode === "simplified";
@@ -273,6 +283,7 @@ function renderBoardColumn(rows, side, total) {
               <th>#</th>
               <th>Δ</th>
               <th>Symbol</th>
+              <th>Sector</th>
               ${isSimp ? "" : "<th>Score</th>"}
               <th>Price</th>
               <th>Chg%</th>
@@ -289,6 +300,7 @@ function renderBoardColumn(rows, side, total) {
                     <td>${fmtRank(r.rank, r.side, false)}</td>
                     <td>${r.rank <= 10 ? fmtDelta(r.rankDelta) : ""}</td>
                     <td><button class="rl-sym-link" data-sym="${r.symbol}">${r.symbol}</button></td>
+                    ${sectorCell(r.symbol)}
                     ${isSimp ? "" : `<td><b>${r.score}</b></td>`}
                     <td>${Number(r.price).toFixed(2)}</td>
                     <td>${fmtPct(r.changePct)}</td>
@@ -298,7 +310,7 @@ function renderBoardColumn(rows, side, total) {
                   </tr>`,
                     )
                     .join("")
-                : `<tr><td colspan="${(isSimp ? 5 : 6) + visibleDefs.length}" class="rl-empty">No matching stocks at this timestamp.</td></tr>`
+                : `<tr><td colspan="${(isSimp ? 6 : 7) + visibleDefs.length}" class="rl-empty">No matching stocks at this timestamp.</td></tr>`
             }
           </tbody>
         </table>
@@ -326,6 +338,7 @@ function renderCrossEngineView() {
           <thead>
             <tr>
               <th>Symbol</th>
+              <th>Sector</th>
               <th>Side</th>
               <th>Engines</th>
               <th>Avg Rank</th>
@@ -341,6 +354,7 @@ function renderCrossEngineView() {
                       (c) => `
                   <tr>
                     <td><button class="rl-sym-link" data-sym="${c.symbol}">${c.symbol}</button></td>
+                    ${sectorCell(c.symbol)}
                     <td><span class="${c.side === "BULL" ? "rl-pos" : "rl-neg"}">${c.side}</span></td>
                     <td><b>${c.count}/4</b></td>
                     <td>#${c.avgRank}</td>
@@ -373,18 +387,18 @@ function renderCrossEngineView() {
             </div>
             <div class="rl-table-wrap">
               <table class="rl-table">
-                <thead><tr><th>Side</th><th>#</th><th>Δ</th><th>Symbol</th>${isSimp ? "" : "<th>Score</th>"}<th>Chg%</th></tr></thead>
+                <thead><tr><th>Side</th><th>#</th><th>Δ</th><th>Symbol</th><th>Sector</th>${isSimp ? "" : "<th>Score</th>"}<th>Chg%</th></tr></thead>
                 <tbody>
                   ${(eng.bullish || [])
                     .map(
                       (s) =>
-                        `<tr class="${s.rank > 10 ? "rl-row-dim" : ""}"><td class="rl-pos">▲</td><td>${fmtRank(s.rank, "BULL", false)}</td><td>${s.rank <= 10 ? fmtDelta(s.rankDelta) : ""}</td><td><button class="rl-sym-link" data-sym="${s.symbol}">${s.symbol}</button></td>${isSimp ? "" : `<td>${s.score}</td>`}<td>${fmtPct(s.changePct)}</td></tr>`,
+                        `<tr class="${s.rank > 10 ? "rl-row-dim" : ""}"><td class="rl-pos">▲</td><td>${fmtRank(s.rank, "BULL", false)}</td><td>${s.rank <= 10 ? fmtDelta(s.rankDelta) : ""}</td><td><button class="rl-sym-link" data-sym="${s.symbol}">${s.symbol}</button></td>${sectorCell(s.symbol)}${isSimp ? "" : `<td>${s.score}</td>`}<td>${fmtPct(s.changePct)}</td></tr>`,
                     )
                     .join("")}
                   ${(eng.bearish || [])
                     .map(
                       (s) =>
-                        `<tr class="${s.rank > 10 ? "rl-row-dim" : ""}"><td class="rl-neg">▼</td><td>${fmtRank(s.rank, "BEAR", false)}</td><td>${s.rank <= 10 ? fmtDelta(s.rankDelta) : ""}</td><td><button class="rl-sym-link" data-sym="${s.symbol}">${s.symbol}</button></td>${isSimp ? "" : `<td>${s.score}</td>`}<td>${fmtPct(s.changePct)}</td></tr>`,
+                        `<tr class="${s.rank > 10 ? "rl-row-dim" : ""}"><td class="rl-neg">▼</td><td>${fmtRank(s.rank, "BEAR", false)}</td><td>${s.rank <= 10 ? fmtDelta(s.rankDelta) : ""}</td><td><button class="rl-sym-link" data-sym="${s.symbol}">${s.symbol}</button></td>${sectorCell(s.symbol)}${isSimp ? "" : `<td>${s.score}</td>`}<td>${fmtPct(s.changePct)}</td></tr>`,
                     )
                     .join("")}
                 </tbody>
@@ -542,6 +556,9 @@ function renderStockSummaryCard() {
                 .join("")}
               <label class="rl-chip ${state.chartShowOB ? "active" : ""}" style="margin-left:6px">
                 <input type="checkbox" class="rl-toggle-ob" ${state.chartShowOB ? "checked" : ""} /> OB
+              </label>
+              <label class="rl-chip ${state.chartFilterObBySide ? "active" : ""}" title="Show only OBs matching chart direction">
+                <input type="checkbox" class="rl-toggle-ob-side" ${state.chartFilterObBySide ? "checked" : ""} /> Side OB
               </label>
               <label class="rl-chip ${state.chartShowSR ? "active" : ""}">
                 <input type="checkbox" class="rl-toggle-sr" ${state.chartShowSR ? "checked" : ""} /> S/R
@@ -851,8 +868,8 @@ function renderTimelineView() {
 }
 
 function filterAndSortDayTopRows(rows) {
-  const filterMode = state.dayTopFilter || "none";
-  const sortMode = state.dayTopSort || "arrival";
+  const filterMode = state.dayTopFilter || "all4-only";
+  const sortMode = state.dayTopSort || "all4";
   let list = Array.isArray(rows) ? [...rows] : [];
   if (filterMode === "pdhl-only") {
     list = list.filter((r) => r.pdhlBreakoutTs != null);
@@ -902,17 +919,62 @@ function filterAndSortDayTopRows(rows) {
   return list;
 }
 
+function fmtIstAmPmMs(ms) {
+  const d = new Date(ms + 19800000);
+  let h = d.getUTCHours();
+  const m = String(d.getUTCMinutes()).padStart(2, "0");
+  const ap = h >= 12 ? "PM" : "AM";
+  h = h % 12 || 12;
+  return `${String(h).padStart(2, "0")}:${m} ${ap}`;
+}
+
+function mergeDayTopRows(byEngine, enginesList, sideKey) {
+  const bySym = new Map();
+  for (const engId of enginesList) {
+    for (const r of byEngine?.[engId]?.[sideKey] || []) {
+      const prev = bySym.get(r.symbol);
+      if (!prev) {
+        bySym.set(r.symbol, { ...r });
+      } else if (r.firstTs < prev.firstTs) {
+        const allFourTs =
+          r.firstTs != null &&
+          prev.pdhlBreakoutTs != null &&
+          prev.firstObTs != null &&
+          prev.orbBreakoutTs != null
+            ? Math.max(r.firstTs, prev.pdhlBreakoutTs, prev.firstObTs, prev.orbBreakoutTs)
+            : null;
+        bySym.set(r.symbol, {
+          ...prev,
+          firstTs: r.firstTs,
+          firstTimeIst: r.firstTimeIst,
+          allFourTs,
+          allFourTimeIst: allFourTs != null ? fmtIstAmPmMs(allFourTs) : null,
+        });
+      }
+    }
+  }
+  return [...bySym.values()];
+}
+
 function renderDayTopView() {
   const d = state.dayTopData;
   const n = state.dayTopN || 5;
   const eng = state.dayTopEngine || "all";
-  const filterMode = state.dayTopFilter || "none";
-  const sortMode = state.dayTopSort || "arrival";
+  const filterMode = state.dayTopFilter || "all4-only";
+  const sortMode = state.dayTopSort || "all4";
   const enginesToShow = eng === "all" ? ENGINES : [eng];
+
+  const isSimp = state.mode === "simplified";
+  const showArrival = !isSimp || (filterMode === "none" && sortMode === "arrival");
+  const showPdhl = !isSimp || filterMode === "pdhl-only" || filterMode === "pdhl-all" || (filterMode === "none" && sortMode === "pdhl");
+  const showOb = !isSimp || filterMode === "ob-only" || (filterMode === "none" && sortMode === "ob");
+  const showOrb = !isSimp || filterMode === "orb-only" || (filterMode === "none" && sortMode === "orb");
+  const showAll4 = !isSimp || filterMode === "all4-only" || (filterMode === "none" && sortMode === "all4");
+  const visibleTimeCols = [showArrival, showPdhl, showOb, showOrb, showAll4].filter(Boolean).length;
 
   const renderCol = (engId, rawRows, side) => {
     const isBull = side === "BULL";
-    const engLabel = ENGINE_LABELS[engId] || engId;
+    const engLabel = engId === "all" ? "All 4 Engines" : ENGINE_LABELS[engId] || engId;
     const rows = filterAndSortDayTopRows(rawRows);
     return `
       <div class="rl-card">
@@ -927,17 +989,14 @@ function renderDayTopView() {
           <table class="rl-table">
             <thead>
               <tr>
-                <th>1st Arrival</th>
-                <th>PDHL Breakout</th>
-                <th>1st OB</th>
-                <th>30M/1H ORB</th>
-                <th>All 4 Time</th>
+                ${showArrival ? "<th>1st Arrival</th>" : ""}
+                ${showPdhl ? "<th>PDHL Breakout</th>" : ""}
+                ${showOb ? "<th>1st OB</th>" : ""}
+                ${showOrb ? "<th>30M/1H ORB</th>" : ""}
+                ${showAll4 ? "<th>All 4 Time</th>" : ""}
                 <th>Symbol</th>
+                <th>Sector</th>
                 <th>Engines</th>
-                <th>Entry #</th>
-                <th>Best #</th>
-                <th>In Top ${n}</th>
-                <th>Entry Price</th>
               </tr>
             </thead>
             <tbody>
@@ -967,21 +1026,18 @@ function renderDayTopView() {
                           : `<span class="rl-muted">—</span>`;
                         return `
                   <tr>
-                    <td><b>${r.firstTimeIst}</b></td>
-                    <td>${pdhlCell}</td>
-                    <td>${obCell}</td>
-                    <td>${orbCell}</td>
-                    <td>${all4Cell}</td>
-                    <td><button class="rl-sym-link" data-sym="${r.symbol}">${r.symbol}</button></td>
+                    ${showArrival ? `<td><b>${r.firstTimeIst}</b></td>` : ""}
+                    ${showPdhl ? `<td>${pdhlCell}</td>` : ""}
+                    ${showOb ? `<td>${obCell}</td>` : ""}
+                    ${showOrb ? `<td>${orbCell}</td>` : ""}
+                    ${showAll4 ? `<td>${all4Cell}</td>` : ""}
+                    <td><button class="rl-sym-link" data-sym="${r.symbol}" data-all4-ts="${r.allFourTs ?? ""}" data-side="${r.side}">${r.symbol}</button></td>
+                    ${sectorCell(r.symbol)}
                     <td title="In Top ${n} across: ${engNames}"><span class="rl-badge">${r.engineCount || 1}/4</span></td>
-                    <td>${fmtRank(r.entryRank, r.side, false)}</td>
-                    <td>${fmtRank(r.bestRank, r.side, false)}</td>
-                    <td><b>${r.minutesInTopN}m</b></td>
-                    <td>${r.entryPrice != null ? Number(r.entryPrice).toFixed(2) : "—"} ${r.entryChangePct != null ? `<span class="rl-muted">(${r.entryChangePct >= 0 ? "+" : ""}${Number(r.entryChangePct).toFixed(2)}%)</span>` : ""}</td>
                   </tr>`;
                       })
                       .join("")
-                  : `<tr><td colspan="11" class="rl-empty">No ${isBull ? "bullish" : "bearish"} stocks ${filterMode !== "none" ? "matching filter " : ""}entered Top ${n} in ${engLabel} on ${d?.date || state.selectedDate || "—"}.</td></tr>`
+                  : `<tr><td colspan="${visibleTimeCols + 3}" class="rl-empty">No ${isBull ? "bullish" : "bearish"} stocks ${filterMode !== "none" ? "matching filter " : ""}entered Top ${n} in ${engLabel} on ${d?.date || state.selectedDate || "—"}.</td></tr>`
               }
             </tbody>
           </table>
@@ -1027,29 +1083,30 @@ function renderDayTopView() {
     </div>
     ${
       d
-        ? enginesToShow
-            .map((engId) => {
-              const ed = d.byEngine?.[engId] || { totalMinutes: 0, bullish: [], bearish: [] };
-              const bullShown = filterAndSortDayTopRows(ed.bullish || []);
-              const bearShown = filterAndSortDayTopRows(ed.bearish || []);
-              return `
-                <div style="margin-bottom:14px">
-                  <div class="rl-bar" style="margin-bottom:6px;padding:6px 10px">
-                    <div class="rl-group">
-                      <b style="font-size:13px">${ENGINE_LABELS[engId] || engId}</b>
-                      <span class="rl-badge good">${bullShown.length} Bull</span>
-                      <span class="rl-badge bad">${bearShown.length} Bear</span>
-                      <span class="rl-muted" style="font-size:12px">${ed.totalMinutes} 1m snapshots</span>
-                    </div>
-                  </div>
-                  <div class="rl-grid-2">
-                    ${renderCol(engId, ed.bullish || [], "BULL")}
-                    ${renderCol(engId, ed.bearish || [], "BEAR")}
+        ? (() => {
+            const label = eng === "all" ? "All 4 Engines" : ENGINE_LABELS[eng] || eng;
+            const bullRaw = eng === "all" ? mergeDayTopRows(d.byEngine, ENGINES, "bullish") : d.byEngine?.[eng]?.bullish || [];
+            const bearRaw = eng === "all" ? mergeDayTopRows(d.byEngine, ENGINES, "bearish") : d.byEngine?.[eng]?.bearish || [];
+            const snapCount = eng === "all" ? d.totalMinutes || 0 : d.byEngine?.[eng]?.totalMinutes || 0;
+            const bullShown = filterAndSortDayTopRows(bullRaw);
+            const bearShown = filterAndSortDayTopRows(bearRaw);
+            return `
+              <div style="margin-bottom:14px">
+                <div class="rl-bar" style="margin-bottom:6px;padding:6px 10px">
+                  <div class="rl-group">
+                    <b style="font-size:13px">${label}</b>
+                    <span class="rl-badge good">${bullShown.length} Bull</span>
+                    <span class="rl-badge bad">${bearShown.length} Bear</span>
+                    <span class="rl-muted" style="font-size:12px">${snapCount} 1m snapshots</span>
                   </div>
                 </div>
-              `;
-            })
-            .join("")
+                <div class="rl-grid-2">
+                  ${renderCol(eng, bullRaw, "BULL")}
+                  ${renderCol(eng, bearRaw, "BEAR")}
+                </div>
+              </div>
+            `;
+          })()
         : `<div class="rl-empty">Loading Day Top-${n} arrivals…</div>`
     }
   `;
@@ -1122,7 +1179,7 @@ function renderBacktestView() {
             state.backtestSubTab === "signals"
               ? `
             <table class="rl-table">
-              <thead><tr><th>Time</th><th>Symbol</th><th>Side</th><th>#</th><th>Score</th><th>Entry</th><th>+5m</th><th>+15m</th><th>+30m</th><th>+60m</th><th>End</th><th>MFE</th><th>MAE</th></tr></thead>
+              <thead><tr><th>Time</th><th>Symbol</th><th>Sector</th><th>Side</th><th>#</th><th>Score</th><th>Entry</th><th>+5m</th><th>+15m</th><th>+30m</th><th>+60m</th><th>End</th><th>MFE</th><th>MAE</th></tr></thead>
               <tbody>
                 ${(bt.signals || [])
                   .map(
@@ -1130,6 +1187,7 @@ function renderBacktestView() {
                   <tr>
                     <td>${x.timeIst}</td>
                     <td><button class="rl-sym-link" data-sym="${x.symbol}">${x.symbol}</button></td>
+                    ${sectorCell(x.symbol)}
                     <td class="${x.side === "BULL" ? "rl-pos" : "rl-neg"}">${x.side}</td>
                     <td>${fmtRank(x.rank, x.side, false)}</td>
                     <td>${x.score}</td>
@@ -1149,13 +1207,14 @@ function renderBacktestView() {
               : state.backtestSubTab === "persistence"
                 ? `
             <table class="rl-table">
-              <thead><tr><th>Symbol</th><th>Side</th><th>Minutes in Top ${bt.topN}</th><th>Best Rank</th><th>First Seen</th><th>Last Seen</th></tr></thead>
+              <thead><tr><th>Symbol</th><th>Sector</th><th>Side</th><th>Minutes in Top ${bt.topN}</th><th>Best Rank</th><th>First Seen</th><th>Last Seen</th></tr></thead>
               <tbody>
                 ${(bt.persistence || [])
                   .map(
                     (p) => `
                   <tr>
                     <td><button class="rl-sym-link" data-sym="${p.symbol}">${p.symbol}</button></td>
+                    ${sectorCell(p.symbol)}
                     <td class="${p.side === "BULL" ? "rl-pos" : "rl-neg"}">${p.side}</td>
                     <td><b>${p.minutesInTopN}m</b></td>
                     <td>#${p.bestRank}</td>
@@ -1168,7 +1227,7 @@ function renderBacktestView() {
             </table>`
                 : `
             <table class="rl-table">
-              <thead><tr><th>Time</th><th>Symbol</th><th>Side</th><th>Prev → New</th><th>Jump</th><th>Entry</th><th>Chg%</th><th>+5m</th><th>+15m</th><th>+30m</th><th>End</th></tr></thead>
+              <thead><tr><th>Time</th><th>Symbol</th><th>Sector</th><th>Side</th><th>Prev → New</th><th>Jump</th><th>Entry</th><th>Chg%</th><th>+5m</th><th>+15m</th><th>+30m</th><th>End</th></tr></thead>
               <tbody>
                 ${
                   (bt.rapidMovers || []).length
@@ -1178,6 +1237,7 @@ function renderBacktestView() {
                   <tr>
                     <td><b>${m.timeIst}</b></td>
                     <td><button class="rl-sym-link" data-sym="${m.symbol}">${m.symbol}</button></td>
+                    ${sectorCell(m.symbol)}
                     <td class="${m.side === "BULL" ? "rl-pos" : "rl-neg"}">${m.side}</td>
                     <td><span class="rl-rank-dim">#${m.prevRank ?? "—"}</span> → ${fmtRank(m.rank, m.side, false)}</td>
                     <td class="rl-delta-up">▲+${m.jump}</td>
@@ -1342,6 +1402,13 @@ function render() {
               <div class="rl-modal">
                 <div class="rl-card-head">
                   <div class="rl-group">
+                    ${
+                      state.popupQueue.length > 1
+                        ? `<button type="button" id="rl-popup-prev" class="rl-btn" ${state.popupIndex <= 0 ? "disabled" : ""} title="Previous stock">‹</button>
+                           <span class="rl-muted" style="font-size:11px">${state.popupIndex + 1}/${state.popupQueue.length}</span>
+                           <button type="button" id="rl-popup-next" class="rl-btn" ${state.popupIndex >= state.popupQueue.length - 1 ? "disabled" : ""} title="Next stock">›</button>`
+                        : ""
+                    }
                     <span><b>${state.popupSummary.symbol}</b> (${state.popupSummary.date})</span>
                     ${[1, 5, 10, 15, 30]
                       .map(
@@ -1351,6 +1418,9 @@ function render() {
                       .join("")}
                     <label class="rl-chip ${state.chartShowOB ? "active" : ""}">
                       <input type="checkbox" class="rl-toggle-ob" ${state.chartShowOB ? "checked" : ""} /> OB
+                    </label>
+                    <label class="rl-chip ${state.chartFilterObBySide ? "active" : ""}" title="Show only OBs matching chart direction">
+                      <input type="checkbox" class="rl-toggle-ob-side" ${state.chartFilterObBySide ? "checked" : ""} /> Side OB
                     </label>
                     <label class="rl-chip ${state.chartShowSR ? "active" : ""}">
                       <input type="checkbox" class="rl-toggle-sr" ${state.chartShowSR ? "checked" : ""} /> S/R
@@ -1555,14 +1625,21 @@ function bindEvents(root) {
     }),
   );
 
-  const openStockPopup = async (sym) => {
+  const openStockPopup = async (sym, meta = null) => {
     if (!state.selectedDate || !sym) return;
     try {
       state.notice = `Loading ${sym} chart...`;
       render();
-      state.popupSummary = await apiJson(
+      const summary = await apiJson(
         `/api/replay/summary?date=${encodeURIComponent(state.selectedDate)}&symbol=${encodeURIComponent(sym)}`,
       );
+      if (meta?.side) {
+        summary.tableSide = meta.side === "BULL" ? "bullish" : meta.side === "BEAR" ? "bearish" : null;
+      }
+      if (meta?.allFourTs) {
+        summary.allFourMarker = { time: meta.allFourTs, side: meta.side || summary.direction };
+      }
+      state.popupSummary = summary;
       state.notice = "";
     } catch (err) {
       state.notice = err.message;
@@ -1570,9 +1647,31 @@ function bindEvents(root) {
     render();
   };
 
+  const buildPopupQueue = (btn, attr) => {
+    const scope = btn.closest(".rl-card, .rl-table, section") || root;
+    const buttons = [...scope.querySelectorAll(`[${attr}]`)];
+    const queue = buttons.map((b) => {
+      const raw = b.dataset.all4Ts;
+      const allFourTs = raw ? Number(raw) : null;
+      return {
+        sym: attr === "data-conf-sym" ? b.dataset.confSym : b.dataset.sym,
+        allFourTs: Number.isFinite(allFourTs) ? allFourTs : null,
+        side: b.dataset.side || null,
+      };
+    });
+    const idx = buttons.indexOf(btn);
+    return { queue, idx };
+  };
+
   // Open stock chart popup modal when clicking any symbol across all replay tabs
   root.querySelectorAll("[data-sym]").forEach((btn) =>
-    btn.addEventListener("click", () => openStockPopup(btn.dataset.sym)),
+    btn.addEventListener("click", () => {
+      const { queue, idx } = buildPopupQueue(btn, "data-sym");
+      state.popupQueue = queue;
+      state.popupIndex = idx;
+      const item = queue[idx] || { sym: btn.dataset.sym };
+      openStockPopup(item.sym, item);
+    }),
   );
 
   // Timeline controls
@@ -1784,14 +1883,17 @@ function bindEvents(root) {
         direction: sum.direction || (sum.overview?.eodPctFromFirst >= 0 ? "bullish" : "bearish"),
         historyState: "full",
       }),
+      direction: sum.tableSide || sum.direction || (sum.overview?.eodPctFromFirst >= 0 ? "bullish" : "bearish"),
       pdh: sum.pdh ?? null,
       pdl: sum.pdl ?? null,
       confluenceMarkers: sum.confluence4Events || [],
+      allFourMarker: sum.allFourMarker || null,
     };
     chart.update(chartStock, {
       timeframe: state.summaryChartTf,
       showVWAP: true,
       showZones: state.chartShowOB,
+      filterObBySide: state.chartFilterObBySide,
       showLevels: state.chartShowSR,
       showOrb: state.chartShowORB,
       showVolume: chartStock.bars.some((b) => b.volume > 0),
@@ -1824,14 +1926,17 @@ function bindEvents(root) {
         direction: sum.direction || (sum.overview?.eodPctFromFirst >= 0 ? "bullish" : "bearish"),
         historyState: "full",
       }),
+      direction: sum.tableSide || sum.direction || (sum.overview?.eodPctFromFirst >= 0 ? "bullish" : "bearish"),
       pdh: sum.pdh ?? null,
       pdl: sum.pdl ?? null,
       confluenceMarkers: sum.confluence4Events || [],
+      allFourMarker: sum.allFourMarker || null,
     };
     chart.update(chartStock, {
       timeframe: state.summaryChartTf,
       showVWAP: true,
       showZones: state.chartShowOB,
+      filterObBySide: state.chartFilterObBySide,
       showLevels: state.chartShowSR,
       showOrb: state.chartShowORB,
       showVolume: chartStock.bars.some((b) => b.volume > 0),
@@ -1850,6 +1955,12 @@ function bindEvents(root) {
       render();
     }),
   );
+  root.querySelectorAll(".rl-toggle-ob-side").forEach((chk) =>
+    chk.addEventListener("change", (e) => {
+      state.chartFilterObBySide = e.target.checked;
+      render();
+    }),
+  );
   root.querySelectorAll(".rl-toggle-sr").forEach((chk) =>
     chk.addEventListener("change", (e) => {
       state.chartShowSR = e.target.checked;
@@ -1864,16 +1975,56 @@ function bindEvents(root) {
   );
   root.querySelector("#rl-popup-close")?.addEventListener("click", () => {
     state.popupSummary = null;
+    state.popupQueue = [];
+    state.popupIndex = -1;
     render();
   });
+  root.querySelector("#rl-popup-prev")?.addEventListener("click", () => {
+    if (state.popupIndex <= 0) return;
+    state.popupIndex -= 1;
+    const item = state.popupQueue[state.popupIndex];
+    if (item) openStockPopup(item.sym, item);
+  });
+  root.querySelector("#rl-popup-next")?.addEventListener("click", () => {
+    if (state.popupIndex >= state.popupQueue.length - 1) return;
+    state.popupIndex += 1;
+    const item = state.popupQueue[state.popupIndex];
+    if (item) openStockPopup(item.sym, item);
+  });
+  if (!window.__rlPopupKeyBound) {
+    window.__rlPopupKeyBound = true;
+    window.addEventListener("keydown", (e) => {
+      if (!state.popupSummary) return;
+      const tag = e.target?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        document.getElementById("rl-popup-prev")?.click();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        document.getElementById("rl-popup-next")?.click();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        document.getElementById("rl-popup-close")?.click();
+      }
+    });
+  }
   root.querySelector("#rl-chart-modal-backdrop")?.addEventListener("click", (e) => {
     if (e.target.id === "rl-chart-modal-backdrop") {
       state.popupSummary = null;
+      state.popupQueue = [];
+      state.popupIndex = -1;
       render();
     }
   });
   root.querySelectorAll("[data-conf-sym]").forEach((btn) =>
-    btn.addEventListener("click", () => openStockPopup(btn.dataset.confSym)),
+    btn.addEventListener("click", () => {
+      const { queue, idx } = buildPopupQueue(btn, "data-conf-sym");
+      state.popupQueue = queue;
+      state.popupIndex = idx;
+      const item = queue[idx] || { sym: btn.dataset.confSym };
+      openStockPopup(item.sym, item);
+    }),
   );
   root.querySelectorAll("[data-tl-engine]").forEach((btn) =>
     btn.addEventListener("click", async () => {

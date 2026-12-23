@@ -28,6 +28,7 @@ import { BlockRadarService } from "./engines/blockradar/blockradar-service.mjs";
 import { MarketLabService } from "./engines/market-lab/market-lab-service.mjs";
 import { createReplayApi } from "./replay/replay-api.mjs";
 import { SnapshotRecorder } from "./replay/snapshot-recorder.mjs";
+import { SnapshotAnalyzer } from "./replay/snapshot-analyzer.mjs";
 import { EngineFilterScanner } from "./alerts/engine-filter-scanner.mjs";
 import { HomeConfluenceTracker } from "./replay/home-confluence-tracker.mjs";
 import { sendJson, sendBytes } from "./http-response.mjs";
@@ -124,6 +125,7 @@ export function createUtilityApi(
   const snapshotRecorder = new SnapshotRecorder({ market, engines }).startScheduler();
   const alertScanner = new EngineFilterScanner({ market, engines }).startScheduler();
   const homeTracker = new HomeConfluenceTracker({ snapshotRecorder });
+  const homeAnalyzer = new SnapshotAnalyzer(snapshotRecorder);
   const replayApi = createReplayApi({ market, engines, snapshotRecorder });
   if (market.providerId === "upstox") {
     benchmark.setProvider(upstoxProvider);
@@ -520,13 +522,110 @@ export function createUtilityApi(
             }),
           );
         }
+        const marketSnap = market.snapshot();
+        const sectorBySymbol = new Map();
+        const marketBarsBySymbol = new Map();
+        const obTimesBySymbol = new Map();
+        for (const st of marketSnap?.stocks || []) {
+          if (st?.symbol && st?.sector) sectorBySymbol.set(st.symbol, st.sector);
+          if (st?.symbol && Array.isArray(st.bars) && st.bars.length) {
+            marketBarsBySymbol.set(st.symbol, st.bars);
+          }
+        }
+        for (const st of obBoard?.stocks || []) {
+          if (!st?.symbol) continue;
+          if (st.sector && !sectorBySymbol.has(st.symbol)) sectorBySymbol.set(st.symbol, st.sector);
+          if (Array.isArray(st.bars) && st.bars.length && !marketBarsBySymbol.has(st.symbol)) {
+            marketBarsBySymbol.set(st.symbol, st.bars);
+          }
+          const allZones = [...(st.zones || []), ...(st.zone ? [st.zone] : [])];
+          let bullObTs = null;
+          let bearObTs = null;
+          for (const z of allZones) {
+            const confirmed = z.confirmedTime ?? (z.formedTime ?? z.time) + 300000;
+            if (!Number.isFinite(confirmed)) continue;
+            const d = new Date(confirmed + 19800000);
+            if (d.getUTCHours() * 60 + d.getUTCMinutes() > 780) continue;
+            if (z.direction === "bullish" && (bullObTs == null || confirmed < bullObTs)) {
+              bullObTs = confirmed;
+            } else if (z.direction === "bearish" && (bearObTs == null || confirmed < bearObTs)) {
+              bearObTs = confirmed;
+            }
+          }
+          obTimesBySymbol.set(st.symbol, { bullObTs, bearObTs });
+        }
+        let dailyLevelsBySymbol = null;
+        try {
+          const mlEngine = engines.get("market-lab");
+          if (mlEngine && sessionDate) {
+            dailyLevelsBySymbol =
+              mlEngine.dailyCache?.get(sessionDate) || (await mlEngine._getDailyContext?.(sessionDate)) || null;
+          }
+        } catch {
+          // Daily PDH/PDL optional
+        }
+        const pdhlBySymbol = homeAnalyzer._computePdhlBreakouts(dailyLevelsBySymbol, marketBarsBySymbol);
+        const orbBySymbol = homeAnalyzer._computeOrbBreakouts(marketBarsBySymbol);
+        const fmtIstAmPm = (ms) => {
+          const d = new Date(ms + 19800000);
+          let h = d.getUTCHours();
+          const m = String(d.getUTCMinutes()).padStart(2, "0");
+          const ap = h >= 12 ? "PM" : "AM";
+          h = h % 12 || 12;
+          return `${String(h).padStart(2, "0")}:${m} ${ap}`;
+        };
+        const isBefore1Pm = (ms) => {
+          if (!Number.isFinite(ms)) return false;
+          const d = new Date(ms + 19800000);
+          return d.getUTCHours() * 60 + d.getUTCMinutes() <= 780;
+        };
+        const enrichConf4 = (rows, side) =>
+          (rows || []).map((r) => {
+            const pdhl = pdhlBySymbol.get(r.symbol);
+            const orb = orbBySymbol.get(r.symbol);
+            const ob = obTimesBySymbol.get(r.symbol);
+            const pdhlBreakoutTs = side === "BULL" ? (pdhl?.pdhBreakoutTs ?? null) : (pdhl?.pdlBreakoutTs ?? null);
+            const pdhlBreakoutTimeIst = side === "BULL" ? (pdhl?.pdhBreakoutTimeIst ?? null) : (pdhl?.pdlBreakoutTimeIst ?? null);
+            const orbBreakoutTs = side === "BULL" ? (orb?.orbBullTs ?? null) : (orb?.orbBearTs ?? null);
+            const orbBreakoutTimeIst = side === "BULL" ? (orb?.orbBullTimeIst ?? null) : (orb?.orbBearTimeIst ?? null);
+            const firstObTs = side === "BULL" ? (ob?.bullObTs ?? null) : (ob?.bearObTs ?? null);
+            const firstObTimeIst = firstObTs != null ? fmtIstAmPm(firstObTs) : null;
+            const allFourTs =
+              isBefore1Pm(r.firstTs) && pdhlBreakoutTs != null && firstObTs != null && orbBreakoutTs != null
+                ? Math.max(r.firstTs, pdhlBreakoutTs, firstObTs, orbBreakoutTs)
+                : null;
+            return {
+              ...r,
+              sector: sectorBySymbol.get(r.symbol) || "—",
+              pdhlBreakoutTs,
+              pdhlBreakoutTimeIst,
+              orbBreakoutTs,
+              orbBreakoutTimeIst,
+              firstObTs,
+              firstObTimeIst,
+              allFourTs,
+              allFourTimeIst: allFourTs != null ? fmtIstAmPm(allFourTs) : null,
+            };
+          });
+        const enrichFirst10 = (rows) =>
+          (rows || []).map((r) => ({
+            ...r,
+            sector: sectorBySymbol.get(r.symbol) || "—",
+          }));
+
         await sendJson(req, res, {
           revision: obBoard.revision ?? status?.revision ?? 0,
           asOf,
           sessionDate,
           marketHours: !!status?.marketHours,
-          confluence4: tracked.confluence4,
-          firstTop10: tracked.firstTop10,
+          confluence4: {
+            bullish: enrichConf4(tracked.confluence4?.bullish, "BULL"),
+            bearish: enrichConf4(tracked.confluence4?.bearish, "BEAR"),
+          },
+          firstTop10: {
+            bullish: enrichFirst10(tracked.firstTop10?.bullish),
+            bearish: enrichFirst10(tracked.firstTop10?.bearish),
+          },
           orderblockDebug: obDebug,
           engines: {
             orderblock: {
