@@ -273,7 +273,7 @@ function renderBoardColumn(rows, side, total) {
         <span>${isBull ? "▲ Bullish Leaders" : "▼ Bearish Leaders"}</span>
         <div class="rl-group">
           <span class="rl-badge">Showing ${rows.length} of ${total}</span>
-          <button type="button" class="rl-btn" data-copy-table="board-${side}" style="padding:2px 7px;font-size:11px" title="Copy ${side} symbols for TradingView">📋 Copy</button>
+          <button type="button" class="rl-btn" data-copy-table="board-${side}" style="padding:2px 7px;font-size:11px" title="Copy ${side} symbols for TradingView">📋</button>
         </div>
       </div>
       <div class="rl-table-wrap">
@@ -330,7 +330,7 @@ function renderCrossEngineView() {
         <span>Multi-Engine Confluence (Top ${data.topN} Agreement @ ${data.hhmm || "—"})</span>
         <div class="rl-group">
           <span class="rl-badge good">${conf.length} Confluence Stocks</span>
-          <button type="button" class="rl-btn" data-copy-table="cross" style="padding:2px 7px;font-size:11px" title="Copy symbols for TradingView">📋 Copy</button>
+          <button type="button" class="rl-btn" data-copy-table="cross" style="padding:2px 7px;font-size:11px" title="Copy symbols for TradingView">📋</button>
         </div>
       </div>
       <div class="rl-table-wrap">
@@ -509,7 +509,7 @@ function renderStockSummaryCard() {
         <div class="rl-table-wrap">
           <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 2px 6px">
             <span class="rl-label">Top-10 Engine Entries (${entries.length})</span>
-            <button type="button" class="rl-btn" data-copy-table="summary-entries" style="padding:2px 7px;font-size:11px" title="Copy symbol">📋 Copy</button>
+            <button type="button" class="rl-btn" data-copy-table="summary-entries" style="padding:2px 7px;font-size:11px" title="Copy symbol">📋</button>
           </div>
           <table class="rl-table">
             <thead>
@@ -674,13 +674,13 @@ function renderConfluence4Card() {
               <th class="rl-pos">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
                   <span>▲ Bullish ${lvl}/4 (${bullCount})</span>
-                  <button type="button" class="rl-btn" data-conf4-copy="bullish" style="padding:2px 7px;font-size:11px" title="Copy Bullish ${lvl}/4 symbols for TradingView">📋 Copy</button>
+                  <button type="button" class="rl-btn" data-conf4-copy="bullish" style="padding:2px 7px;font-size:11px" title="Copy Bullish ${lvl}/4 symbols for TradingView">📋</button>
                 </div>
               </th>
               <th class="rl-neg">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
                   <span>▼ Bearish ${lvl}/4 (${bearCount})</span>
-                  <button type="button" class="rl-btn" data-conf4-copy="bearish" style="padding:2px 7px;font-size:11px" title="Copy Bearish ${lvl}/4 symbols for TradingView">📋 Copy</button>
+                  <button type="button" class="rl-btn" data-conf4-copy="bearish" style="padding:2px 7px;font-size:11px" title="Copy Bearish ${lvl}/4 symbols for TradingView">📋</button>
                 </div>
               </th>
             </tr>
@@ -776,7 +776,7 @@ function renderTimelineView() {
         <span>${state.timelineSymbol || "—"} — Cross-Engine Timeline (${state.stepMinutes}m · ${isSimp ? "Simplified" : "Detailed"})</span>
         <div class="rl-group">
           <span class="rl-badge">${rows.length} intervals</span>
-          <button type="button" class="rl-btn" data-copy-table="timeline" style="padding:2px 7px;font-size:11px" title="Copy symbol">📋 Copy</button>
+          <button type="button" class="rl-btn" data-copy-table="timeline" style="padding:2px 7px;font-size:11px" title="Copy symbol">📋</button>
         </div>
       </div>
       <div class="rl-table-wrap">
@@ -982,7 +982,7 @@ function renderDayTopView() {
           <span>${isBull ? `▲ ${engLabel} — Bullish Top-${n}` : `▼ ${engLabel} — Bearish Top-${n}`} (${rows.length})</span>
           <div class="rl-group">
             <span class="rl-badge">${rows.length} stocks</span>
-            <button type="button" class="rl-btn" data-copy-table="daytop-${engId}-${side}" style="padding:2px 7px;font-size:11px" title="Copy ${engLabel} ${side} Top-${n} symbols for TradingView">📋 Copy</button>
+            <button type="button" class="rl-btn" data-copy-table="daytop-${engId}-${side}" style="padding:2px 7px;font-size:11px" title="Copy ${engLabel} ${side} Top-${n} symbols for TradingView">📋</button>
           </div>
         </div>
         <div class="rl-table-wrap">
@@ -1172,7 +1172,7 @@ function renderBacktestView() {
                 ? `Persistence (${(bt.persistence || []).length})`
                 : `Rapid Movers (${(bt.rapidMovers || []).length})`
           }</span>
-          <button type="button" class="rl-btn" data-copy-table="bt-${state.backtestSubTab}" style="padding:2px 7px;font-size:11px" title="Copy symbols for TradingView">📋 Copy</button>
+          <button type="button" class="rl-btn" data-copy-table="bt-${state.backtestSubTab}" style="padding:2px 7px;font-size:11px" title="Copy symbols for TradingView">📋</button>
         </div>
         <div class="rl-table-wrap">
           ${

@@ -587,7 +587,7 @@ export function createWorkspace({ getState, actions: A }) {
           : engId === "orderblock" && homeSummaryData?.orderblockDebug
             ? `<p class="muted pick-none">Waiting… (${homeSummaryData.orderblockDebug.available}/${homeSummaryData.orderblockDebug.total} available${homeSummaryData.orderblockDebug.reasons?.[0]?.reason ? " · " + esc(homeSummaryData.orderblockDebug.reasons[0].reason) : ""})</p>`
             : '<p class="muted pick-none">Waiting…</p>';
-      return `<article class="workspace-card home-engine-panel" data-engine-card="${esc(engId)}"><header class="home-engine-head"><h3>${esc(eng.name)}</h3><button type="button" class="text-button hr-open-btn" data-navigate="${esc(eng.view)}">Open ↗</button></header><div class="home-engine-cols"><div class="home-engine-col bull"><h4>Bullish</h4><div class="home-rank-list">${renderRows(eng.bullish || [], "bullish")}</div></div><div class="home-engine-col bear"><h4>Bearish</h4><div class="home-rank-list">${renderRows(eng.bearish || [], "bearish")}</div></div></div></article>`;
+      return `<article class="workspace-card home-engine-panel" data-engine-card="${esc(engId)}"><header class="home-engine-head"><h3>${esc(eng.name)}</h3><button type="button" class="text-button hr-open-btn" data-navigate="${esc(eng.view)}">Open ↗</button></header><div class="home-engine-cols"><div class="home-engine-col bull"><div class="home-col-head"><h4>Bullish (${(eng.bullish || []).length})</h4><button type="button" class="home-copy-btn" data-home-copy="engine:${esc(engId)}:bullish" title="Copy Bullish Top 5 symbols for TradingView">📋</button></div><div class="home-rank-list">${renderRows(eng.bullish || [], "bullish")}</div></div><div class="home-engine-col bear"><div class="home-col-head"><h4>Bearish (${(eng.bearish || []).length})</h4><button type="button" class="home-copy-btn" data-home-copy="engine:${esc(engId)}:bearish" title="Copy Bearish Top 5 symbols for TradingView">📋</button></div><div class="home-rank-list">${renderRows(eng.bearish || [], "bearish")}</div></div></div></article>`;
     };
     const conf4 = homeSummaryData?.confluence4 || { bullish: [], bearish: [] };
     const first10 = homeSummaryData?.firstTop10 || { bullish: [], bearish: [] };
@@ -612,16 +612,22 @@ export function createWorkspace({ getState, actions: A }) {
         .sort((a, b) => b.pdhlBreakoutTs - a.pdhlBreakoutTs || a.symbol.localeCompare(b.symbol));
       const allRows = list;
       const buckets = [
-        { title: "All 4 Ready (≤ 1PM)", rows: all4Rows, timeField: "allFourTimeIst", empty: "No All 4 Ready stocks yet…" },
-        { title: "30M / 1H ORB Breakout (≤ 1PM)", rows: orbRows, timeField: "orbBreakoutTimeIst", empty: "No ORB breakouts yet…" },
-        { title: "PDHL Breakout (≤ 1PM)", rows: pdhlRows, timeField: "pdhlBreakoutTimeIst", empty: "No PDHL breakouts yet…" },
-        { title: "All 4/4 Stocks", rows: allRows, timeField: "firstTimeIst", empty: "No 4/4 Confluence yet…" },
+        { key: "all4", title: "All 4 Ready (≤ 1PM)", rows: all4Rows, timeField: "allFourTimeIst", empty: "No All 4 Ready stocks yet…" },
+        { key: "orb", title: "30M / 1H ORB Breakout (≤ 1PM)", rows: orbRows, timeField: "orbBreakoutTimeIst", empty: "No ORB breakouts yet…" },
+        { key: "pdhl", title: "PDHL Breakout (≤ 1PM)", rows: pdhlRows, timeField: "pdhlBreakoutTimeIst", empty: "No PDHL breakouts yet…" },
+        { key: "all", title: "All 4/4 Stocks", rows: allRows, timeField: "firstTimeIst", empty: "No 4/4 Confluence yet…" },
       ];
       return buckets
         .map(
           (b) => `
             <div class="home-conf4-sub">
-              <div class="home-conf4-subhead"><span>${b.title}</span><span>${b.rows.length}</span></div>
+              <div class="home-conf4-subhead">
+                <span>${b.title}</span>
+                <span class="home-conf4-submeta">
+                  <span>${b.rows.length}</span>
+                  <button type="button" class="home-copy-btn" data-home-copy="conf4:${side}:${b.key}" title="Copy ${esc(b.title)} symbols for TradingView">📋</button>
+                </span>
+              </div>
               <div class="home-rank-list home-scroll-5">${renderConf4Rows(b.rows, side, b.timeField, b.empty)}</div>
             </div>`,
         )
@@ -630,13 +636,10 @@ export function createWorkspace({ getState, actions: A }) {
     const renderFirst10Rows = (list, side) =>
       list.length
         ? list
-            .map((r) => {
-              const rankText =
-                r.currentRank && r.currentRank !== r.entryRank
-                  ? `#${r.entryRank}→#${r.currentRank}`
-                  : `#${r.entryRank}`;
-              return `<button type="button" class="home-first10-row with-sector ${side}" data-open-stock="${esc(r.symbol)}"><span class="hr-time">${esc(r.firstTimeIst)}</span><span class="hf-eng">${esc(r.spotterName)}</span><b class="hr-sym">${esc(r.symbol)}</b><span class="home-sec-col">${esc(r.sector || "—")}</span><span class="hf-rank">${esc(rankText)}</span><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`;
-            })
+            .map(
+              (r) =>
+                `<button type="button" class="home-first10-row with-sector ${side}" data-open-stock="${esc(r.symbol)}"><span class="hr-time">${esc(r.firstTimeIst)}</span><span class="hf-eng">${esc(r.spotterName)}</span><b class="hr-sym">${esc(r.symbol)}</b><span class="home-sec-col">${esc(r.sector || "—")}</span><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`,
+            )
             .join("")
         : '<p class="muted pick-none">Waiting for Top 10 entries…</p>';
 
@@ -649,14 +652,12 @@ export function createWorkspace({ getState, actions: A }) {
           <div class="home-engine-col bull">
             <div class="home-col-head">
               <h4>Bullish Leaders (${conf4.bullish.length})</h4>
-              <button type="button" class="home-copy-btn" data-home-copy="conf4:bullish" title="Copy Bullish symbols for TradingView">📋 Copy</button>
             </div>
             ${renderConf4Buckets(conf4.bullish, "bullish")}
           </div>
           <div class="home-engine-col bear">
             <div class="home-col-head">
               <h4>Bearish Leaders (${conf4.bearish.length})</h4>
-              <button type="button" class="home-copy-btn" data-home-copy="conf4:bearish" title="Copy Bearish symbols for TradingView">📋 Copy</button>
             </div>
             ${renderConf4Buckets(conf4.bearish, "bearish")}
           </div>
@@ -666,20 +667,20 @@ export function createWorkspace({ getState, actions: A }) {
     const first10Section = `
       <section class="workspace-card home-tracker-panel" aria-label="Top 10 First Entry Log">
         <header class="home-engine-head">
-          <h3>Top-10 First Entry Log <small class="muted">(First Engine Appearance · Live Rank)</small></h3>
+          <h3>Top-10 First Entry Log <small class="muted">(First Engine Appearance)</small></h3>
         </header>
         <div class="home-engine-cols">
           <div class="home-engine-col bull">
             <div class="home-col-head">
               <h4>Bullish (${first10.bullish.length})</h4>
-              <button type="button" class="home-copy-btn" data-home-copy="first10:bullish" title="Copy Bullish symbols for TradingView">📋 Copy</button>
+              <button type="button" class="home-copy-btn" data-home-copy="first10:bullish" title="Copy Bullish symbols for TradingView">📋</button>
             </div>
             <div class="home-rank-list home-scroll-5">${renderFirst10Rows(first10.bullish, "bullish")}</div>
           </div>
           <div class="home-engine-col bear">
             <div class="home-col-head">
               <h4>Bearish (${first10.bearish.length})</h4>
-              <button type="button" class="home-copy-btn" data-home-copy="first10:bearish" title="Copy Bearish symbols for TradingView">📋 Copy</button>
+              <button type="button" class="home-copy-btn" data-home-copy="first10:bearish" title="Copy Bearish symbols for TradingView">📋</button>
             </div>
             <div class="home-rank-list home-scroll-5">${renderFirst10Rows(first10.bearish, "bearish")}</div>
           </div>
@@ -934,14 +935,14 @@ export function createWorkspace({ getState, actions: A }) {
           <div class="home-engine-col bull">
             <div class="home-col-head">
               <h4>▲ Bullish Confirmed (${d.confirmed.bullish.length})</h4>
-              <button type="button" class="home-copy-btn" data-alerts-copy="confirmed:bullish" title="Copy Bullish Confirmed symbols for TradingView">📋 Copy</button>
+              <button type="button" class="home-copy-btn" data-alerts-copy="confirmed:bullish" title="Copy Bullish Confirmed symbols for TradingView">📋</button>
             </div>
             <div class="home-rank-list">${renderAlertRows(d.confirmed.bullish, true)}</div>
           </div>
           <div class="home-engine-col bear">
             <div class="home-col-head">
               <h4>▼ Bearish Confirmed (${d.confirmed.bearish.length})</h4>
-              <button type="button" class="home-copy-btn" data-alerts-copy="confirmed:bearish" title="Copy Bearish Confirmed symbols for TradingView">📋 Copy</button>
+              <button type="button" class="home-copy-btn" data-alerts-copy="confirmed:bearish" title="Copy Bearish Confirmed symbols for TradingView">📋</button>
             </div>
             <div class="home-rank-list">${renderAlertRows(d.confirmed.bearish, true)}</div>
           </div>
@@ -956,14 +957,14 @@ export function createWorkspace({ getState, actions: A }) {
           <div class="home-engine-col bull">
             <div class="home-col-head">
               <h4>▲ Bullish Pre-Alerts (${d.unconfirmed.bullish.length})</h4>
-              <button type="button" class="home-copy-btn" data-alerts-copy="unconfirmed:bullish" title="Copy Bullish Pre-Alert symbols for TradingView">📋 Copy</button>
+              <button type="button" class="home-copy-btn" data-alerts-copy="unconfirmed:bullish" title="Copy Bullish Pre-Alert symbols for TradingView">📋</button>
             </div>
             <div class="home-rank-list">${renderAlertRows(d.unconfirmed.bullish, false)}</div>
           </div>
           <div class="home-engine-col bear">
             <div class="home-col-head">
               <h4>▼ Bearish Pre-Alerts (${d.unconfirmed.bearish.length})</h4>
-              <button type="button" class="home-copy-btn" data-alerts-copy="unconfirmed:bearish" title="Copy Bearish Pre-Alert symbols for TradingView">📋 Copy</button>
+              <button type="button" class="home-copy-btn" data-alerts-copy="unconfirmed:bearish" title="Copy Bearish Pre-Alert symbols for TradingView">📋</button>
             </div>
             <div class="home-rank-list">${renderAlertRows(d.unconfirmed.bearish, false)}</div>
           </div>
@@ -1079,18 +1080,21 @@ export function createWorkspace({ getState, actions: A }) {
     }
     const copyBtn = e.target.closest("[data-home-copy]");
     if (copyBtn) {
-      const [bucket, side] = copyBtn.dataset.homeCopy.split(":");
-      const list =
-        bucket === "conf4"
-          ? homeSummaryData?.confluence4?.[side] || []
-          : homeSummaryData?.firstTop10?.[side] || [];
-      const text = [...new Set(list.map((r) => r.symbol))].join(",");
-      if (!text) {
-        A.toast?.(`No ${side} symbols to copy yet`);
+      const scope =
+        copyBtn.closest(".home-conf4-sub, .home-engine-col") || homeRoot;
+      const symbols = [
+        ...new Set(
+          [...scope.querySelectorAll("[data-open-stock]")]
+            .map((el) => el.dataset.openStock)
+            .filter(Boolean),
+        ),
+      ];
+      if (!symbols.length) {
+        A.toast?.("No symbols to copy yet");
         return;
       }
-      navigator.clipboard?.writeText(text).catch(() => {});
-      A.toast?.(`Copied ${list.length} ${side} symbols`);
+      navigator.clipboard?.writeText(symbols.join(",")).catch(() => {});
+      A.toast?.(`Copied ${symbols.length} symbols`);
       return;
     }
     const stock = e.target.closest("[data-open-stock]");
