@@ -37,12 +37,20 @@ export function marketFetchPlan(status, now, state = {}) {
       (status.missingOpen ?? 0) > 0 &&
       openRetryCount < 3 &&
       now >= (state.openRetryAt ? state.openRetryAt + 120000 : 0);
+    const hasCandleGaps = Boolean(status.candleGaps?.hasGaps);
+    const gapRetryCount =
+      state.gapRetryDate === target.date ? state.gapRetryAttempts || 0 : 0;
+    const needsGapBackfill =
+      hasCandleGaps &&
+      gapRetryCount < 5 &&
+      now >= (state.gapRetryAt ? state.gapRetryAt + 120000 : 0);
     const liveAndBackfilled =
       status.liveFeed?.connected &&
       status.available > 0 &&
       status.coverage?.complete &&
       !status.liveSeeded &&
       !needsOpenBackfill &&
+      !needsGapBackfill &&
       status.sessionDate === target.date &&
       (status.latestFetchedAt ?? 0) >= target.openAt;
     if (liveAndBackfilled)
@@ -63,10 +71,12 @@ export function marketFetchPlan(status, now, state = {}) {
       reason: "Shared minute snapshots during the IST exchange session.",
     };
   }
+  const hasCandleGaps = Boolean(status.candleGaps?.hasGaps);
   const complete =
     status.sessionDate === target.date &&
     status.available > 0 &&
     status.coverage?.complete &&
+    !hasCandleGaps &&
     !status.failed;
   const closingFresh =
     complete &&

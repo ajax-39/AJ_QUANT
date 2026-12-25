@@ -5,11 +5,13 @@ const modalState = {
   queue: [],
   index: -1,
   summary: null,
-  tf: 5,
+  tf: 10,
   showOB: true,
+  obMode: "smc",
   filterObBySide: true,
   showSR: false,
   showORB: true,
+  showPivots: true,
   chart: null,
   backdrop: null,
   keyBound: false,
@@ -104,6 +106,11 @@ function renderModal() {
           <label class="rl-chip ${modalState.showOB ? "active" : ""}">
             <input type="checkbox" id="rl-home-ob" ${modalState.showOB ? "checked" : ""} /> OB
           </label>
+          <select id="rl-home-ob-mode" class="rl-select" style="padding:2px 6px;font-size:11px" title="OB Detection Mode (SMC OB works on 10M/15M)">
+            <option value="smc" ${modalState.obMode === "smc" ? "selected" : ""}>SMC OB</option>
+            <option value="engine" ${modalState.obMode === "engine" ? "selected" : ""}>Engine OB</option>
+          </select>
+          ${modalState.showOB && modalState.obMode === "smc" && modalState.tf !== 10 && modalState.tf !== 15 ? '<span class="rl-muted" style="font-size:11px">(10M/15M only)</span>' : ""}
           <label class="rl-chip ${modalState.filterObBySide ? "active" : ""}" title="Show only OBs matching chart direction">
             <input type="checkbox" id="rl-home-ob-side" ${modalState.filterObBySide ? "checked" : ""} /> Side OB
           </label>
@@ -112,6 +119,9 @@ function renderModal() {
           </label>
           <label class="rl-chip ${modalState.showORB ? "active" : ""}">
             <input type="checkbox" id="rl-home-orb" ${modalState.showORB ? "checked" : ""} /> ORB
+          </label>
+          <label class="rl-chip ${modalState.showPivots ? "active" : ""}" title="Show Traditional Pivot Points (Bias-filtered)">
+            <input type="checkbox" id="rl-home-pivots" ${modalState.showPivots ? "checked" : ""} /> Pivots
           </label>
         </div>
         <div class="rl-group">
@@ -139,6 +149,10 @@ function renderModal() {
     modalState.showOB = e.target.checked;
     renderModal();
   });
+  el.querySelector("#rl-home-ob-mode")?.addEventListener("change", (e) => {
+    modalState.obMode = e.target.value || "smc";
+    renderModal();
+  });
   el.querySelector("#rl-home-ob-side")?.addEventListener("change", (e) => {
     modalState.filterObBySide = e.target.checked;
     renderModal();
@@ -149,6 +163,10 @@ function renderModal() {
   });
   el.querySelector("#rl-home-orb")?.addEventListener("change", (e) => {
     modalState.showORB = e.target.checked;
+    renderModal();
+  });
+  el.querySelector("#rl-home-pivots")?.addEventListener("change", (e) => {
+    modalState.showPivots = e.target.checked;
     renderModal();
   });
 
@@ -186,9 +204,11 @@ function renderModal() {
       timeframe: modalState.tf,
       showVWAP: true,
       showZones: modalState.showOB,
+      obMode: modalState.obMode,
       filterObBySide: modalState.filterObBySide,
       showLevels: modalState.showSR,
       showOrb: modalState.showORB,
+      showPivots: modalState.showPivots,
       showVolume: chartStock.bars.some((b) => b.volume > 0),
     });
   }

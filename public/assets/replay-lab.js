@@ -36,11 +36,14 @@ const state = {
   timelineParams: {}, // engineId -> Set(paramKey)
   timelineData: null,
   summaryData: null,
-  summaryChartTf: 5,
+  summaryTopN: 5,
+  summaryChartTf: 10,
   chartShowOB: true,
+  chartObMode: "smc",
   chartFilterObBySide: true,
   chartShowSR: false,
   chartShowORB: true,
+  chartShowPivots: true,
   popupSummary: null,
   popupQueue: [],
   popupIndex: -1,
@@ -52,6 +55,8 @@ const state = {
   dayTopN: 5,
   dayTopEngine: "all",
   dayTopFilter: "all4-only",
+  dayTopObMode: "smc",
+  dayTopEmaFilter: "yes",
   dayTopSort: "all4",
   dayTopData: null,
   backtestData: null,
@@ -508,7 +513,15 @@ function renderStockSummaryCard() {
 
         <div class="rl-table-wrap">
           <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 2px 6px">
-            <span class="rl-label">Top-10 Engine Entries (${entries.length})</span>
+            <div class="rl-group">
+              <span class="rl-label">Top-${state.summaryTopN} Engine Entries (${entries.length})</span>
+              ${[3, 5, 10]
+                .map(
+                  (k) =>
+                    `<button type="button" class="rl-btn ${state.summaryTopN === k ? "active" : ""}" data-summary-topn="${k}" style="padding:2px 7px;font-size:11px">Top ${k}</button>`,
+                )
+                .join("")}
+            </div>
             <button type="button" class="rl-btn" data-copy-table="summary-entries" style="padding:2px 7px;font-size:11px" title="Copy symbol">📋</button>
           </div>
           <table class="rl-table">
@@ -516,7 +529,8 @@ function renderStockSummaryCard() {
               <tr>
                 <th>Engine</th>
                 <th>Side</th>
-                <th>1st Top-10 Time</th>
+                <th>1st Top-${state.summaryTopN} Time</th>
+                <th>1st Exit Time</th>
                 <th>Entry Rank</th>
                 <th>Entry Price</th>
               </tr>
@@ -533,12 +547,13 @@ function renderStockSummaryCard() {
                   <td><b>${ENGINE_LABELS[e.engine]}</b></td>
                   <td class="${e.side === "BULL" ? "rl-pos" : "rl-neg"}">${e.side}</td>
                   <td><b>${e.firstTimeIst}</b></td>
+                  <td>${e.firstExitTimeIst ? `<b>${e.firstExitTimeIst}</b>` : '<span class="rl-muted">EOD</span>'}</td>
                   <td>${fmtRank(e.entryRank, e.side, false)}</td>
                   <td>${e.entryPrice} <span class="${mvCls}">(${mv > 0 ? "+" : ""}${mv.toFixed(2)}%)</span></td>
                 </tr>`;
                       })
                       .join("")
-                  : `<tr><td colspan="5" class="rl-empty">${sum.symbol} never entered Top 10 (Bullish or Bearish) in any engine on ${sum.date}.</td></tr>`
+                  : `<tr><td colspan="6" class="rl-empty">${sum.symbol} never entered Top ${state.summaryTopN} (Bullish or Bearish) in any engine on ${sum.date}.</td></tr>`
               }
             </tbody>
           </table>
@@ -557,6 +572,11 @@ function renderStockSummaryCard() {
               <label class="rl-chip ${state.chartShowOB ? "active" : ""}" style="margin-left:6px">
                 <input type="checkbox" class="rl-toggle-ob" ${state.chartShowOB ? "checked" : ""} /> OB
               </label>
+              <select class="rl-select rl-toggle-ob-mode" style="padding:2px 6px;font-size:11px" title="OB Detection Mode (SMC OB works on 10M/15M)">
+                <option value="smc" ${state.chartObMode === "smc" ? "selected" : ""}>SMC OB</option>
+                <option value="engine" ${state.chartObMode === "engine" ? "selected" : ""}>Engine OB</option>
+              </select>
+              ${state.chartShowOB && state.chartObMode === "smc" && state.summaryChartTf !== 10 && state.summaryChartTf !== 15 ? '<span class="rl-muted" style="font-size:11px">(10M/15M only)</span>' : ""}
               <label class="rl-chip ${state.chartFilterObBySide ? "active" : ""}" title="Show only OBs matching chart direction">
                 <input type="checkbox" class="rl-toggle-ob-side" ${state.chartFilterObBySide ? "checked" : ""} /> Side OB
               </label>
@@ -565,6 +585,9 @@ function renderStockSummaryCard() {
               </label>
               <label class="rl-chip ${state.chartShowORB ? "active" : ""}">
                 <input type="checkbox" class="rl-toggle-orb" ${state.chartShowORB ? "checked" : ""} /> ORB
+              </label>
+              <label class="rl-chip ${state.chartShowPivots ? "active" : ""}" title="Show Traditional Pivot Points (Bias-filtered)">
+                <input type="checkbox" class="rl-toggle-pivots" ${state.chartShowPivots ? "checked" : ""} /> Pivots
               </label>
             </div>
             <span id="rl-summary-tooltip" class="rl-muted" style="font-size:12px">Hover chart for OHLC</span>
@@ -867,18 +890,36 @@ function renderTimelineView() {
   `;
 }
 
+function getDayTopOb(r, obMode = state.dayTopObMode) {
+  return obMode === "smc"
+    ? { ts: r.smcObTs ?? null, timeIst: r.smcObTimeIst ?? null }
+    : { ts: r.firstObTs ?? null, timeIst: r.firstObTimeIst ?? null };
+}
+
+function getDayTopAll4(r, obMode = state.dayTopObMode) {
+  return obMode === "smc"
+    ? { ts: r.allFourSmcTs ?? null, timeIst: r.allFourSmcTimeIst ?? null }
+    : { ts: r.allFourTs ?? null, timeIst: r.allFourTimeIst ?? null };
+}
+
 function filterAndSortDayTopRows(rows) {
   const filterMode = state.dayTopFilter || "all4-only";
+  const emaFilter = state.dayTopEmaFilter || "all";
   const sortMode = state.dayTopSort || "all4";
   let list = Array.isArray(rows) ? [...rows] : [];
   if (filterMode === "pdhl-only") {
     list = list.filter((r) => r.pdhlBreakoutTs != null);
   } else if (filterMode === "ob-only") {
-    list = list.filter((r) => r.firstObTs != null);
+    list = list.filter((r) => getDayTopOb(r).ts != null);
   } else if (filterMode === "orb-only") {
     list = list.filter((r) => r.orbBreakoutTs != null);
   } else if (filterMode === "all4-only") {
-    list = list.filter((r) => r.allFourTs != null);
+    list = list.filter((r) => getDayTopAll4(r).ts != null);
+  }
+  if (emaFilter === "yes") {
+    list = list.filter((r) => r.dailyEmaAligned === true);
+  } else if (emaFilter === "no") {
+    list = list.filter((r) => r.dailyEmaAligned === false);
   }
   if (sortMode === "pdhl") {
     list.sort(
@@ -890,7 +931,7 @@ function filterAndSortDayTopRows(rows) {
   } else if (sortMode === "ob") {
     list.sort(
       (a, b) =>
-        (a.firstObTs ?? Number.POSITIVE_INFINITY) - (b.firstObTs ?? Number.POSITIVE_INFINITY) ||
+        (getDayTopOb(a).ts ?? Number.POSITIVE_INFINITY) - (getDayTopOb(b).ts ?? Number.POSITIVE_INFINITY) ||
         a.firstTs - b.firstTs ||
         a.symbol.localeCompare(b.symbol),
     );
@@ -904,7 +945,7 @@ function filterAndSortDayTopRows(rows) {
   } else if (sortMode === "all4") {
     list.sort(
       (a, b) =>
-        (a.allFourTs ?? Number.POSITIVE_INFINITY) - (b.allFourTs ?? Number.POSITIVE_INFINITY) ||
+        (getDayTopAll4(a).ts ?? Number.POSITIVE_INFINITY) - (getDayTopAll4(b).ts ?? Number.POSITIVE_INFINITY) ||
         a.firstTs - b.firstTs ||
         a.symbol.localeCompare(b.symbol),
     );
@@ -917,6 +958,13 @@ function filterAndSortDayTopRows(rows) {
     );
   }
   return list;
+}
+
+function fmtDisplayDate(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ""))) return iso || "";
+  const [y, m, d] = iso.split("-");
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${d}-${months[Number(m) - 1] || m}-${y}`;
 }
 
 function fmtIstAmPmMs(ms) {
@@ -934,7 +982,11 @@ function mergeDayTopRows(byEngine, enginesList, sideKey) {
     for (const r of byEngine?.[engId]?.[sideKey] || []) {
       const prev = bySym.get(r.symbol);
       if (!prev) {
-        bySym.set(r.symbol, { ...r });
+        bySym.set(r.symbol, {
+          ...r,
+          firstExitTs: r.allEnginesExitTs ?? null,
+          firstExitTimeIst: r.allEnginesExitTimeIst ?? null,
+        });
       } else if (r.firstTs < prev.firstTs) {
         const allFourTs =
           r.firstTs != null &&
@@ -943,12 +995,23 @@ function mergeDayTopRows(byEngine, enginesList, sideKey) {
           prev.orbBreakoutTs != null
             ? Math.max(r.firstTs, prev.pdhlBreakoutTs, prev.firstObTs, prev.orbBreakoutTs)
             : null;
+        const allFourSmcTs =
+          r.firstTs != null &&
+          prev.pdhlBreakoutTs != null &&
+          prev.smcObTs != null &&
+          prev.orbBreakoutTs != null
+            ? Math.max(r.firstTs, prev.pdhlBreakoutTs, prev.smcObTs, prev.orbBreakoutTs)
+            : null;
         bySym.set(r.symbol, {
           ...prev,
           firstTs: r.firstTs,
           firstTimeIst: r.firstTimeIst,
+          firstExitTs: r.allEnginesExitTs ?? null,
+          firstExitTimeIst: r.allEnginesExitTimeIst ?? null,
           allFourTs,
           allFourTimeIst: allFourTs != null ? fmtIstAmPmMs(allFourTs) : null,
+          allFourSmcTs,
+          allFourSmcTimeIst: allFourSmcTs != null ? fmtIstAmPmMs(allFourSmcTs) : null,
         });
       }
     }
@@ -961,16 +1024,19 @@ function renderDayTopView() {
   const n = state.dayTopN || 5;
   const eng = state.dayTopEngine || "all";
   const filterMode = state.dayTopFilter || "all4-only";
+  const obMode = state.dayTopObMode || "smc";
+  const emaFilter = state.dayTopEmaFilter || "all";
   const sortMode = state.dayTopSort || "all4";
   const enginesToShow = eng === "all" ? ENGINES : [eng];
 
   const isSimp = state.mode === "simplified";
   const showArrival = !isSimp || (filterMode === "none" && sortMode === "arrival");
+  const showExit = !isSimp;
   const showPdhl = !isSimp || filterMode === "pdhl-only" || filterMode === "pdhl-all" || (filterMode === "none" && sortMode === "pdhl");
   const showOb = !isSimp || filterMode === "ob-only" || (filterMode === "none" && sortMode === "ob");
   const showOrb = !isSimp || filterMode === "orb-only" || (filterMode === "none" && sortMode === "orb");
   const showAll4 = !isSimp || filterMode === "all4-only" || (filterMode === "none" && sortMode === "all4");
-  const visibleTimeCols = [showArrival, showPdhl, showOb, showOrb, showAll4].filter(Boolean).length;
+  const visibleTimeCols = [showArrival, showExit, showPdhl, showOb, showOrb, showAll4].filter(Boolean).length;
 
   const renderCol = (engId, rawRows, side) => {
     const isBull = side === "BULL";
@@ -990,12 +1056,14 @@ function renderDayTopView() {
             <thead>
               <tr>
                 ${showArrival ? "<th>1st Arrival</th>" : ""}
+                ${showExit ? "<th>1st Exit</th>" : ""}
                 ${showPdhl ? "<th>PDHL Breakout</th>" : ""}
                 ${showOb ? "<th>1st OB</th>" : ""}
                 ${showOrb ? "<th>30M/1H ORB</th>" : ""}
                 ${showAll4 ? "<th>All 4 Time</th>" : ""}
                 <th>Symbol</th>
                 <th>Sector</th>
+                <th>Daily EMA</th>
                 <th>Engines</th>
               </tr>
             </thead>
@@ -1015,29 +1083,43 @@ function renderDayTopView() {
                           : filterMode === "pdhl-all"
                             ? `<span class="rl-muted" title="${lvlTitle}">⏳ Pending</span>`
                             : `<span class="rl-muted" title="${lvlTitle}">—</span>`;
-                        const obCell = r.firstObTimeIst
-                          ? `<span title="First ${isBull ? "bullish" : "bearish"} Order Block confirmed"><b>${r.firstObTimeIst}</b></span>`
-                          : `<span class="rl-muted" title="No ${isBull ? "bullish" : "bearish"} OB confirmed">—</span>`;
+                        const obInfo = getDayTopOb(r, obMode);
+                        const obCell = obInfo.timeIst
+                          ? `<span title="${obMode === "smc" ? `First 10M ${isBull ? "bullish" : "bearish"} SMC OB confirmed` : `First ${isBull ? "bullish" : "bearish"} Engine OB confirmed`}"><b>${obInfo.timeIst}</b></span>`
+                          : `<span class="rl-muted" title="No ${isBull ? "bullish" : "bearish"} ${obMode === "smc" ? "10M SMC OB" : "Engine OB"} confirmed">—</span>`;
                         const orbCell = r.orbBreakoutTimeIst
                           ? `<span title="5m close beyond 1st 30M or 1H ORB ≤ 1:00 PM"><b>${r.orbBreakoutTimeIst}</b></span>`
                           : `<span class="rl-muted">—</span>`;
-                        const all4Cell = r.allFourTimeIst
-                          ? `<span class="${isBull ? "rl-pos" : "rl-neg"}" title="All 4 conditions satisfied (Arrival + PDHL + OB + ORB)"><b>${r.allFourTimeIst}</b></span>`
+                        const all4Info = getDayTopAll4(r, obMode);
+                        const all4Cell = all4Info.timeIst
+                          ? `<span class="${isBull ? "rl-pos" : "rl-neg"}" title="All 4 conditions satisfied (Arrival + PDHL + ${obMode === "smc" ? "SMC OB" : "Engine OB"} + ORB)"><b>${all4Info.timeIst}</b></span>`
                           : `<span class="rl-muted">—</span>`;
+                        const emaTitle =
+                          r.dailyEma9 != null && r.dailyEma20 != null
+                            ? `Daily 9 EMA: ${r.dailyEma9} vs 20 EMA: ${r.dailyEma20} (${r.dailyEmaBias === "BULL" ? "Bullish" : r.dailyEmaBias === "BEAR" ? "Bearish" : "Flat"})`
+                            : "Daily EMA unavailable";
+                        const emaCell =
+                          r.dailyEmaAligned === true
+                            ? `<span class="rl-pos" title="${emaTitle}"><b>Yes</b></span>`
+                            : r.dailyEmaAligned === false
+                              ? `<span class="rl-neg" title="${emaTitle}">No</span>`
+                              : `<span class="rl-muted" title="${emaTitle}">—</span>`;
                         return `
                   <tr>
                     ${showArrival ? `<td><b>${r.firstTimeIst}</b></td>` : ""}
+                    ${showExit ? `<td>${r.firstExitTimeIst ? `<b>${r.firstExitTimeIst}</b>` : '<span class="rl-muted">EOD</span>'}</td>` : ""}
                     ${showPdhl ? `<td>${pdhlCell}</td>` : ""}
                     ${showOb ? `<td>${obCell}</td>` : ""}
                     ${showOrb ? `<td>${orbCell}</td>` : ""}
                     ${showAll4 ? `<td>${all4Cell}</td>` : ""}
-                    <td><button class="rl-sym-link" data-sym="${r.symbol}" data-all4-ts="${r.allFourTs ?? ""}" data-side="${r.side}">${r.symbol}</button></td>
+                    <td><button class="rl-sym-link" data-sym="${r.symbol}" data-all4-ts="${all4Info.ts ?? ""}" data-side="${r.side}">${r.symbol}</button></td>
                     ${sectorCell(r.symbol)}
+                    <td>${emaCell}</td>
                     <td title="In Top ${n} across: ${engNames}"><span class="rl-badge">${r.engineCount || 1}/4</span></td>
                   </tr>`;
                       })
                       .join("")
-                  : `<tr><td colspan="${visibleTimeCols + 3}" class="rl-empty">No ${isBull ? "bullish" : "bearish"} stocks ${filterMode !== "none" ? "matching filter " : ""}entered Top ${n} in ${engLabel} on ${d?.date || state.selectedDate || "—"}.</td></tr>`
+                  : `<tr><td colspan="${visibleTimeCols + 4}" class="rl-empty">No ${isBull ? "bullish" : "bearish"} stocks ${filterMode !== "none" || emaFilter !== "all" ? "matching filter " : ""}entered Top ${n} in ${engLabel} on ${d?.date || state.selectedDate || "—"}.</td></tr>`
               }
             </tbody>
           </table>
@@ -1069,6 +1151,17 @@ function renderDayTopView() {
           <option value="ob-only" ${filterMode === "ob-only" ? "selected" : ""}>OB Filter (Confirmed ≤ 1PM)</option>
           <option value="orb-only" ${filterMode === "orb-only" ? "selected" : ""}>30M/1H ORB Filter (≤ 1PM)</option>
           <option value="all4-only" ${filterMode === "all4-only" ? "selected" : ""}>All 4 Ready (≤ 1PM)</option>
+        </select>
+        <span class="rl-label">OB:</span>
+        <select id="rl-daytop-obmode" class="rl-select" title="Select OB detection method for 1st OB, OB Filter, and All 4 Ready">
+          <option value="smc" ${obMode === "smc" ? "selected" : ""}>SMC OB (10M)</option>
+          <option value="engine" ${obMode === "engine" ? "selected" : ""}>Engine OB</option>
+        </select>
+        <span class="rl-label">Daily EMA:</span>
+        <select id="rl-daytop-ema" class="rl-select" title="Filter by Daily 9 EMA vs 20 EMA alignment with side">
+          <option value="all" ${emaFilter === "all" ? "selected" : ""}>All</option>
+          <option value="yes" ${emaFilter === "yes" ? "selected" : ""}>Yes (9/20 Aligned)</option>
+          <option value="no" ${emaFilter === "no" ? "selected" : ""}>No (Against)</option>
         </select>
         <span class="rl-label">Sort:</span>
         <select id="rl-daytop-sort" class="rl-select">
@@ -1292,7 +1385,7 @@ function render() {
           <select id="rl-date" class="rl-select">
             ${
               state.dates.length
-                ? state.dates.map((d) => `<option value="${d}" ${d === state.selectedDate ? "selected" : ""}>${d}</option>`).join("")
+                ? state.dates.map((d) => `<option value="${d}" ${d === state.selectedDate ? "selected" : ""}>${fmtDisplayDate(d)}</option>`).join("")
                 : `<option value="">No snapshots yet</option>`
             }
           </select>
@@ -1419,6 +1512,11 @@ function render() {
                     <label class="rl-chip ${state.chartShowOB ? "active" : ""}">
                       <input type="checkbox" class="rl-toggle-ob" ${state.chartShowOB ? "checked" : ""} /> OB
                     </label>
+                    <select class="rl-select rl-toggle-ob-mode" style="padding:2px 6px;font-size:11px" title="OB Detection Mode (SMC OB works on 10M/15M)">
+                      <option value="smc" ${state.chartObMode === "smc" ? "selected" : ""}>SMC OB</option>
+                      <option value="engine" ${state.chartObMode === "engine" ? "selected" : ""}>Engine OB</option>
+                    </select>
+                    ${state.chartShowOB && state.chartObMode === "smc" && state.summaryChartTf !== 10 && state.summaryChartTf !== 15 ? '<span class="rl-muted" style="font-size:11px">(10M/15M only)</span>' : ""}
                     <label class="rl-chip ${state.chartFilterObBySide ? "active" : ""}" title="Show only OBs matching chart direction">
                       <input type="checkbox" class="rl-toggle-ob-side" ${state.chartFilterObBySide ? "checked" : ""} /> Side OB
                     </label>
@@ -1427,6 +1525,9 @@ function render() {
                     </label>
                     <label class="rl-chip ${state.chartShowORB ? "active" : ""}">
                       <input type="checkbox" class="rl-toggle-orb" ${state.chartShowORB ? "checked" : ""} /> ORB
+                    </label>
+                    <label class="rl-chip ${state.chartShowPivots ? "active" : ""}" title="Show Traditional Pivot Points (Bias-filtered)">
+                      <input type="checkbox" class="rl-toggle-pivots" ${state.chartShowPivots ? "checked" : ""} /> Pivots
                     </label>
                   </div>
                   <div class="rl-group">
@@ -1449,7 +1550,15 @@ function bindEvents(root) {
   root.querySelector("#rl-load")?.addEventListener("click", async () => {
     const date = root.querySelector("#rl-date")?.value;
     if (date) {
-      await loadSession(date);
+      state.notice = `Loading ${fmtDisplayDate(date)}…`;
+      render();
+      try {
+        await loadSession(date);
+        state.notice = `Loaded ${fmtDisplayDate(date)} successfully (${state.symbols.length} stocks)`;
+        window.OrderbookApp?.toast?.(`Loaded ${fmtDisplayDate(date)} successfully`);
+      } catch (err) {
+        state.notice = err.message || "Failed to load session";
+      }
       render();
     }
   });
@@ -1706,6 +1815,14 @@ function bindEvents(root) {
     state.dayTopFilter = e.target.value || "none";
     render();
   });
+  root.querySelector("#rl-daytop-obmode")?.addEventListener("change", (e) => {
+    state.dayTopObMode = e.target.value || "smc";
+    render();
+  });
+  root.querySelector("#rl-daytop-ema")?.addEventListener("change", (e) => {
+    state.dayTopEmaFilter = e.target.value || "all";
+    render();
+  });
   root.querySelector("#rl-daytop-sort")?.addEventListener("change", (e) => {
     state.dayTopSort = e.target.value || "arrival";
     render();
@@ -1727,7 +1844,11 @@ function bindEvents(root) {
         const m = kind.match(/^daytop-(.+)-(BULL|BEAR)$/);
         if (m) {
           const [, engId, side] = m;
-          const raw = state.dayTopData?.byEngine?.[engId]?.[side === "BULL" ? "bullish" : "bearish"] || [];
+          const sideKey = side === "BULL" ? "bullish" : "bearish";
+          const raw =
+            engId === "all"
+              ? mergeDayTopRows(state.dayTopData?.byEngine, ENGINES, sideKey)
+              : state.dayTopData?.byEngine?.[engId]?.[sideKey] || [];
           syms = filterAndSortDayTopRows(raw).map((r) => r.symbol);
         }
       }
@@ -1842,20 +1963,27 @@ function bindEvents(root) {
       }, 120);
     });
   }
-  root.querySelector("#rl-tl-summary-btn")?.addEventListener("click", async () => {
+  async function loadSummaryData() {
     if (!state.selectedDate || !state.timelineSymbol) return;
     try {
       state.notice = `Generating summary for ${state.timelineSymbol}...`;
       render();
       state.summaryData = await apiJson(
-        `/api/replay/summary?date=${encodeURIComponent(state.selectedDate)}&symbol=${encodeURIComponent(state.timelineSymbol)}`,
+        `/api/replay/summary?date=${encodeURIComponent(state.selectedDate)}&symbol=${encodeURIComponent(state.timelineSymbol)}&topN=${state.summaryTopN}`,
       );
       state.notice = "";
     } catch (err) {
       state.notice = err.message;
     }
     render();
-  });
+  }
+  root.querySelector("#rl-tl-summary-btn")?.addEventListener("click", loadSummaryData);
+  root.querySelectorAll("[data-summary-topn]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      state.summaryTopN = Number(btn.dataset.summaryTopn) || 5;
+      loadSummaryData();
+    }),
+  );
 
   // Render stock chart inside summary card if present (exact OrderBlock chart behavior)
   const sumChartEl = root.querySelector("#rl-summary-chart");
@@ -1893,9 +2021,11 @@ function bindEvents(root) {
       timeframe: state.summaryChartTf,
       showVWAP: true,
       showZones: state.chartShowOB,
+      obMode: state.chartObMode,
       filterObBySide: state.chartFilterObBySide,
       showLevels: state.chartShowSR,
       showOrb: state.chartShowORB,
+      showPivots: state.chartShowPivots,
       showVolume: chartStock.bars.some((b) => b.volume > 0),
     });
   }
@@ -1936,9 +2066,11 @@ function bindEvents(root) {
       timeframe: state.summaryChartTf,
       showVWAP: true,
       showZones: state.chartShowOB,
+      obMode: state.chartObMode,
       filterObBySide: state.chartFilterObBySide,
       showLevels: state.chartShowSR,
       showOrb: state.chartShowORB,
+      showPivots: state.chartShowPivots,
       showVolume: chartStock.bars.some((b) => b.volume > 0),
     });
   }
@@ -1952,6 +2084,12 @@ function bindEvents(root) {
   root.querySelectorAll(".rl-toggle-ob").forEach((chk) =>
     chk.addEventListener("change", (e) => {
       state.chartShowOB = e.target.checked;
+      render();
+    }),
+  );
+  root.querySelectorAll(".rl-toggle-ob-mode").forEach((sel) =>
+    sel.addEventListener("change", (e) => {
+      state.chartObMode = e.target.value || "smc";
       render();
     }),
   );
@@ -1970,6 +2108,12 @@ function bindEvents(root) {
   root.querySelectorAll(".rl-toggle-orb").forEach((chk) =>
     chk.addEventListener("change", (e) => {
       state.chartShowORB = e.target.checked;
+      render();
+    }),
+  );
+  root.querySelectorAll(".rl-toggle-pivots").forEach((chk) =>
+    chk.addEventListener("change", (e) => {
+      state.chartShowPivots = e.target.checked;
       render();
     }),
   );

@@ -70,9 +70,10 @@ export class MarketLabService {
       try {
         const dates = (await historical.list())
           .filter((d) => d < sessionDate)
-          .slice(0, 20)
+          .slice(0, 60)
           .reverse();
         const rangesBySym = new Map();
+        const closesBySym = new Map();
         const lastDayBySym = new Map();
         const prior5mBySym = new Map();
 
@@ -86,9 +87,14 @@ export class MarketLabService {
               const lo = Math.min(...s.bars.map((b) => b.low));
               const cl = s.bars[s.bars.length - 1].close;
               if (cl > 0) {
-                const list = rangesBySym.get(sym) || [];
-                list.push(((hi - lo) / cl) * 100);
-                rangesBySym.set(sym, list);
+                const closes = closesBySym.get(sym) || [];
+                closes.push(cl);
+                closesBySym.set(sym, closes);
+                if (dates.indexOf(d) >= dates.length - 20) {
+                  const list = rangesBySym.get(sym) || [];
+                  list.push(((hi - lo) / cl) * 100);
+                  rangesBySym.set(sym, list);
+                }
                 lastDayBySym.set(sym, { pdh: hi, pdl: lo, pdc: cl });
               }
               if (dates.indexOf(d) >= dates.length - 5) {
@@ -112,6 +118,7 @@ export class MarketLabService {
             pdh: lastDay.pdh ?? null,
             pdl: lastDay.pdl ?? null,
             pdc: lastDay.pdc ?? null,
+            dailyCloses: closesBySym.get(sym) || [],
             range: Math.max(0.3, Number(avgRange.toFixed(2))),
             prior5m: prior5mBySym.get(sym) || [],
           });

@@ -1,6 +1,7 @@
 import { ENGINES, ENGINE_METRICS, formatIstAmPm } from "./snapshot-recorder.mjs";
 import { aggregateBars } from "../../public/assets/engine.js";
 import { minuteOfDay } from "../../public/assets/exchange-calendar.js";
+import { detectSmcObHits } from "../../public/assets/smc-ob.js";
 
 export const PDHL_CUTOFF_MINUTE = 780; // 1:00 PM IST (13:00)
 
@@ -422,6 +423,8 @@ export class SnapshotAnalyzer {
     // Precompute completed 5m PDH/PDL and 30m/1h ORB breakout times per symbol
     const pdhlBySymbol = this._computePdhlBreakouts(dailyLevelsBySymbol, marketBarsBySymbol);
     const orbBySymbol = this._computeOrbBreakouts(marketBarsBySymbol);
+    const dailyEmaBySymbol = this._computeDailyEmas(dailyLevelsBySymbol, marketBarsBySymbol);
+    const smcObBySymbol = this._computeSmcObBreakouts(dailyLevelsBySymbol, marketBarsBySymbol);
 
     // Index each engine's snapshots by hhmm
     const tsSet = new Map(); // hhmm -> { ts, hhmm, timeIst }
@@ -643,9 +646,10 @@ export class SnapshotAnalyzer {
     };
   }
 
-  getStockSummary({ date, symbol, slPct = 1.0, eodPrice = null, eodTimeIst = null }) {
+  getStockSummary({ date, symbol, slPct = 1.0, topN = 5, eodPrice = null, eodTimeIst = null }) {
     const sym = String(symbol || "").trim().toUpperCase();
     const sl = Math.max(0.1, Number(slPct) || 1.0);
+    const rankLimit = Math.max(1, Math.min(25, Number(topN) || 5));
     const dateData = this.recorder.loadDate(date);
 
     // Build unified 1m price series for this symbol across all engines
@@ -706,12 +710,13 @@ export class SnapshotAnalyzer {
       for (const side of ["BULL", "BEAR"]) {
         let firstSnap = null;
         let firstRow = null;
+        let firstExitSnap = null;
         let bestRank = Infinity;
         let minutesInTop10 = 0;
 
         for (const snap of snaps) {
           const st = (snap.stocks || []).find((x) => x.symbol === sym && x.side === side);
-          if (st && st.rank > 0 && st.rank <= 10) {
+          if (st && st.rank > 0 && st.rank <= rankLimit) {
             minutesInTop10++;
             if (st.rank < bestRank) bestRank = st.rank;
             if (!firstSnap) {
@@ -720,6 +725,8 @@ export class SnapshotAnalyzer {
             }
             const ck = `${snap.ts}|${side}`;
             top10ByTsSide.set(ck, (top10ByTsSide.get(ck) || 0) + 1);
+          } else if (firstSnap && !firstExitSnap) {
+            firstExitSnap = snap;
           }
         }
 
@@ -774,6 +781,8 @@ export class SnapshotAnalyzer {
           side,
           firstTs: firstSnap.ts,
           firstTimeIst: firstSnap.timeIst,
+          firstExitTs: firstExitSnap ? firstExitSnap.ts : null,
+          firstExitTimeIst: firstExitSnap ? firstExitSnap.timeIst : null,
           entryRank: firstRow.rank,
           entryPrice: round(entryPrice, 2),
           entryChangePct: firstRow.changePct,
@@ -1098,6 +1107,73 @@ export class SnapshotAnalyzer {
     };
   }
 
+  _computeDailyEmas(dailyLevelsBySymbol, marketBarsBySymbol) {
+    const calcEma = (closes, period) => {
+      if (!Array.isArray(closes) || !closes.length) return null;
+      const k = 2 / (period + 1);
+      let ema;
+      if (closes.length >= period) {
+        ema = closes.slice(0, period).reduce((a, b) => a + b, 0) / period;
+        for (let i = period; i < closes.length; i++) {
+          ema = closes[i] * k + ema * (1 - k);
+        }
+      } else {
+        ema = closes[0];
+        for (let i = 1; i < closes.length; i++) {
+          ema = closes[i] * k + ema * (1 - k);
+        }
+      }
+      return ema;
+    };
+    const out = new Map();
+    const syms = new Set([
+      ...(dailyLevelsBySymbol ? dailyLevelsBySymbol.keys() : []),
+      ...(marketBarsBySymbol ? marketBarsBySymbol.keys() : []),
+    ]);
+    for (const sym of syms) {
+      const lvl = dailyLevelsBySymbol?.get?.(sym);
+      const closes = Array.isArray(lvl?.dailyCloses)
+        ? [...lvl.dailyCloses]
+        : lvl?.pdc > 0
+          ? [lvl.pdc]
+          : [];
+      const bars = marketBarsBySymbol?.get?.(sym);
+      const todayClose = Array.isArray(bars) && bars.length ? bars[bars.length - 1]?.close : null;
+      if (todayClose > 0) closes.push(todayClose);
+      if (!closes.length) continue;
+      const ema9 = calcEma(closes, 9);
+      const ema20 = calcEma(closes, 20);
+      if (ema9 == null || ema20 == null) continue;
+      const bias = ema9 > ema20 ? "BULL" : ema9 < ema20 ? "BEAR" : "FLAT";
+      out.set(sym, { ema9: round(ema9, 2), ema20: round(ema20, 2), bias });
+    }
+    return out;
+  }
+
+  _computeSmcObBreakouts(dailyLevelsBySymbol, marketBarsBySymbol) {
+    const out = new Map();
+    if (!marketBarsBySymbol) return out;
+    for (const [sym, mBars] of marketBarsBySymbol.entries()) {
+      if (!Array.isArray(mBars) || !mBars.length) continue;
+      const lvl = dailyLevelsBySymbol?.get?.(sym);
+      const hits = detectSmcObHits({
+        bars1m: mBars,
+        tfMinutes: 10,
+        pdh: lvl?.pdh ?? null,
+        pdl: lvl?.pdl ?? null,
+        pdc: lvl?.pdc ?? null,
+        side: "both",
+      });
+      const firstBull = hits.find((h) => h.side === "BULL") || null;
+      const firstBear = hits.find((h) => h.side === "BEAR") || null;
+      out.set(sym, {
+        bullTs: firstBull ? firstBull.closeTime : null,
+        bearTs: firstBear ? firstBear.closeTime : null,
+      });
+    }
+    return out;
+  }
+
   getDayTopEntries({
     date,
     engine = "all",
@@ -1111,11 +1187,21 @@ export class SnapshotAnalyzer {
     const limit = Math.max(1, Math.min(25, Number(topN) || 5));
     const pdhlBySymbol = this._computePdhlBreakouts(dailyLevelsBySymbol, marketBarsBySymbol);
     const orbBySymbol = this._computeOrbBreakouts(marketBarsBySymbol);
+    const dailyEmaBySymbol = this._computeDailyEmas(dailyLevelsBySymbol, marketBarsBySymbol);
+    const smcObBySymbol = this._computeSmcObBreakouts(dailyLevelsBySymbol, marketBarsBySymbol);
 
-    // Precompute which engines had each (side, symbol) in Top-N for cross-engine badge context.
+    // Precompute which engines had each (side, symbol) in Top-N for cross-engine badge context,
+    // plus the combined minute timeline to know when a symbol exits all 4 engines.
     const crossTopMap = new Map();
+    const allSnapsByMin = new Map();
+    const anyEngineMinByKey = new Map();
+    const earliestTsByKey = new Map();
     for (const engId of ENGINES) {
       for (const snap of dateData[engId] || []) {
+        const minKey = Math.floor(snap.ts / 60000);
+        if (!allSnapsByMin.has(minKey) || snap.ts < allSnapsByMin.get(minKey).ts) {
+          allSnapsByMin.set(minKey, { ts: snap.ts, timeIst: snap.timeIst });
+        }
         for (const st of snap.stocks || []) {
           if (!st?.symbol || !(st.rank > 0 && st.rank <= limit)) continue;
           const side = st.side === "BEAR" ? "BEAR" : "BULL";
@@ -1126,8 +1212,23 @@ export class SnapshotAnalyzer {
             crossTopMap.set(key, set);
           }
           set.add(engId);
+          let minSet = anyEngineMinByKey.get(key);
+          if (!minSet) {
+            minSet = new Set();
+            anyEngineMinByKey.set(key, minSet);
+          }
+          minSet.add(minKey);
+          const prevTs = earliestTsByKey.get(key);
+          if (prevTs == null || snap.ts < prevTs) earliestTsByKey.set(key, snap.ts);
         }
       }
+    }
+    const allSnapsTimeline = [...allSnapsByMin.entries()].sort((a, b) => a[0] - b[0]);
+    const allExitByKey = new Map();
+    for (const [key, firstTs] of earliestTsByKey.entries()) {
+      const minSet = anyEngineMinByKey.get(key);
+      const exitSnap = allSnapsTimeline.find(([, s]) => s.ts > firstTs && !minSet?.has(Math.floor(s.ts / 60000)))?.[1] || null;
+      allExitByKey.set(key, exitSnap);
     }
 
     const byEngine = {};
@@ -1149,6 +1250,11 @@ export class SnapshotAnalyzer {
             const pdhl = pdhlBySymbol.get(st.symbol);
             const orb = orbBySymbol.get(st.symbol);
             const obTimes = obTimesBySymbol?.get(st.symbol);
+            const smcOb = smcObBySymbol.get(st.symbol);
+            const smcObTs = side === "BULL" ? (smcOb?.bullTs ?? null) : (smcOb?.bearTs ?? null);
+            const dailyEma = dailyEmaBySymbol.get(st.symbol);
+            const dailyEmaBias = dailyEma?.bias ?? null;
+            const dailyEmaAligned = dailyEmaBias ? dailyEmaBias === side : null;
             const rawObTs = side === "BULL" ? (obTimes?.bullObTs ?? null) : (obTimes?.bearObTs ?? null);
             const firstObTs = rawObTs != null && minuteOfDay(rawObTs) <= PDHL_CUTOFF_MINUTE ? rawObTs : null;
             const orbBreakoutTs = side === "BULL" ? (orb?.orbBullTs ?? null) : (orb?.orbBearTs ?? null);
@@ -1172,8 +1278,14 @@ export class SnapshotAnalyzer {
               pdhlBreakoutTimeIst: side === "BULL" ? (pdhl?.pdhBreakoutTimeIst ?? null) : (pdhl?.pdlBreakoutTimeIst ?? null),
               firstObTs,
               firstObTimeIst: firstObTs != null ? formatIstAmPm(firstObTs) : null,
+              smcObTs,
+              smcObTimeIst: smcObTs != null ? formatIstAmPm(smcObTs) : null,
               orbBreakoutTs,
               orbBreakoutTimeIst,
+              dailyEma9: dailyEma?.ema9 ?? null,
+              dailyEma20: dailyEma?.ema20 ?? null,
+              dailyEmaBias,
+              dailyEmaAligned,
             };
             byKey.set(key, item);
           } else {
@@ -1193,6 +1305,9 @@ export class SnapshotAnalyzer {
       const entries = [...byKey.values()]
         .filter((item) => minuteOfDay(item.firstTs) <= PDHL_CUTOFF_MINUTE)
         .map(({ minuteSet, ...rest }) => {
+          const firstExitSnap = snaps.find(
+            (s) => s.ts > rest.firstTs && !minuteSet.has(s.ts),
+          );
           const allFourTs =
             rest.firstTs != null &&
             rest.pdhlBreakoutTs != null &&
@@ -1200,11 +1315,25 @@ export class SnapshotAnalyzer {
             rest.orbBreakoutTs != null
               ? Math.max(rest.firstTs, rest.pdhlBreakoutTs, rest.firstObTs, rest.orbBreakoutTs)
               : null;
+          const allFourSmcTs =
+            rest.firstTs != null &&
+            rest.pdhlBreakoutTs != null &&
+            rest.smcObTs != null &&
+            rest.orbBreakoutTs != null
+              ? Math.max(rest.firstTs, rest.pdhlBreakoutTs, rest.smcObTs, rest.orbBreakoutTs)
+              : null;
+          const allExitSnap = allExitByKey.get(`${rest.side}|${rest.symbol}`) || null;
           return {
             ...rest,
+            firstExitTs: firstExitSnap ? firstExitSnap.ts : null,
+            firstExitTimeIst: firstExitSnap ? firstExitSnap.timeIst : null,
+            allEnginesExitTs: allExitSnap ? allExitSnap.ts : null,
+            allEnginesExitTimeIst: allExitSnap ? allExitSnap.timeIst : null,
             minutesInTopN: minuteSet.size,
             allFourTs,
             allFourTimeIst: allFourTs != null ? formatIstAmPm(allFourTs) : null,
+            allFourSmcTs,
+            allFourSmcTimeIst: allFourSmcTs != null ? formatIstAmPm(allFourSmcTs) : null,
           };
         })
         .sort(
