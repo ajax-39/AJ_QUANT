@@ -1,4 +1,5 @@
 import { istDate } from "./exchange-calendar.js";
+import { setChartPrefs } from "./chart-prefs.js";
 
 const LIVE_TTL_MS = 30_000;
 const signalsCache = new Map();
@@ -25,6 +26,8 @@ export function createFilterState(overrides = {}) {
     obMode: "smc",
     smcObTf: 10,
     obClearance: false,
+    obMax1Pct: false,
+    obEmaTouch: false,
     orb: false,
     ema: false,
     emaAlign: "yes",
@@ -125,25 +128,40 @@ export function ensureUniversalStockSignals(date = "", { smcObTf = 10, onReady, 
  * Compute 1-based live bullish/bearish rankings sorted by netFlowCr descending.
  */
 export function computeSectorRankings(sectors) {
-  const list = Array.isArray(sectors) ? [...sectors] : [];
-  const sorted = list
-    .filter((sec) => sec && sec.sector)
+  const list = (Array.isArray(sectors) ? sectors : []).filter((sec) => sec && sec.sector);
+  const bulls = list
+    .filter((s) => (Number(s.netFlowCr) || 0) >= 0)
     .sort(
       (a, b) =>
         (Number(b.netFlowCr) || 0) - (Number(a.netFlowCr) || 0) ||
         String(a.sector).localeCompare(String(b.sector)),
     );
+  const bears = list
+    .filter((s) => (Number(s.netFlowCr) || 0) < 0)
+    .sort(
+      (a, b) =>
+        (Number(a.netFlowCr) || 0) - (Number(b.netFlowCr) || 0) ||
+        String(a.sector).localeCompare(String(b.sector)),
+    );
   const metaMap = new Map();
-  const total = sorted.length;
-  sorted.forEach((sec, idx) => {
-    const net = Number(sec.netFlowCr) || 0;
+  bulls.forEach((sec, idx) => {
     metaMap.set(sec.sector, {
       sector: sec.sector,
       name: sec.name || sec.sector,
       rank: idx + 1,
-      total,
-      netFlowCr: net,
-      polarity: net >= 0 ? "bullish" : "bearish",
+      total: bulls.length,
+      netFlowCr: Number(sec.netFlowCr) || 0,
+      polarity: "bullish",
+    });
+  });
+  bears.forEach((sec, idx) => {
+    metaMap.set(sec.sector, {
+      sector: sec.sector,
+      name: sec.name || sec.sector,
+      rank: idx + 1,
+      total: bears.length,
+      netFlowCr: Number(sec.netFlowCr) || 0,
+      polarity: "bearish",
     });
   });
   return metaMap;
@@ -226,6 +244,32 @@ export function renderSectorRankBadgeHtml({ symbol = "", sector = "", date = "",
   return `<span class="utf-sector-badge ${cls}" title="${esc(tip)}">${esc(meta.sector)} #${meta.rank}</span>`;
 }
 
+export function pickMatchingSmcObHit(row, f) {
+  const wantClear = Boolean(f?.obClearance);
+  const wantMax1 = Boolean(f?.obMax1Pct);
+  const wantEma = Boolean(f?.obEmaTouch);
+  const hits = Array.isArray(row?.smcObHits) ? row.smcObHits : null;
+  if (hits && hits.length) {
+    return (
+      hits.find(
+        (h) =>
+          (!wantClear || h.cleared1Pct) &&
+          (!wantMax1 || h.within1PctCandle) &&
+          (!wantEma || h.emaTouch),
+      ) || null
+    );
+  }
+  if (wantMax1 || wantEma) return null;
+  const ts = wantClear ? row?.smcObClearedTs : row?.smcObTs;
+  if (ts == null) return null;
+  return {
+    ts,
+    timeIst: wantClear ? row?.smcObClearedTimeIst : row?.smcObTimeIst,
+    nextLevelDistPct: row?.smcObNextLevelPct ?? null,
+    nextLevelLabel: row?.smcObNextLevelLabel ?? null,
+  };
+}
+
 /**
  * Merge cached breakout / EMA signal timestamps onto stock rows, respecting optional replay cutoffMs.
  */
@@ -244,6 +288,9 @@ export function enrichRowsWithUniversalSignals(rows, signalsMap, { cutoffMs = nu
     const firstObTs = r.firstObTs ?? (atOrBefore(sig.firstObTs) ? sig.firstObTs : null);
     const smcObTs = r.smcObTs ?? (atOrBefore(sig.smcObTs) ? sig.smcObTs : null);
     const smcObClearedTs = r.smcObClearedTs ?? (atOrBefore(sig.smcObClearedTs) ? sig.smcObClearedTs : null);
+    const smcObHits =
+      r.smcObHits ??
+      (Array.isArray(sig.smcObHits) ? sig.smcObHits.filter((h) => atOrBefore(h.ts)) : undefined);
     const orbBreakoutTs = r.orbBreakoutTs ?? (atOrBefore(sig.orbBreakoutTs) ? sig.orbBreakoutTs : null);
 
     return {
@@ -259,6 +306,7 @@ export function enrichRowsWithUniversalSignals(rows, signalsMap, { cutoffMs = nu
       smcObClearedTimeIst: r.smcObClearedTimeIst ?? (smcObClearedTs != null ? sig.smcObClearedTimeIst : null),
       smcObNextLevelPct: r.smcObNextLevelPct ?? (smcObClearedTs != null ? sig.smcObNextLevelPct ?? null : null),
       smcObNextLevelLabel: r.smcObNextLevelLabel ?? (smcObClearedTs != null ? sig.smcObNextLevelLabel ?? null : null),
+      smcObHits,
       orbBreakoutTs,
       orbBreakoutTimeIst: r.orbBreakoutTimeIst ?? (orbBreakoutTs != null ? sig.orbBreakoutTimeIst : null),
       dailyEmaBias: r.dailyEmaBias ?? sig.dailyEmaBias ?? null,
@@ -281,15 +329,15 @@ export function applyUniversalFilterRows(
   if (f.pdhl && !f.pdhlPending) {
     list = list.filter((r) => r.pdhlBreakoutTs != null);
   }
-  if (f.ob) {
+  const hasSmcSub =
+    (f.obMode || "smc") === "smc" && Boolean(f.obClearance || f.obMax1Pct || f.obEmaTouch);
+  if (f.ob || hasSmcSub) {
     const mode = f.obMode || "smc";
     if (mode === "smc") {
-      list = list.filter((r) => (f.obClearance ? r.smcObClearedTs : r.smcObTs) != null);
+      list = list.filter((r) => pickMatchingSmcObHit(r, f) != null);
     } else {
       list = list.filter((r) => r.firstObTs != null);
     }
-  } else if ((f.obMode || "smc") === "smc" && f.obClearance) {
-    list = list.filter((r) => r.smcObClearedTs != null);
   }
   if (f.orb) {
     list = list.filter((r) => r.orbBreakoutTs != null);
@@ -318,6 +366,17 @@ export function toggleColumnSort(stateObj, key) {
     stateObj.sortKey = key;
     stateObj.sortDir = "desc";
   }
+}
+
+/**
+ * Auto-sort a sector's stocks by % Change descending (bullish) or ascending (bearish) on sector click.
+ */
+export function applySectorDirectionSort(filterState, netFlowCr) {
+  if (!filterState) return filterState;
+  const isBull = Number(netFlowCr || 0) >= 0;
+  filterState.sortKey = "changePct";
+  filterState.sortDir = isBull ? "desc" : "asc";
+  return filterState;
 }
 
 /**
@@ -382,10 +441,13 @@ export function renderSortableThHtml({
 
 export function countActiveUniversalFilters(f) {
   if (!f) return 0;
+  const isSmc = (f.obMode || "smc") === "smc";
   return (
     (f.pdhl ? 1 : 0) +
     (f.ob ? 1 : 0) +
-    ((f.obMode || "smc") === "smc" && f.obClearance ? 1 : 0) +
+    (isSmc && f.obClearance ? 1 : 0) +
+    (isSmc && f.obMax1Pct ? 1 : 0) +
+    (isSmc && f.obEmaTouch ? 1 : 0) +
     (f.orb ? 1 : 0) +
     (f.ema ? 1 : 0) +
     (f.sector && f.sector !== "all" ? 1 : 0) +
@@ -449,6 +511,14 @@ export function renderUniversalFilterMenuHtml({
             <label class="rl-ind-subrow" title="Keep stocks where after an OB candle closes, the next level (PDHL, 30M/1H ORB, Pivot) ahead is at least 1% away">
               <input type="checkbox" data-utf-key="obClearance" ${f?.obClearance ? "checked" : ""} ${(f?.obMode || "smc") === "smc" ? "" : "disabled"} />
               <span>Next Level ≥ 1%</span>
+            </label>
+            <label class="rl-ind-subrow" title="Keep only OB candles whose candle % change is ≤ 1% (avoids oversized >1% OB candles)">
+              <input type="checkbox" data-utf-key="obMax1Pct" ${f?.obMax1Pct ? "checked" : ""} ${(f?.obMode || "smc") === "smc" ? "" : "disabled"} />
+              <span>OB Candle ≤ 1%</span>
+            </label>
+            <label class="rl-ind-subrow" title="Require any candle in the OB pattern to touch 9 EMA or 20 EMA (body or wick)">
+              <input type="checkbox" data-utf-key="obEmaTouch" ${f?.obEmaTouch ? "checked" : ""} ${(f?.obMode || "smc") === "smc" ? "" : "disabled"} />
+              <span>EMA (9/20) Touch</span>
             </label>
           </div>
         </div>
@@ -560,10 +630,13 @@ export function bindUniversalTableInteractions(
         f.ob = false;
         f.smcObTf = 10;
         f.obClearance = false;
+        f.obMax1Pct = false;
+        f.obEmaTouch = false;
         f.orb = false;
         f.ema = false;
         f.sector = "all";
         f.search = "";
+        setChartPrefs({ obClearance: false, obMax1Pct: false, obEmaTouch: false });
       }
       f.menuOpen = true;
       onUpdate?.("filter");
@@ -577,6 +650,13 @@ export function bindUniversalTableInteractions(
       if (!f) return;
       const k = ctrl.dataset.utfKey;
       f[k] = ctrl.type === "checkbox" ? ctrl.checked : k === "smcObTf" ? Math.max(1, Number(ctrl.value) || 10) : ctrl.value;
+      if (k === "obClearance" || k === "obMax1Pct" || k === "obEmaTouch") {
+        setChartPrefs({
+          obClearance: Boolean(f.obClearance),
+          obMax1Pct: Boolean(f.obMax1Pct),
+          obEmaTouch: Boolean(f.obEmaTouch),
+        });
+      }
       f.menuOpen = true;
       onUpdate?.("filter");
       return;

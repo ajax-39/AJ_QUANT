@@ -5,6 +5,9 @@ const DEFAULT_PREFS = {
   showOB: true,
   obMode: "smc", // "smc" | "engine"
   filterObBySide: true,
+  obClearance: false,
+  obMax1Pct: false,
+  obEmaTouch: false,
   showSR: false,
   showORB: true,
   showPivots: true,

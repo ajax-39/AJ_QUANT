@@ -1,6 +1,6 @@
 import { createStockChart } from "./chart-loader.js";
 import { formatDisplayDate } from "./format.js";
-import { renderSectorRankBadgeHtml } from "./universal-table-filter.js";
+import { renderSectorRankBadgeHtml, ensureUniversalStockSignals } from "./universal-table-filter.js";
 import {
   getChartPrefs,
   setChartPrefs,
@@ -238,6 +238,15 @@ function renderPopup() {
         if (tipEl) tipEl.textContent = formatHoverOhlc(b);
       },
     });
+    const sigEntry = ensureUniversalStockSignals(badgeDate, {
+      onReady: () => {
+        if (popupState.symbol === sym) renderPopup();
+      },
+    })?.get(sym);
+    const sigDailyEma =
+      sigEntry && sigEntry.dailyEma9 != null && sigEntry.dailyEma20 != null
+        ? { ema9: sigEntry.dailyEma9, ema20: sigEntry.dailyEma20, bias: sigEntry.dailyEmaBias }
+        : null;
     const chartStock = {
       ...(sum.orderblockStock || {
         symbol: sum.symbol,
@@ -253,6 +262,7 @@ function renderPopup() {
       previousClose: sum.previousClose ?? sum.orderblockStock?.previousClose ?? sum.bars[0].open,
       pdh: sum.pdh ?? sum.orderblockStock?.pdh ?? null,
       pdl: sum.pdl ?? sum.orderblockStock?.pdl ?? null,
+      dailyEma: sum.dailyEma ?? popupState.stock?.dailyEma ?? sigDailyEma ?? null,
       confluenceMarkers: sum.confluence4Events || [],
       allFourMarker: sum.allFourMarker || null,
     };
@@ -262,10 +272,14 @@ function renderPopup() {
       showZones: prefs.showOB,
       obMode: prefs.obMode,
       filterObBySide: prefs.filterObBySide,
+      obClearance: prefs.obClearance,
+      obMax1Pct: prefs.obMax1Pct,
+      obEmaTouch: prefs.obEmaTouch,
       showLevels: prefs.showSR,
       showOrb: prefs.showORB,
       showPivots: prefs.showPivots,
       showEma: prefs.showEma,
+      showRulesTable: true,
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
       volMode: prefs.volMode,
     });

@@ -5,7 +5,7 @@ import {createChart,CandlestickSeries,LineSeries,HistogramSeries,LineStyle,Color
 import {aggregateBars,vwapSeries} from './engine.js';
 import {layoutChartLabels} from './chart-labels.js';
 import {displayedOrderBlocks} from './order-block-display.js';
-import {detectSmcObHits,computeTraditionalPivotLevels} from './smc-ob.js';
+import {detectSmcObHits,computeTraditionalPivotLevels,evaluateChartRules,filterSmcObHits} from './smc-ob.js';
 
 const IST_SECONDS=19800;
 export const chartTime=milliseconds=>Math.floor(milliseconds/1000)+IST_SECONDS;
@@ -270,6 +270,51 @@ export function createStockChart(container,{onHover}={}){
   container.appendChild(rulerPill);
   const ruler=new RulerPrimitive(rulerPill);
   candles.attachPrimitive(ruler);
+  const rulesBox=document.createElement('div');
+  rulesBox.className='tv-rules-overlay';
+  rulesBox.style.display='none';
+  container.appendChild(rulesBox);
+  let rulesCollapsed=false;
+  try{rulesCollapsed=localStorage.getItem('ob_rules_collapsed')==='1';}catch{}
+  let lastRulesArgs=null,prevRulesHtml='';
+  function renderRulesOverlay(args){
+    if(args)lastRulesArgs=args;
+    if(!lastRulesArgs||!lastRulesArgs.shown){rulesBox.style.display='none';return;}
+    const {stock,raw,tf,obMode,showVol,evalAsOf}=lastRulesArgs;
+    rulesBox.style.bottom=showVol?'142px':'34px';
+    const evaluated=evaluateChartRules({
+      bars1m:stock.bars,
+      tfBars:raw,
+      tfMinutes:tf,
+      pdh:stock.pdh??null,
+      pdl:stock.pdl??null,
+      previousClose:stock.previousClose??null,
+      direction:stock.direction,
+      obMode,
+      zones:displayedOrderBlocks(stock),
+      dailyEma:stock.dailyEma??null,
+      asOfMs:evalAsOf,
+    });
+    const dirCls=evaluated.side==='BULL'?'is-bull':'is-bear';
+    const escHtml=v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const statusCell=r=>{
+      if(r.status==='pass')return '<span class="tv-rs tv-rs-pass" title="Passed">&#10004;</span>';
+      if(r.status==='fail')return '<span class="tv-rs tv-rs-fail" title="Failed">&#10006;</span>';
+      if(r.status==='pending')return '<span class="tv-rs tv-rs-pend" title="Pending before 1:00 PM IST">&#9203;</span>';
+      return '<span class="tv-rs tv-rs-na">&mdash;</span>';
+    };
+    const allBadgeHtml=(()=>{
+      if(evaluated.allRulesStatus==='pass')return ` <span class="tv-all-badge is-pass" title="All 4 core rules (PDHL, ORB, OB, Daily EMA) confirmed">&#10004; ${escHtml(evaluated.allRulesTimeIst)}</span>`;
+      if(evaluated.allRulesStatus==='fail')return ` <span class="tv-all-badge is-fail" title="Core rules did not all confirm &#8804; 1:00 PM IST">&#10006;</span>`;
+      if(evaluated.allRulesStatus==='pending')return ` <span class="tv-all-badge is-pend" title="Waiting on core rules before 1:00 PM IST">&#9203;</span>`;
+      return '';
+    })();
+    const rowStCls=st=>st==='pass'?'is-pass':st==='fail'?'is-fail':st==='pending'?'is-pend':'is-na';
+    const bodyHtml=rulesCollapsed?'':`<table class="tv-rules-tbl"><thead><tr><th>Rule</th><th>Status</th><th>Time</th></tr></thead><tbody>${evaluated.rows.map(r=>{const sc=rowStCls(r.status);const opt=r.optional||r.key==='obClearance'?' is-optional':'';return `<tr class="${sc}${opt}"${r.title?` title="${escHtml(r.title)}"`:''}><td class="r">${escHtml(r.label)}</td><td class="c ${sc}">${statusCell(r)}</td><td class="t ${sc}">${escHtml(r.timeIst)}</td></tr>`;}).join('')}</tbody></table>`;
+    const html=`<div class="tv-rules-head"><span class="tv-rules-title">RULES &middot; <b class="${dirCls}">${evaluated.side}</b> &middot; ${evaluated.tfMinutes}M${allBadgeHtml}</span><button type="button" class="tv-rules-toggle" data-tv-rules-toggle title="${rulesCollapsed?'Expand rules table':'Collapse rules table'}">${rulesCollapsed?'+':'&minus;'}</button></div>${bodyHtml}`;
+    if(html!==prevRulesHtml){rulesBox.innerHTML=html;prevRulesHtml=html;}
+    rulesBox.style.display='block';
+  }
   let rulerState={phase:'idle',anchor:null,end:null};
   const rulerPointFromEvent=(event,clampY=false)=>{
     if(!rulerBars.length)return null;
@@ -300,6 +345,14 @@ export function createStockChart(container,{onHover}={}){
   for(const type of ['pointercancel','pointerleave'])container.addEventListener(type,()=>{gesture=null;showCandleReadout(null);},{passive:true,signal:inspectionEvents.signal});
   container.addEventListener('pointerup',()=>{gesture=null;},{passive:true,signal:inspectionEvents.signal});
   container.addEventListener('click',event=>{
+    if(event.target?.closest?.('[data-tv-rules-toggle]')){
+      event.preventDefault();event.stopImmediatePropagation();
+      rulesCollapsed=!rulesCollapsed;
+      try{localStorage.setItem('ob_rules_collapsed',rulesCollapsed?'1':'0');}catch{}
+      renderRulesOverlay();
+      return;
+    }
+    if(event.target?.closest?.('.tv-rules-overlay'))return;
     if(performance.now()<suppressClickUntil){event.preventDefault();event.stopImmediatePropagation();return;}
     if(rulerState.phase==='measuring'){
       const pt=rulerPointFromEvent(event,true);
@@ -337,11 +390,13 @@ export function createStockChart(container,{onHover}={}){
     const filterBySide=!!options.filterObBySide;
     const obMode=options.obMode||'engine';
     const showObZones=options.showZones!==false;
+    const obClearance=!!options.obClearance,obMax1Pct=!!options.obMax1Pct,obEmaTouch=!!options.obEmaTouch;
     const obConfirmTimes=new Set();
     if(showObZones){
       if(obMode==='smc'){
         const smcSide=(filterBySide&&(side==='bullish'||side==='bearish'))?side:'both';
-        const smcHits=detectSmcObHits({bars1m:stock.bars,tfBars:raw,tfMinutes:tf,pdh:stock.pdh??null,pdl:stock.pdl??null,pdc:stock.previousClose??null,side:smcSide});
+        const rawSmcHits=detectSmcObHits({bars1m:stock.bars,tfBars:raw,tfMinutes:tf,pdh:stock.pdh??null,pdl:stock.pdl??null,pdc:stock.previousClose??null,side:smcSide});
+        const smcHits=filterSmcObHits(rawSmcHits,{obClearance,obMax1Pct,obEmaTouch});
         for(const h of smcHits)obConfirmTimes.add(chartTime(h.time));
       }else{
         const obZones=displayedOrderBlocks(stock).filter(z=>!filterBySide||(side!=='bullish'&&side!=='bearish')||z.direction===side);
@@ -352,7 +407,7 @@ export function createStockChart(container,{onHover}={}){
         }
       }
     }
-    const seriesKey=stock.symbol+'|'+tf+'|'+stock.sessionDate,key=seriesKey+'|'+[showObZones,obMode,filterBySide,side,[...obConfirmTimes].join(',')].join(':')+'|'+raw.map(b=>[b.time,b.open,b.high,b.low,b.close,b.volume].join(',')).join(';');
+    const seriesKey=stock.symbol+'|'+tf+'|'+stock.sessionDate,key=seriesKey+'|'+[showObZones,obMode,filterBySide,obClearance,obMax1Pct,obEmaTouch,side,[...obConfirmTimes].join(',')].join(':')+'|'+raw.map(b=>[b.time,b.open,b.high,b.low,b.close,b.volume].join(',')).join(';');
     const volMode=options.volMode||'delta',showVol=!!options.showVolume,showEma=!!options.showEma;
     const styleKey=JSON.stringify([palette.light,side,options.showVWAP!==false,showEma,showVol,volMode]);
     if(styleKey!==previousStyle){chart.applyOptions({layout:{background:{type:ColorType.Solid,color:palette.background},textColor:palette.light?palette.text:'#ffffff'},grid:{vertLines:{visible:false,color:palette.grid},horzLines:{visible:false,color:palette.grid}},timeScale:{borderColor:palette.light?'#e9edf1':'#1a1a1a'},crosshair:{vertLine:{visible:true,labelVisible:true,color:palette.light?'#8091a180':'#71819180',labelBackgroundColor:palette.light?'#e2e8f0':'#263441'},horzLine:{visible:true,labelVisible:true,color:palette.light?'#8091a180':'#71819180',labelBackgroundColor:palette.light?'#e2e8f0':'#263441'}},rightPriceScale:{visible:true,borderVisible:true,borderColor:palette.light?'#e9edf1':'#1a1a1a',scaleMargins:{top:.13,bottom:.08}}});
@@ -379,24 +434,6 @@ export function createStockChart(container,{onHover}={}){
         const signalBar=bars.find(b=>b.time>=t)||bars.at(-1);
         const isBull=m.side==='BULL'||m.side==='bullish';
         mapped.push({time:signalBar.time,position:isBull?'belowBar':'aboveBar',color:'#facc15',shape:isBull?'arrowUp':'arrowDown',text:'4/4'});
-        const afterBars=bars.filter(b=>b.time>signalBar.time);
-        if(afterBars.length&&signalBar.close>0){
-          let peakBar=afterBars[0];
-          for(const b of afterBars){
-            if(isBull?b.high>peakBar.high:b.low<peakBar.low)peakBar=b;
-          }
-          const extreme=isBull?peakBar.high:peakBar.low;
-          const movePct=((extreme-signalBar.close)/signalBar.close)*100;
-          if((isBull&&movePct>0)||(!isBull&&movePct<0)){
-            mapped.push({
-              time:peakBar.time,
-              position:isBull?'aboveBar':'belowBar',
-              color:'#ffffff',
-              shape:'circle',
-              text:`MAX Move : ${movePct>0?'+':''}${movePct.toFixed(2)}%`,
-            });
-          }
-        }
       }
       if(allFour){
         const confirmSec=chartTime(allFour.time-1);
@@ -423,9 +460,9 @@ export function createStockChart(container,{onHover}={}){
       if(Number.isFinite(orb.l30))annotationLines.push(candles.createPriceLine({price:orb.l30,color:palette.green,lineWidth:1.1,lineStyle:LineStyle.Dashed,axisLabelVisible:true,title:'30M L'}));
       if(Number.isFinite(orb.h1h))annotationLines.push(candles.createPriceLine({price:orb.h1h,color:palette.red,lineWidth:1.1,lineStyle:LineStyle.Dotted,axisLabelVisible:true,title:'1H H'}));
       if(Number.isFinite(orb.l1h))annotationLines.push(candles.createPriceLine({price:orb.l1h,color:palette.green,lineWidth:1.1,lineStyle:LineStyle.Dotted,axisLabelVisible:true,title:'1H L'}));
-    }container.dataset.indicatorBars=String(indicators.data?.bars.length||0);container.dataset.indicatorVolumeAvailable=String(!!indicators.data?.volumeAvailable);container.dispatchEvent(new Event('orderbook-indicators'));container.dataset.optionOiLevels=String(optionLevels.length);
+    }const evalAsOf=options.asOf??(stock.lastCandleAt!=null?stock.lastCandleAt+60000:undefined);renderRulesOverlay({shown:!!options.showRulesTable&&bars.length>0,stock,raw,tf,obMode,showVol,evalAsOf});container.dataset.indicatorBars=String(indicators.data?.bars.length||0);container.dataset.indicatorVolumeAvailable=String(!!indicators.data?.volumeAvailable);container.dispatchEvent(new Event('orderbook-indicators'));container.dataset.optionOiLevels=String(optionLevels.length);
     container.dataset.theme=palette.light?'light':'dark';container.dataset.background=palette.background;container.dataset.symbol=stock.symbol;container.dataset.timeframe=String(tf);container.dataset.candles=String(bars.length);container.dataset.engine='TradingView Lightweight Charts 5.3.0';
     container.dataset.orderBlocks=String(displayedOrderBlocks(stock).length);container.dataset.activeOrderBlock=stock.zone?stock.zone.low+'–'+stock.zone.high:'';container.setAttribute('aria-label',stock.symbol+' price chart'+(stock.zone?', '+stock.zone.direction+' order block '+number(stock.zone.low)+' to '+number(stock.zone.high):', no active order block'));container.removeAttribute('title');
   }
-  return {update,flush(){if(container.clientWidth&&container.clientHeight)chart.takeScreenshot(false,true);},fit(){if(!current)return;chart.priceScale('right').applyOptions({autoScale:true});const n=aggregateBars(current.bars,options.timeframe??5).length,gutter=Math.min(130,container.clientWidth*.28);chart.timeScale().setVisibleLogicalRange({from:-1,to:n+n*gutter/Math.max(100,container.clientWidth-gutter)});},remove(){inspectionEvents.abort();candleReadout?.remove();candleReadout=null;rulerPill.remove();candles.detachPrimitive(ruler);candles.detachPrimitive(setups);candles.detachPrimitive(indicators);chart.remove();},chart,candles};
+  return {update,flush(){if(container.clientWidth&&container.clientHeight)chart.takeScreenshot(false,true);},fit(){if(!current)return;chart.priceScale('right').applyOptions({autoScale:true});const n=aggregateBars(current.bars,options.timeframe??5).length,gutter=Math.min(130,container.clientWidth*.28);chart.timeScale().setVisibleLogicalRange({from:-1,to:n+n*gutter/Math.max(100,container.clientWidth-gutter)});},remove(){inspectionEvents.abort();candleReadout?.remove();candleReadout=null;rulerPill.remove();rulesBox.remove();candles.detachPrimitive(ruler);candles.detachPrimitive(setups);candles.detachPrimitive(indicators);chart.remove();},chart,candles};
 }

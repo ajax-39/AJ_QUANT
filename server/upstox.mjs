@@ -273,4 +273,53 @@ export class UpstoxProvider {
     if (previousClose == null && bars.length) previousClose = bars[0].open;
     return { date, instrumentKey, bars, pdh, pdl, previousClose, fetchedAt: now };
   }
+
+  async fetchStockSession(definition, date, { daily = null, now = Date.now() } = {}) {
+    const symbol = definition[0];
+    await this.ensureReady([symbol]);
+    const instrumentKey = this.mapSymbol(symbol);
+    const targetMs = Date.parse(`${date}T12:00:00+05:30`);
+    const refNow = Number.isFinite(targetMs) ? targetMs : now;
+    const toDate = date;
+    const fromDate = formatIstOffsetDate(refNow, -7);
+    const fromDailyDate = formatIstOffsetDate(refNow, -90);
+
+    let dailyBars = Array.isArray(daily?.bars) ? daily.bars : [];
+    if (!dailyBars.length) {
+      try {
+        dailyBars = await this._fetchHistorical(instrumentKey, 'days', 1, toDate, fromDailyDate);
+      } catch (error) {
+        if (error.status === 429 || error.status === 401) throw error;
+      }
+    }
+
+    let intradayToday = [];
+    if (sessionDate(now) === date) {
+      try {
+        intradayToday = await this._fetchIntraday(instrumentKey, 'minutes', 1);
+      } catch (error) {
+        if (error.status === 401 || error.status === 429) throw error;
+      }
+    }
+
+    let historical = [];
+    try {
+      historical = await this._fetchHistorical(instrumentKey, 'minutes', 1, toDate, fromDate);
+    } catch (error) {
+      if (error.status === 401 || error.status === 429) throw error;
+      if (!intradayToday.length) throw error;
+    }
+
+    const allIntraday = mergeUpstoxCandleLists(historical, intradayToday);
+    const stock = normalizeUpstoxStock(definition, allIntraday, dailyBars, refNow, date, { instrumentKey });
+    const priorDaily = dailyBars.filter((b) => sessionDate(b.time) < date);
+    const prev = priorDaily.at(-1) || null;
+    return {
+      stock,
+      pdh: prev?.high ?? null,
+      pdl: prev?.low ?? null,
+      previousClose: prev?.close ?? stock?.previousClose ?? null,
+      dailyCloses: priorDaily.map((b) => b.close).filter((v) => Number.isFinite(v) && v > 0),
+    };
+  }
 }

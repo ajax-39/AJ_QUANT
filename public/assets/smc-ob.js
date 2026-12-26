@@ -65,6 +65,29 @@ function touchesAnyLevel(lo, hi, levels) {
   return false;
 }
 
+export function computeEmaValues(bars, period) {
+  if (!Array.isArray(bars) || !bars.length) return [];
+  const k = 2 / (period + 1);
+  const out = [];
+  let ema = Number(bars[0]?.close ?? 0);
+  for (let i = 0; i < bars.length; i++) {
+    const c = Number(bars[i]?.close ?? ema);
+    if (i > 0) ema = c * k + ema * (1 - k);
+    out.push(ema);
+  }
+  return out;
+}
+
+export function filterSmcObHits(hits, { obClearance = false, obMax1Pct = false, obEmaTouch = false } = {}) {
+  if (!Array.isArray(hits)) return [];
+  return hits.filter((h) => {
+    if (obClearance && !h.cleared1Pct) return false;
+    if (obMax1Pct && !h.within1PctCandle) return false;
+    if (obEmaTouch && !h.emaTouch) return false;
+    return true;
+  });
+}
+
 /**
  * Detects SMC OB breakout candles on any timeframe matching AJAX_Engine_Filter.pine.
  */
@@ -97,6 +120,8 @@ export function detectSmcObHits({
   }
 
   const bars = Array.isArray(tfBars) && tfBars.length ? tfBars : aggregateSessionBars(bars1m, resolvedTfMinutes);
+  const ema9Vals = computeEmaValues(bars, 9);
+  const ema20Vals = computeEmaValues(bars, 20);
   const pivotLevels = computeTraditionalPivotLevels(pdh, pdl, pdc, "both");
   const pivots = pivotLevels.slice(0, 7).map((l) => l.price);
   const last1mEnd = (bars1m[bars1m.length - 1]?.time ?? 0) + 60000;
@@ -181,11 +206,29 @@ export function detectSmcObHits({
               }
             }
           }
+          const candlePct = b.open > 0
+            ? Number((Math.abs((b.close - b.open) / b.open) * 100).toFixed(2))
+            : 0;
+          const within1PctCandle = candlePct <= 1.0;
+          const involvedIndices = ob2 ? [i - 1, i] : [i - 2, i - 1, i];
+          const emaTouch = involvedIndices.some((idx) => {
+            const cb = bars[idx];
+            if (!cb) return false;
+            const e9 = ema9Vals[idx];
+            const e20 = ema20Vals[idx];
+            return (
+              (Number.isFinite(e9) && cb.low <= e9 && e9 <= cb.high) ||
+              (Number.isFinite(e20) && cb.low <= e20 && e20 <= cb.high)
+            );
+          });
           hits.push({
             time: b.time,
             closeTime: barCloseTs,
             side: dir,
             close: b.close,
+            candlePct,
+            within1PctCandle,
+            emaTouch,
             nextLevelDistPct: nextLevel ? nextLevel.distPct : null,
             nextLevelLabel: nextLevel ? nextLevel.label : null,
             nextLevelPrice: nextLevel ? nextLevel.price : null,
@@ -198,4 +241,217 @@ export function detectSmcObHits({
   }
 
   return hits.sort((a, b) => a.time - b.time);
+}
+
+function formatRuleTimeIst(ms) {
+  if (!Number.isFinite(ms)) return "—";
+  const d = new Date(ms + 19800000);
+  let h = d.getUTCHours();
+  const m = String(d.getUTCMinutes()).padStart(2, "0");
+  const ap = h >= 12 ? "PM" : "AM";
+  h = h % 12 || 12;
+  return `${String(h).padStart(2, "0")}:${m} ${ap}`;
+}
+
+/**
+ * Evaluate the 5 bottom-left chart rules (PDHL, ORB, OB, OB >= 1%, Daily EMA 9/20)
+ * on closed bars up to asOfMs with permanent <= 1:00 PM IST locking per timeframe.
+ */
+export function evaluateChartRules({
+  bars1m,
+  tfBars = null,
+  tfMinutes = 10,
+  pdh = null,
+  pdl = null,
+  previousClose = null,
+  direction = "bullish",
+  obMode = "smc",
+  zones = [],
+  dailyEma = null,
+  asOfMs = null,
+} = {}) {
+  const tfMins = Math.max(1, Number(tfMinutes) || 10);
+  const tfMs = tfMins * 60000;
+  const raw1m = Array.isArray(bars1m) ? bars1m : [];
+
+  let isBull;
+  if (direction === "BULL" || direction === "bullish") isBull = true;
+  else if (direction === "BEAR" || direction === "bearish") isBull = false;
+  else {
+    const refOpen = Number.isFinite(previousClose) ? previousClose : raw1m[0]?.open;
+    const lastC = raw1m.at(-1)?.close;
+    isBull = !(Number.isFinite(lastC) && Number.isFinite(refOpen) && lastC < refOpen);
+  }
+  const side = isBull ? "BULL" : "BEAR";
+
+  const last1mEnd = raw1m.length ? raw1m[raw1m.length - 1].time + 60000 : 0;
+  const clockMs = Number.isFinite(asOfMs) ? asOfMs : last1mEnd;
+  const evalEnd = Number.isFinite(asOfMs) && last1mEnd > 0
+    ? Math.min(last1mEnd, asOfMs)
+    : Number.isFinite(asOfMs)
+      ? asOfMs
+      : last1mEnd;
+  const closed1m = evalEnd > 0 ? raw1m.filter((b) => b.time + 60000 <= evalEnd) : [];
+  const allTfBars = Array.isArray(tfBars) && tfBars.length ? tfBars : aggregateSessionBars(closed1m, tfMins);
+  const closedTfBars = evalEnd > 0 ? allTfBars.filter((b) => b.time + tfMs <= evalEnd) : [];
+  const pastCutoff = clockMs > 0 ? minuteOfDayIst(clockMs) >= 780 : false;
+
+  let h30 = null;
+  let l30 = null;
+  let h60 = null;
+  let l60 = null;
+  for (const b of closed1m) {
+    const mod = minuteOfDayIst(b.time);
+    if (mod >= 555 && mod < 585) {
+      if (h30 == null || b.high > h30) h30 = b.high;
+      if (l30 == null || b.low < l30) l30 = b.low;
+    }
+    if (mod >= 555 && mod < 615) {
+      if (h60 == null || b.high > h60) h60 = b.high;
+      if (l60 == null || b.low < l60) l60 = b.low;
+    }
+  }
+
+  let pdhlTs = null;
+  let orbTs = null;
+  let orbKind = null;
+
+  for (const b of closedTfBars) {
+    const closeTs = b.time + tfMs;
+    const startMod = minuteOfDayIst(b.time);
+    const closeMod = minuteOfDayIst(closeTs);
+    if (startMod < 555 || closeMod > 780) continue;
+
+    if (pdhlTs == null) {
+      if (isBull ? (Number.isFinite(pdh) && b.close > pdh) : (Number.isFinite(pdl) && b.close < pdl)) {
+        pdhlTs = closeTs;
+      }
+    }
+    if (orbTs == null) {
+      const hit30 = startMod >= 585 && (isBull ? (h30 != null && b.close > h30) : (l30 != null && b.close < l30));
+      const hit1h = startMod >= 615 && (isBull ? (h60 != null && b.close > h60) : (l60 != null && b.close < l60));
+      if (hit30 || hit1h) {
+        orbTs = closeTs;
+        orbKind = hit30 ? "30M" : "1H";
+      }
+    }
+    if (pdhlTs != null && orbTs != null) break;
+  }
+
+  const smcHits = detectSmcObHits({
+    bars1m: closed1m,
+    tfBars: closedTfBars,
+    tfMinutes: tfMins,
+    pdh,
+    pdl,
+    pdc: previousClose,
+    side,
+  });
+
+  let obTs = null;
+  if (obMode === "engine") {
+    const matching = (Array.isArray(zones) ? zones : [])
+      .filter((z) => {
+        if (!z || !Number.isFinite(z.confirmedTime)) return false;
+        if (z.confirmedTime > evalEnd || minuteOfDayIst(z.confirmedTime) > 780) return false;
+        return !z.direction || (isBull ? z.direction === "bullish" : z.direction === "bearish");
+      })
+      .sort((a, b) => a.confirmedTime - b.confirmedTime);
+    obTs = matching[0]?.confirmedTime ?? null;
+  } else {
+    obTs = smcHits[0]?.closeTime ?? null;
+  }
+
+  const clearedHit = smcHits.find((h) => h.cleared1Pct) || null;
+  const obClearedTs = clearedHit?.closeTime ?? null;
+  const obClearedNote = clearedHit
+    ? clearedHit.nextLevelLabel != null && clearedHit.nextLevelDistPct != null
+      ? `Next ${clearedHit.nextLevelLabel} ${clearedHit.nextLevelDistPct}% away`
+      : "Open sky (≥1%)"
+    : "";
+
+  const hasPdhlLevel = Number.isFinite(isBull ? pdh : pdl);
+  const pdhlRule = {
+    key: "pdhl",
+    label: `PDHL (${isBull ? "PDH" : "PDL"})`,
+    status: pdhlTs != null ? "pass" : !hasPdhlLevel ? "na" : pastCutoff ? "fail" : "pending",
+    time: pdhlTs,
+    timeIst: formatRuleTimeIst(pdhlTs),
+  };
+
+  const orbRule = {
+    key: "orb",
+    label: orbKind ? `ORB (${orbKind})` : "ORB (30M/1H)",
+    status: orbTs != null ? "pass" : pastCutoff ? "fail" : "pending",
+    time: orbTs,
+    timeIst: formatRuleTimeIst(orbTs),
+  };
+
+  const obRule = {
+    key: "ob",
+    label: obMode === "engine" ? "OB (Engine)" : `OB (${tfMins}M)`,
+    status: obTs != null ? "pass" : pastCutoff ? "fail" : "pending",
+    time: obTs,
+    timeIst: formatRuleTimeIst(obTs),
+  };
+
+  const obClearedRule = {
+    key: "obClearance",
+    label: `OB ≥ 1% (${tfMins}M)`,
+    optional: true,
+    status: obClearedTs != null ? "pass" : pastCutoff ? "fail" : "pending",
+    time: obClearedTs,
+    timeIst: formatRuleTimeIst(obClearedTs),
+    title: obClearedNote,
+  };
+
+  let emaRule;
+  if (dailyEma && Number.isFinite(Number(dailyEma.ema9)) && Number.isFinite(Number(dailyEma.ema20))) {
+    const e9 = Number(dailyEma.ema9);
+    const e20 = Number(dailyEma.ema20);
+    const aligned = isBull ? e9 > e20 : e9 < e20;
+    const firstObRefTs = obTs ?? smcHits[0]?.closeTime ?? null;
+    emaRule = {
+      key: "ema",
+      label: "Daily EMA (9/20)",
+      status: aligned ? "pass" : "fail",
+      time: aligned ? firstObRefTs : null,
+      timeIst: aligned ? (firstObRefTs != null ? formatRuleTimeIst(firstObRefTs) : "Daily") : "—",
+      title: `Daily 9 EMA: ${e9.toFixed(2)} vs 20 EMA: ${e20.toFixed(2)}`,
+    };
+  } else {
+    emaRule = {
+      key: "ema",
+      label: "Daily EMA (9/20)",
+      status: "na",
+      time: null,
+      timeIst: "—",
+      title: "Daily EMA unavailable",
+    };
+  }
+
+  const coreRules = [pdhlRule, orbRule, obRule, emaRule];
+  let allRulesStatus;
+  let allRulesTime = null;
+  if (coreRules.every((r) => r.status === "pass")) {
+    allRulesStatus = "pass";
+    const times = coreRules.map((r) => r.time).filter(Number.isFinite);
+    allRulesTime = times.length ? Math.max(...times) : null;
+  } else if (coreRules.some((r) => r.status === "fail")) {
+    allRulesStatus = "fail";
+  } else if (coreRules.some((r) => r.status === "pending")) {
+    allRulesStatus = "pending";
+  } else {
+    allRulesStatus = "na";
+  }
+
+  return {
+    side,
+    tfMinutes: tfMins,
+    pastCutoff,
+    allRulesStatus,
+    allRulesTime,
+    allRulesTimeIst: formatRuleTimeIst(allRulesTime),
+    rows: [pdhlRule, orbRule, obRule, emaRule, obClearedRule],
+  };
 }

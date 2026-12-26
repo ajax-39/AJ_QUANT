@@ -28,7 +28,7 @@ import { BlockRadarService } from "./engines/blockradar/blockradar-service.mjs";
 import { MarketLabService } from "./engines/market-lab/market-lab-service.mjs";
 import { createReplayApi } from "./replay/replay-api.mjs";
 import { SnapshotRecorder } from "./replay/snapshot-recorder.mjs";
-import { SnapshotAnalyzer } from "./replay/snapshot-analyzer.mjs";
+import { SnapshotAnalyzer, computeDailyEmaPair } from "./replay/snapshot-analyzer.mjs";
 import { EngineFilterScanner } from "./alerts/engine-filter-scanner.mjs";
 import { HomeConfluenceTracker } from "./replay/home-confluence-tracker.mjs";
 import { SectorFlowService } from "./sector-flow-service.mjs";
@@ -810,6 +810,23 @@ export function createUtilityApi(
           start: stock.analysis.start ?? stock.bars[0].time,
           end: stock.analysis.end ?? stock.lastCandleAt + 60000,
         });
+        try {
+          const mlEngine = engines?.get?.("market-lab");
+          const sessionDate = stock.sessionDate || snapshot?.sessionDate;
+          if (mlEngine && sessionDate) {
+            const dailyMap = mlEngine.dailyCache?.get(sessionDate) || (await mlEngine._getDailyContext?.(sessionDate));
+            const lvl = dailyMap?.get(stock.symbol);
+            if (lvl) {
+              if (stock.pdh == null && lvl.pdh != null) stock.pdh = lvl.pdh;
+              if (stock.pdl == null && lvl.pdl != null) stock.pdl = lvl.pdl;
+              const todayClose = stock.price > 0 ? stock.price : stock.bars?.at?.(-1)?.close;
+              const dailyEma = computeDailyEmaPair(lvl.dailyCloses, todayClose, stock.previousClose ?? lvl.pdc);
+              if (dailyEma) stock.dailyEma = dailyEma;
+            }
+          }
+        } catch {
+          // Daily PDHL / EMA metadata optional
+        }
         await sendJson(req, res, { stock });
         return true;
       }

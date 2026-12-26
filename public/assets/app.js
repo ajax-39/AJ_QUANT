@@ -1868,14 +1868,22 @@ function drawDetailChart() {
   timeframe = prefs.tf;
   const cacheKey = `${s.sessionDate || ""}|${s.symbol}`;
   const cachedSum = detailSummaryCache.get(cacheKey);
-  const chartStock = cachedSum
-    ? {
-        ...s,
-        pdh: cachedSum.pdh ?? s.pdh ?? null,
-        pdl: cachedSum.pdl ?? s.pdl ?? null,
-        previousClose: s.previousClose ?? cachedSum.previousClose,
-      }
-    : s;
+  const sigEntry = ensureUniversalStockSignals(s.sessionDate || "", {
+    onReady: () => {
+      if ($("stock-dialog")?.open && selected === s.symbol) drawDetailChart();
+    },
+  })?.get(s.symbol);
+  const sigDailyEma =
+    sigEntry && sigEntry.dailyEma9 != null && sigEntry.dailyEma20 != null
+      ? { ema9: sigEntry.dailyEma9, ema20: sigEntry.dailyEma20, bias: sigEntry.dailyEmaBias }
+      : null;
+  const chartStock = {
+    ...s,
+    pdh: cachedSum?.pdh ?? s.pdh ?? null,
+    pdl: cachedSum?.pdl ?? s.pdl ?? null,
+    previousClose: s.previousClose ?? cachedSum?.previousClose,
+    dailyEma: s.dailyEma ?? cachedSum?.dailyEma ?? sigDailyEma ?? null,
+  };
 
   stockChart.update(chartStock, {
     timeframe: prefs.tf,
@@ -1883,10 +1891,14 @@ function drawDetailChart() {
     showZones: prefs.showOB,
     obMode: prefs.obMode,
     filterObBySide: prefs.filterObBySide,
+    obClearance: prefs.obClearance,
+    obMax1Pct: prefs.obMax1Pct,
+    obEmaTouch: prefs.obEmaTouch,
     showLevels: prefs.showSR,
     showOrb: prefs.showORB,
     showPivots: prefs.showPivots,
     showEma: prefs.showEma,
+    showRulesTable: true,
     showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
     volMode: prefs.volMode,
     annotations: window.OrderbookExperience?.annotationsFor(s) || [],
@@ -1901,7 +1913,7 @@ function drawDetailChart() {
 
   if (
     !cachedSum &&
-    (chartStock.pdh == null || chartStock.pdl == null) &&
+    (chartStock.pdh == null || chartStock.pdl == null || chartStock.dailyEma == null) &&
     window.OrderbookStockPopup?.fetchSummary
   ) {
     window.OrderbookStockPopup

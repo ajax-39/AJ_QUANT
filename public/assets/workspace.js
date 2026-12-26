@@ -26,9 +26,11 @@ import {
 } from "./sector-replay.js";
 import {
   createFilterState,
+  computeSectorRankings,
   ensureUniversalStockSignals,
   enrichRowsWithUniversalSignals,
   applyUniversalFilterRows,
+  applySectorDirectionSort,
   toggleColumnSort,
   sortNumericRows,
   renderSortableThHtml,
@@ -224,15 +226,19 @@ export function createWorkspace({ getState, actions: A }) {
     if (!isNewStep && homeBarRankState.size > 0) return;
 
     if (isNewStep) homeBarStepParity = (homeBarStepParity + 1) % 2;
-    sectors.forEach((sec, idx) => {
-      const rank = idx + 1;
-      const prev = homeBarRankState.get(sec.sector);
-      if (!prev) {
-        homeBarRankState.set(sec.sector, { rank, delta: 0 });
+    const rankMap = computeSectorRankings(sectors);
+    for (const [secName, info] of rankMap.entries()) {
+      const prev = homeBarRankState.get(secName);
+      if (!prev || prev.polarity !== info.polarity) {
+        homeBarRankState.set(secName, { rank: info.rank, polarity: info.polarity, delta: 0 });
       } else if (isNewStep) {
-        homeBarRankState.set(sec.sector, { rank, delta: prev.rank - rank });
+        homeBarRankState.set(secName, {
+          rank: info.rank,
+          polarity: info.polarity,
+          delta: prev.rank - info.rank,
+        });
       }
-    });
+    }
     if (isNewStep || !homeLastBarSnapKey) {
       homeLastBarSnapKey = snapKey;
     }
@@ -249,6 +255,18 @@ export function createWorkspace({ getState, actions: A }) {
       sectors.find((s) => s.sector === homeSelectedFlowSector) || sectors[0] || null;
     if (picked) homeSelectedFlowSector = picked.sector;
     return picked;
+  }
+
+  function selectHomeFlowSector(sectorName, netFlowOverride = null) {
+    if (!sectorName) return;
+    homeShowAllFlowStocks = false;
+    homeSelectedFlowSector = sectorName;
+    homeStockFilter.sector = sectorName;
+    const snap = homeFlowStore.activeSnapshot?.();
+    const secObj = snap?.sectors?.find((s) => s.sector === sectorName);
+    const net = secObj ? secObj.netFlowCr : netFlowOverride;
+    applySectorDirectionSort(homeStockFilter, net);
+    updateHomeFlowSectionInPlace({ trackDelta: false });
   }
 
   function buildHomeSummaryChipsHtml(snap) {
@@ -312,11 +330,17 @@ export function createWorkspace({ getState, actions: A }) {
       {
         onUpdate: (kind) => {
           if (kind === "filter") {
+            const prevKey = homeShowAllFlowStocks ? "all" : homeSelectedFlowSector;
             if (homeStockFilter.sector === "all") {
               homeShowAllFlowStocks = true;
             } else if (homeStockFilter.sector) {
               homeShowAllFlowStocks = false;
               homeSelectedFlowSector = homeStockFilter.sector;
+              if (homeStockFilter.sector !== prevKey) {
+                const snap = homeFlowStore.activeSnapshot?.();
+                const secObj = snap?.sectors?.find((s) => s.sector === homeSelectedFlowSector);
+                if (secObj) applySectorDirectionSort(homeStockFilter, secObj.netFlowCr);
+              }
             }
           }
           updateHomeFlowSectionInPlace({ trackDelta: false });
@@ -1173,10 +1197,7 @@ export function createWorkspace({ getState, actions: A }) {
         }
         const barCol = e.target.closest("[data-home-flow-sector]");
         if (barCol) {
-          homeShowAllFlowStocks = false;
-          homeSelectedFlowSector = barCol.dataset.homeFlowSector;
-          homeStockFilter.sector = homeSelectedFlowSector;
-          updateHomeFlowSectionInPlace({ trackDelta: false });
+          selectHomeFlowSector(barCol.dataset.homeFlowSector, Number(barCol.dataset.net || 0));
           return;
         }
         const row = e.target.closest(".hsf-table tbody tr[data-hsf-row]");
@@ -1189,19 +1210,13 @@ export function createWorkspace({ getState, actions: A }) {
         const barCol = e.target.closest("[data-home-flow-sector]");
         if (barCol) {
           e.preventDefault();
-          homeShowAllFlowStocks = false;
-          homeSelectedFlowSector = barCol.dataset.homeFlowSector;
-          homeStockFilter.sector = homeSelectedFlowSector;
-          updateHomeFlowSectionInPlace({ trackDelta: false });
+          selectHomeFlowSector(barCol.dataset.homeFlowSector, Number(barCol.dataset.net || 0));
         }
       });
       homeRoot.addEventListener("change", (e) => {
         const sel = e.target.closest("[data-home-flow-select]");
         if (sel) {
-          homeShowAllFlowStocks = false;
-          homeSelectedFlowSector = sel.value;
-          homeStockFilter.sector = homeSelectedFlowSector;
-          updateHomeFlowSectionInPlace({ trackDelta: false });
+          selectHomeFlowSector(sel.value);
         }
       });
       homeRoot.addEventListener("mousemove", (e) => {

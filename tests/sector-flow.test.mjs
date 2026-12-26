@@ -7,14 +7,17 @@ import {
   computeSectorMoneyFlowTimeline,
   SectorFlowService,
 } from "../server/sector-flow-service.mjs";
-import { computeIntradayMaxMovePct, SnapshotAnalyzer } from "../server/replay/snapshot-analyzer.mjs";
-import { detectSmcObHits } from "../public/assets/smc-ob.js";
+import { computeIntradayMaxMovePct, SnapshotAnalyzer, computeDailyEmaPair } from "../server/replay/snapshot-analyzer.mjs";
+import { ensureStockSessionCached } from "../server/chart-session-cache.mjs";
+import { detectSmcObHits, evaluateChartRules, filterSmcObHits } from "../public/assets/smc-ob.js";
 import {
   createFilterState,
   computeStockMaxMovePct,
   computeSectorRankings,
   enrichRowsWithUniversalSignals,
   applyUniversalFilterRows,
+  applySectorDirectionSort,
+  pickMatchingSmcObHit,
   toggleColumnSort,
   sortNumericRows,
 } from "../public/assets/universal-table-filter.js";
@@ -214,17 +217,19 @@ test("SMC OB works universally across 1M/5M/10M/15M/30M, default filter smcObTf=
   // Verify default smcObTf=10 on createFilterState
   assert.equal(createFilterState().smcObTf, 10);
 
-  // Verify live sector rankings sorted desc by netFlowCr with bullish/bearish polarity
+  // Verify live sector rankings split Bullish (#1 from left) and Bearish (#1 from right)
   const rankMap = computeSectorRankings([
     { sector: "AUTO", name: "Nifty Auto", netFlowCr: -210 },
+    { sector: "FMCG", name: "Nifty FMCG", netFlowCr: -80 },
     { sector: "PHARMA", name: "Nifty Pharma", netFlowCr: 340 },
     { sector: "IT", name: "Nifty IT", netFlowCr: 120 },
   ]);
   assert.equal(rankMap.get("PHARMA").rank, 1);
   assert.equal(rankMap.get("PHARMA").polarity, "bullish");
   assert.equal(rankMap.get("IT").rank, 2);
-  assert.equal(rankMap.get("AUTO").rank, 3);
+  assert.equal(rankMap.get("AUTO").rank, 1);
   assert.equal(rankMap.get("AUTO").polarity, "bearish");
+  assert.equal(rankMap.get("FMCG").rank, 2);
 
   // Build 1-minute bars from 09:15 to 11:00 that form an OB breakout on 5M and 30M
   const bars1m = [];
@@ -364,5 +369,312 @@ test("SMC OB Next Level >= 1% filter skips obstructed 1st OB, picks 2nd cleared 
   assert.deepEqual(
     applyUniversalFilterRows(filterRows, createFilterState({ ob: true, obClearance: true })).map((r) => r.symbol),
     ["BEAR_CLEAR"],
+  );
+});
+
+test("evaluateChartRules evaluates closed candles per TF, locks <= 1PM passes, tracks Pending before 1PM, Fail after 1PM, and keeps separate OB >= 1% time", () => {
+  // PDH=110, PDL=95, PDC=102 => P=102.33, R1=109.67, R2=117.33
+  const bars1m = [];
+  for (let i = 0; i < 85; i++) {
+    const t = t0 + i * 60_000;
+    let open = 104, high = 105, low = 103, close = 104;
+    if (i < 30) {
+      // 09:15..09:44 => h30 = 109.5, l30 = 103
+      open = 105;
+      high = i === 10 ? 109.5 : 107;
+      low = 103;
+      close = 106;
+    } else if (i < 40) {
+      // 09:45..09:54 (10M bar, closes 09:55): green breakout above h30=109.5 & PDH=110, closes 110.2!
+      // On 5M TF: 09:45..09:49 closed below 110 (say 109.2), then 09:50..09:54 closed 110.2 => same 09:55 close;
+      // let's make 09:45..09:49 close 110.1 (> PDH on 5M at 09:50 AM!), dip in 09:50..09:54 to 109.4 => so 5M locks 09:50 AM while 10M waits for 10:05 AM!
+      if (i < 35) {
+        open = 108.5;
+        high = 110.4;
+        low = 108.4;
+        close = 110.1;
+      } else {
+        open = 110.1;
+        high = 110.2;
+        low = 108.8;
+        close = 109.2;
+      }
+    } else if (i < 50) {
+      // 09:55..10:04 (10M bar, closes 10:05): red candle resting at 109.9..110.2
+      open = 110.2;
+      high = 110.4;
+      low = 109.6;
+      close = 109.8;
+    } else if (i < 60) {
+      // 10:05..10:14 (closes 10:15): strong green candle breaking prev high 110.4 AND PDH=110 to 116.8 (just < R2=117.33 -> 0.45% away < 1%)
+      open = 109.8;
+      high = 117.0;
+      low = 109.7;
+      close = 116.8;
+    } else if (i < 70) {
+      // 10:15..10:24 (closes 10:25): red pullback candle touching R2=117.33
+      open = 116.8;
+      high = 117.4;
+      low = 116.0;
+      close = 116.4;
+    } else if (i < 80) {
+      // 10:25..10:34 (closes 10:35): green OB breaking R2=117.33 to 118.2 (R3=124.67 is 5.47% away -> OB >= 1% passes!)
+      open = 116.4;
+      high = 118.5;
+      low = 116.3;
+      close = 118.2;
+    } else {
+      // Pullback back below PDH after 10:35 -> earlier locks must remain intact!
+      open = 108;
+      high = 108.5;
+      low = 107.5;
+      close = 108;
+    }
+    bars1m.push({ time: t, open, high, low, close, volume: 10000 });
+  }
+
+  const dailyEma = computeDailyEmaPair([98, 99, 100, 101, 102, 103, 104, 105, 106, 107], 112);
+  assert.equal(dailyEma.bias, "BULL");
+
+  // 1) Pre-1PM live check while 09:45..09:49 5m closed (> PDH) at 09:50 AM, evaluated at 09:52 AM (< 1PM)
+  const live5mPre = evaluateChartRules({
+    bars1m: bars1m.slice(0, 37), // ends at 09:52 AM
+    tfMinutes: 5,
+    pdh: 110,
+    pdl: 95,
+    previousClose: 102,
+    direction: "bullish",
+    obMode: "smc",
+    dailyEma,
+    asOfMs: t0 + 37 * 60_000,
+  });
+  const byKey = (res) => Object.fromEntries(res.rows.map((r) => [r.key, r]));
+  const rLive5m = byKey(live5mPre);
+  assert.equal(live5mPre.allRulesStatus, "pending");
+  assert.equal(live5mPre.allRulesTime, null);
+  assert.equal(rLive5m.pdhl.status, "pass");
+  assert.equal(rLive5m.pdhl.timeIst, "09:50 AM"); // locked 5M close time
+  assert.equal(rLive5m.orb.status, "pass");
+  assert.equal(rLive5m.orb.timeIst, "09:50 AM");
+  assert.equal(rLive5m.ob.status, "pending"); // before 1 PM and not formed yet -> Pending!
+  assert.equal(rLive5m.obClearance.status, "pending");
+  assert.equal(rLive5m.ema.status, "pass");
+
+  // 2) Full session evaluated on 10M TF: PDHL locks at 10:15 AM (differs from 5M's 09:50 AM!),
+  //    1st OB locks at 10:15 AM (0.45% below R2), OB >= 1% locks separately at 10:35 AM, and pullback doesn't unlock!
+  const res10mFull = evaluateChartRules({
+    bars1m,
+    tfMinutes: 10,
+    pdh: 110,
+    pdl: 95,
+    previousClose: 102,
+    direction: "bullish",
+    obMode: "smc",
+    dailyEma,
+    asOfMs: t0 + 300 * 60_000, // 14:15 PM (past 1:00 PM cutoff)
+  });
+  const r10m = byKey(res10mFull);
+  // Optional OB >= 1% sits at the bottom after the 4 required rules
+  assert.deepEqual(
+    res10mFull.rows.map((r) => r.key),
+    ["pdhl", "orb", "ob", "ema", "obClearance"],
+  );
+  assert.equal(res10mFull.rows.at(-1).optional, true);
+  // All 4 core rules (PDHL 10:15, ORB 10:05, OB 10:15, EMA 10:15) completed at 10:15 AM (excluding OB >= 1% at 10:35 AM)
+  assert.equal(res10mFull.allRulesStatus, "pass");
+  assert.equal(res10mFull.allRulesTimeIst, "10:15 AM");
+  assert.equal(r10m.pdhl.status, "pass");
+  assert.equal(r10m.pdhl.timeIst, "10:15 AM");
+  assert.equal(r10m.orb.status, "pass");
+  assert.equal(r10m.orb.timeIst, "10:05 AM");
+  assert.equal(r10m.ob.status, "pass");
+  assert.equal(r10m.ob.timeIst, "10:15 AM");
+  assert.equal(r10m.obClearance.status, "pass");
+  assert.equal(r10m.obClearance.timeIst, "10:35 AM");
+  assert.equal(r10m.ema.status, "pass");
+  assert.equal(r10m.ema.timeIst, "10:15 AM"); // matches 1st OB time
+
+  // 3) Past 1:00 PM when direction is BEAR (EMA bearish alignment fails -> red cross) and breakout didn't occur -> Fail!
+  const failRes = evaluateChartRules({
+    bars1m,
+    tfMinutes: 10,
+    pdh: 110,
+    pdl: 95,
+    previousClose: 102,
+    direction: "bearish",
+    obMode: "smc",
+    dailyEma,
+    asOfMs: t0 + 300 * 60_000,
+  });
+  const rFail = byKey(failRes);
+  assert.equal(failRes.allRulesStatus, "fail");
+  assert.equal(rFail.pdhl.status, "fail");
+  assert.equal(rFail.orb.status, "fail");
+  assert.equal(rFail.ob.status, "fail");
+  assert.equal(rFail.obClearance.status, "fail");
+  assert.equal(rFail.ema.status, "fail");
+});
+
+test("applySectorDirectionSort sorts bullish sectors by % Chg desc and bearish sectors by % Chg asc", () => {
+  const sampleStocks = [
+    { symbol: "A", changePct: 1.5 },
+    { symbol: "B", changePct: 4.8 },
+    { symbol: "C", changePct: -3.2 },
+    { symbol: "D", changePct: -0.4 },
+  ];
+
+  const bullFilter = applySectorDirectionSort(createFilterState(), 250);
+  assert.equal(bullFilter.sortKey, "changePct");
+  assert.equal(bullFilter.sortDir, "desc");
+  assert.deepEqual(
+    sortNumericRows(sampleStocks, bullFilter).map((x) => x.symbol),
+    ["B", "A", "D", "C"],
+  );
+
+  const bearFilter = applySectorDirectionSort(createFilterState(), -180);
+  assert.equal(bearFilter.sortKey, "changePct");
+  assert.equal(bearFilter.sortDir, "asc");
+  assert.deepEqual(
+    sortNumericRows(sampleStocks, bearFilter).map((x) => x.symbol),
+    ["C", "D", "A", "B"],
+  );
+});
+
+test("ensureStockSessionCached checks cache first, fetches exact historical date on miss, and stores for reuse", async () => {
+  const histDate = "2026-12-07";
+  const histT0 = Date.parse(`${histDate}T09:15:00+05:30`);
+  const fullBars = Array.from({ length: 375 }, (_, i) => ({
+    time: histT0 + i * 60_000,
+    open: 1500,
+    high: 1510,
+    low: 1495,
+    close: 1505,
+    volume: 10000,
+  }));
+
+  const stored = new Map();
+  let fetchCalls = 0;
+  const mockMarket = {
+    universe: [["INFY", "Infosys Ltd", "IT"]],
+    snapshot: () => null,
+    historical: {
+      get: async (d) => stored.get(d) || null,
+      save: async (byDate) => {
+        for (const [d, stocks] of byDate.entries()) {
+          stored.set(d, { sessionDate: d, stocks });
+        }
+      },
+    },
+    provider: {
+      fetchStockSession: async (def, d) => {
+        fetchCalls++;
+        assert.equal(d, histDate);
+        return {
+          stock: {
+            symbol: def[0],
+            name: def[1],
+            sector: def[2],
+            sessionDate: d,
+            bars: fullBars,
+            previousClose: 1490,
+            lastCandleAt: fullBars.at(-1).time,
+          },
+          pdh: 1520,
+          pdl: 1480,
+          previousClose: 1490,
+          dailyCloses: [1480, 1490],
+        };
+      },
+    },
+  };
+
+  // First request: cache miss -> fetches via provider and saves to historical store
+  const first = await ensureStockSessionCached({ date: histDate, symbol: "INFY", market: mockMarket });
+  assert.equal(fetchCalls, 1);
+  assert.equal(first.stock.bars.length, 375);
+  assert.equal(first.dailyLevels.pdh, 1520);
+  assert.ok(stored.has(histDate));
+
+  // Second request: cache hit -> zero provider calls
+  const second = await ensureStockSessionCached({ date: histDate, symbol: "INFY", market: mockMarket });
+  assert.equal(fetchCalls, 1);
+  assert.equal(second.stock.bars.length, 375);
+});
+
+test("OB Candle <= 1% and EMA (9/20) Touch defaults are false, detect candlePct/emaTouch, and skip failing 1st OB", () => {
+  const def = createFilterState();
+  assert.equal(def.obClearance, false);
+  assert.equal(def.obMax1Pct, false);
+  assert.equal(def.obEmaTouch, false);
+
+  // Build 10M bars where 1st OB is oversized (>1% close vs open) and 2nd OB touches EMA & has <=1% candle
+  const bars1m = [];
+  for (let i = 0; i < 80; i++) {
+    const t = t0 + i * 60_000;
+    let open = 100, high = 100.4, low = 99.6, close = 100;
+    if (i < 30) {
+      // 09:15..09:44 => ORB: h30 = 100.8
+      open = 100;
+      high = i === 10 ? 100.8 : 100.3;
+      low = 99.7;
+      close = 100.1;
+    } else if (i < 40) {
+      // 09:45..09:54 (10M red bar): touches PDH=101
+      open = 101.2;
+      high = 101.3;
+      low = 100.4;
+      close = 100.6;
+    } else if (i < 50) {
+      // 09:55..10:04 (1st OB): huge +2.5% candle (open 100.6 -> close 103.11) => within1PctCandle === false
+      open = 100.6;
+      high = 103.3;
+      low = 100.5;
+      close = 103.11;
+    } else if (i < 60) {
+      // 10:05..10:14 (red pullback candle touching R1/EMA area around 101.2..102.6)
+      open = 102.6;
+      high = 102.7;
+      low = 101.0;
+      close = 102.0;
+    } else if (i < 70) {
+      // 10:15..10:24 (2nd OB): small +0.69% candle (open 102.1 -> close 102.8 > prev high 102.7), low 101.0 touches EMA!
+      open = 102.1;
+      high = 102.9;
+      low = 101.0;
+      close = 102.8;
+    } else {
+      open = 102.8;
+      high = 103.0;
+      low = 102.5;
+      close = 102.9;
+    }
+    bars1m.push({ time: t, open, high, low, close, volume: 10000 });
+  }
+
+  // PDH=101, PDL=99, PDC=100 => R1=101
+  const hits = detectSmcObHits({ bars1m, tfMinutes: 10, pdh: 101, pdl: 99, pdc: 100, side: "BULL" });
+  assert.equal(hits.length, 2);
+  assert.equal(hits[0].within1PctCandle, false);
+  assert.ok(hits[0].candlePct > 1.0);
+  assert.equal(hits[1].within1PctCandle, true);
+  assert.ok(hits[1].candlePct <= 1.0);
+  assert.equal(hits[1].emaTouch, true);
+
+  const filteredHits = filterSmcObHits(hits, { obMax1Pct: true, obEmaTouch: true });
+  assert.equal(filteredHits.length, 1);
+  assert.equal(filteredHits[0].closeTime, hits[1].closeTime);
+
+  const analyzer = new SnapshotAnalyzer({ recorder: { loadDate: () => ({}) } });
+  const smcRes = analyzer
+    ._computeSmcObBreakouts(new Map([["SMCOK", { pdh: 101, pdl: 99, pdc: 100 }]]), new Map([["SMCOK", bars1m]]), 10)
+    .get("SMCOK");
+  assert.equal(smcRes.bullHits.length, 2);
+
+  const row = { symbol: "SMCOK", smcObTs: smcRes.bullTs, smcObHits: smcRes.bullHits };
+  const picked = pickMatchingSmcObHit(row, createFilterState({ obMax1Pct: true, obEmaTouch: true }));
+  assert.equal(picked.ts, hits[1].closeTime);
+  assert.deepEqual(
+    applyUniversalFilterRows([row], createFilterState({ obMax1Pct: true, obEmaTouch: true })).map((r) => r.symbol),
+    ["SMCOK"],
   );
 });

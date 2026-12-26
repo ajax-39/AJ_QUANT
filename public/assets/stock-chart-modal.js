@@ -131,7 +131,13 @@ function renderModal() {
         </div>
       </div>
       <div id="rl-home-chart" class="tradingview-chart" style="width:100%;height:500px">
-        ${sum?.bars?.length ? "" : '<div class="rl-empty">Loading chart…</div>'}
+        ${
+          sum && (!sum.available || !sum.bars?.length)
+            ? `<div class="rl-empty">${sum.error || "Chart data unavailable for this date."}</div>`
+            : sum?.bars?.length
+              ? ""
+              : '<div class="rl-empty">Loading chart…</div>'
+        }
       </div>
     </div>
   `;
@@ -178,6 +184,7 @@ function renderModal() {
       direction: sum.tableSide || sum.direction || (sum.overview?.eodPctFromFirst >= 0 ? "bullish" : "bearish"),
       pdh: sum.pdh ?? null,
       pdl: sum.pdl ?? null,
+      dailyEma: sum.dailyEma ?? null,
       confluenceMarkers: sum.confluence4Events || [],
       allFourMarker: sum.allFourMarker || null,
     };
@@ -187,10 +194,14 @@ function renderModal() {
       showZones: prefs.showOB,
       obMode: prefs.obMode,
       filterObBySide: prefs.filterObBySide,
+      obClearance: prefs.obClearance,
+      obMax1Pct: prefs.obMax1Pct,
+      obEmaTouch: prefs.obEmaTouch,
       showLevels: prefs.showSR,
       showOrb: prefs.showORB,
       showPivots: prefs.showPivots,
       showEma: prefs.showEma,
+      showRulesTable: !isSectorItem,
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
       volMode: prefs.volMode,
     });

@@ -5,13 +5,10 @@ import {
   ENGINES,
   saveReplayConfig,
 } from "./snapshot-recorder.mjs";
-import { SnapshotAnalyzer } from "./snapshot-analyzer.mjs";
-import { findBarGaps, expectedSessionBounds, mergeCandleBars } from "../candle-gaps.mjs";
-import { marketSession } from "../../public/assets/exchange-calendar.js";
+import { SnapshotAnalyzer, computeDailyEmaPair } from "./snapshot-analyzer.mjs";
 import { getOrFetchSectorSession } from "../sector-chart-cache.mjs";
+import { ensureStockSessionCached, loadCachedSessionSnapshot } from "../chart-session-cache.mjs";
 import path from "node:path";
-
-const chartGapRepairCooldown = new Map();
 
 function readJsonBody(req, limit = 65536) {
   return new Promise((resolve, reject) => {
@@ -47,30 +44,6 @@ function assertValidDate(date) {
     throw Object.assign(new Error("Valid date (YYYY-MM-DD) is required."), { status: 400 });
   }
   return d;
-}
-
-async function loadReplaySessionSnapshot(market, date) {
-  const liveSnap = market?.snapshot?.();
-  if (liveSnap && liveSnap.sessionDate === date && Array.isArray(liveSnap.stocks)) {
-    return liveSnap;
-  }
-  try {
-    const histSnap = await market?.historical?.get?.(date);
-    if (histSnap && Array.isArray(histSnap.stocks) && histSnap.stocks.length) {
-      return histSnap;
-    }
-  } catch {
-    // Fall back to recorded session if historical cache is unavailable
-  }
-  try {
-    const recSnap = await market?.recorder?.replay?.(date);
-    if (recSnap && Array.isArray(recSnap.stocks) && recSnap.stocks.length) {
-      return recSnap;
-    }
-  } catch {
-    // Fall back to snapshot analyzer bars
-  }
-  return null;
 }
 
 /**
@@ -145,7 +118,7 @@ export function createReplayApi({
         }
         let marketBarsBySymbol = null;
         const prevCloseBySymbol = new Map();
-        const snap = await loadReplaySessionSnapshot(market, date);
+        const snap = await loadCachedSessionSnapshot(market, date);
         if (snap && snap.sessionDate === date && Array.isArray(snap.stocks)) {
           marketBarsBySymbol = new Map();
           for (const s of snap.stocks) {
@@ -350,46 +323,8 @@ export function createReplayApi({
         const topN = Number(url.searchParams.get("topN") || 5);
         let eodPrice = null;
         let eodTimeIst = null;
-        let marketMatch = null;
-        const targetSnap = await loadReplaySessionSnapshot(market, date);
-        if (targetSnap && Array.isArray(targetSnap.stocks)) {
-          marketMatch = targetSnap.stocks.find((s) => s.symbol === symbol) || null;
-        }
-        const nowMs = Date.now();
-        const bounds = expectedSessionBounds(date, marketSession(nowMs), nowMs);
-        const existingBars = marketMatch?.bars || [];
-        const barGaps = bounds ? findBarGaps(existingBars, bounds.startMs, bounds.endMs, { minRun: 3 }) : { hasGaps: false };
-        const repairKey = `${date}|${symbol}`;
-        const lastRepair = chartGapRepairCooldown.get(repairKey) || 0;
-        if ((!existingBars.length || barGaps.hasGaps) && nowMs - lastRepair > 60000 && typeof market?.provider?.stock === "function") {
-          chartGapRepairCooldown.set(repairKey, nowMs);
-          const def = (market.universe || []).find((d) => d[0] === symbol);
-          if (def) {
-            try {
-              const fetched = await market.provider.stock(def, { daily: market.daily?.get(symbol), now: nowMs });
-              const matchDay = [fetched.stock, ...(fetched.history || [])].find((s) => s && s.sessionDate === date);
-              if (matchDay?.bars?.length) {
-                const mergedBars = mergeCandleBars(existingBars, matchDay.bars);
-                const mergedStock = {
-                  ...(marketMatch || matchDay),
-                  ...matchDay,
-                  bars: mergedBars,
-                  lastCandleAt: mergedBars.at(-1)?.time ?? matchDay.lastCandleAt,
-                  fetchedAt: nowMs,
-                };
-                if (marketMatch && targetSnap.sessionDate === market.snapshot?.()?.sessionDate && market.stocks?.has(symbol)) {
-                  market.stocks.set(symbol, { ...market.stocks.get(symbol), ...mergedStock });
-                  market._saveCache?.();
-                } else if (market.historical?.save) {
-                  await market.historical.save(new Map([[date, [mergedStock]]]), market.universe);
-                }
-                marketMatch = mergedStock;
-              }
-            } catch {
-              // Fall back to cached bars if provider repair fails
-            }
-          }
-        }
+        const { stock: marketMatch, targetSnap, dailyLevels: fetchedDaily } =
+          await ensureStockSessionCached({ date, symbol, market });
         if (marketMatch) {
           const lastBar = marketMatch?.bars?.at?.(-1);
           const matchPrice = marketMatch?.price > 0 ? marketMatch.price : lastBar?.close;
@@ -408,12 +343,38 @@ export function createReplayApi({
         }
         const summary = analyzer.getStockSummary({ date, symbol, slPct, topN, eodPrice, eodTimeIst });
         if (marketMatch?.bars?.length) {
+          summary.available = true;
           summary.bars = marketMatch.bars;
           if (marketMatch.previousClose != null) summary.previousClose = marketMatch.previousClose;
           if (marketMatch.direction) summary.direction = marketMatch.direction;
+          if (!summary.overview) {
+            const mBars = marketMatch.bars;
+            const firstPrice = mBars[0]?.open ?? mBars[0]?.close ?? null;
+            const lastPrice = eodPrice ?? mBars.at(-1)?.close ?? firstPrice;
+            const highPrice = Math.max(...mBars.map((b) => b.high ?? b.close));
+            const lowPrice = Math.min(...mBars.map((b) => b.low ?? b.close));
+            const eodPct =
+              firstPrice > 0 && lastPrice > 0
+                ? Number((((lastPrice - firstPrice) / firstPrice) * 100).toFixed(2))
+                : 0;
+            if (!summary.direction && firstPrice > 0 && lastPrice > 0) {
+              const refPrev = summary.previousClose ?? firstPrice;
+              summary.direction = lastPrice >= refPrev ? "bullish" : "bearish";
+            }
+            summary.overview = {
+              firstPrice,
+              lastPrice,
+              highPrice,
+              lowPrice,
+              eodPrice: lastPrice,
+              eodTimeIst: eodTimeIst || "03:30 PM (Close)",
+              eodPctFromFirst: eodPct,
+              eodSource: "market_close",
+            };
+          }
           try {
             const obEngine = engines?.get?.("orderblock");
-            if (obEngine) {
+            if (obEngine && targetSnap) {
               const obBoard = await obEngine.board({ window: "day" }, targetSnap);
               const obStock = (obBoard?.stocks || []).find((s) => s.symbol === symbol);
               if (obStock) {
@@ -432,20 +393,33 @@ export function createReplayApi({
           }
         }
         try {
-          const mlEngine = engines?.get?.("market-lab");
-          if (mlEngine) {
-            const dailyMap = mlEngine.dailyCache?.get(date) || (await mlEngine._getDailyContext?.(date));
-            const lvl = dailyMap?.get(symbol);
-            if (lvl) {
-              summary.pdh = lvl.pdh ?? null;
-              summary.pdl = lvl.pdl ?? null;
-              if (summary.previousClose == null && lvl.pdc != null) {
-                summary.previousClose = lvl.pdc;
-              }
+          let lvl = fetchedDaily || null;
+          if (!lvl) {
+            const mlEngine = engines?.get?.("market-lab");
+            if (mlEngine) {
+              const dailyMap = mlEngine.dailyCache?.get(date) || (await mlEngine._getDailyContext?.(date));
+              lvl = dailyMap?.get(symbol) || null;
             }
           }
+          if (!lvl) {
+            const ctx = await loadDatePdhlContext(date);
+            lvl = ctx?.dailyLevelsBySymbol?.get(symbol) || null;
+          }
+          if (lvl) {
+            summary.pdh = lvl.pdh ?? marketMatch?.pdh ?? null;
+            summary.pdl = lvl.pdl ?? marketMatch?.pdl ?? null;
+            if (summary.previousClose == null && lvl.pdc != null) {
+              summary.previousClose = lvl.pdc;
+            }
+          } else if (marketMatch) {
+            summary.pdh = summary.pdh ?? marketMatch.pdh ?? null;
+            summary.pdl = summary.pdl ?? marketMatch.pdl ?? null;
+          }
+          const todayClose = summary.bars?.at?.(-1)?.close ?? eodPrice ?? null;
+          const dailyEma = computeDailyEmaPair(lvl?.dailyCloses, todayClose, summary.previousClose ?? lvl?.pdc);
+          if (dailyEma) summary.dailyEma = dailyEma;
         } catch {
-          // Historical PDH/PDL optional
+          // Historical PDH/PDL & Daily EMA optional
         }
         await sendJson(req, res, summary);
         return true;
@@ -479,7 +453,7 @@ export function createReplayApi({
         const date = assertValidDate(url.searchParams.get("date"));
         const smcObTf = Math.max(1, Math.min(60, Number(url.searchParams.get("smcObTf") || 10) || 10));
         const [targetSnap, { marketBarsBySymbol, dailyLevelsBySymbol, obTimesBySymbol, getSmcObBySymbol }] =
-          await Promise.all([loadReplaySessionSnapshot(market, date), loadDatePdhlContext(date)]);
+          await Promise.all([loadCachedSessionSnapshot(market, date), loadDatePdhlContext(date)]);
         await sendJson(
           req,
           res,

@@ -10,6 +10,7 @@ import {
   ensureUniversalStockSignals,
   enrichRowsWithUniversalSignals,
   applyUniversalFilterRows,
+  applySectorDirectionSort,
   toggleColumnSort,
   sortNumericRows,
   renderSortableThHtml,
@@ -244,6 +245,7 @@ function onTopSectorClick(e) {
   state.selectedSector = sec.sector;
   state.showAllSectorsStocks = false;
   state.stockFilter.sector = sec.sector;
+  applySectorDirectionSort(state.stockFilter, sec.netFlowCr);
   updateTopSectors(d, { trackDelta: false });
   renderDrilldown(sec);
   viewEl.querySelector("#sf-drilldown")?.scrollIntoView({
@@ -521,15 +523,20 @@ function renderDrilldown(sec) {
     () => state.stockFilter,
     {
       onUpdate: (kind) => {
+        const cur = activeSnapshot();
         if (kind === "filter") {
+          const prevKey = state.showAllSectorsStocks ? "all" : state.selectedSector;
           if (state.stockFilter.sector === "all") {
             state.showAllSectorsStocks = true;
           } else if (state.stockFilter.sector) {
             state.showAllSectorsStocks = false;
             state.selectedSector = state.stockFilter.sector;
+            if (state.stockFilter.sector !== prevKey) {
+              const picked = cur?.sectors?.find((x) => x.sector === state.selectedSector);
+              if (picked) applySectorDirectionSort(state.stockFilter, picked.netFlowCr);
+            }
           }
         }
-        const cur = activeSnapshot();
         const curSec = cur?.sectors?.find((x) => x.sector === state.selectedSector) || cur?.sectors?.[0] || null;
         renderDrilldown(curSec);
       },
@@ -1049,6 +1056,7 @@ function bindCanvasEvents() {
       state.selectedSector = hit.item.sector;
       state.showAllSectorsStocks = false;
       state.stockFilter.sector = hit.item.sector;
+      applySectorDirectionSort(state.stockFilter, hit.item.netFlowCr);
       updateTopSectors(activeSnapshot(), { trackDelta: false });
       renderDrilldown(hit.item);
       viewEl.querySelector("#sf-drilldown")?.scrollIntoView({

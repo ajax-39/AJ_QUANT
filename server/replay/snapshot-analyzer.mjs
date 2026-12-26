@@ -12,6 +12,39 @@ function round(val, digits = 2) {
   return Math.round(Number(val) * f) / f;
 }
 
+export function computeDailyEmaPair(dailyCloses, todayClose, fallbackPrevClose = null) {
+  const closes = Array.isArray(dailyCloses) && dailyCloses.length
+    ? dailyCloses.filter((v) => Number.isFinite(Number(v)) && Number(v) > 0).map(Number)
+    : Number(fallbackPrevClose) > 0
+      ? [Number(fallbackPrevClose)]
+      : [];
+  if (Number(todayClose) > 0) closes.push(Number(todayClose));
+  if (!closes.length) return null;
+  const calcEma = (arr, period) => {
+    const k = 2 / (period + 1);
+    let ema;
+    if (arr.length >= period) {
+      ema = arr.slice(0, period).reduce((a, b) => a + b, 0) / period;
+      for (let i = period; i < arr.length; i++) {
+        ema = arr[i] * k + ema * (1 - k);
+      }
+    } else {
+      ema = arr[0];
+      for (let i = 1; i < arr.length; i++) {
+        ema = arr[i] * k + ema * (1 - k);
+      }
+    }
+    return ema;
+  };
+  const ema9 = calcEma(closes, 9);
+  const ema20 = calcEma(closes, 20);
+  if (ema9 == null || ema20 == null) return null;
+  const r9 = round(ema9, 2);
+  const r20 = round(ema20, 2);
+  const bias = ema9 > ema20 ? "BULL" : ema9 < ema20 ? "BEAR" : "FLAT";
+  return { ema9: r9, ema20: r20, bias };
+}
+
 /**
  * Compute Option A intraday Max Move % vs prevClose across bars up to cutoffMs.
  */
@@ -1133,23 +1166,6 @@ export class SnapshotAnalyzer {
   }
 
   _computeDailyEmas(dailyLevelsBySymbol, marketBarsBySymbol) {
-    const calcEma = (closes, period) => {
-      if (!Array.isArray(closes) || !closes.length) return null;
-      const k = 2 / (period + 1);
-      let ema;
-      if (closes.length >= period) {
-        ema = closes.slice(0, period).reduce((a, b) => a + b, 0) / period;
-        for (let i = period; i < closes.length; i++) {
-          ema = closes[i] * k + ema * (1 - k);
-        }
-      } else {
-        ema = closes[0];
-        for (let i = 1; i < closes.length; i++) {
-          ema = closes[i] * k + ema * (1 - k);
-        }
-      }
-      return ema;
-    };
     const out = new Map();
     const syms = new Set([
       ...(dailyLevelsBySymbol ? dailyLevelsBySymbol.keys() : []),
@@ -1157,20 +1173,10 @@ export class SnapshotAnalyzer {
     ]);
     for (const sym of syms) {
       const lvl = dailyLevelsBySymbol?.get?.(sym);
-      const closes = Array.isArray(lvl?.dailyCloses)
-        ? [...lvl.dailyCloses]
-        : lvl?.pdc > 0
-          ? [lvl.pdc]
-          : [];
       const bars = marketBarsBySymbol?.get?.(sym);
       const todayClose = Array.isArray(bars) && bars.length ? bars[bars.length - 1]?.close : null;
-      if (todayClose > 0) closes.push(todayClose);
-      if (!closes.length) continue;
-      const ema9 = calcEma(closes, 9);
-      const ema20 = calcEma(closes, 20);
-      if (ema9 == null || ema20 == null) continue;
-      const bias = ema9 > ema20 ? "BULL" : ema9 < ema20 ? "BEAR" : "FLAT";
-      out.set(sym, { ema9: round(ema9, 2), ema20: round(ema20, 2), bias });
+      const res = computeDailyEmaPair(lvl?.dailyCloses, todayClose, lvl?.pdc);
+      if (res) out.set(sym, res);
     }
     return out;
   }
@@ -1196,15 +1202,27 @@ export class SnapshotAnalyzer {
       const clearedBull = bullHits.find((h) => h.cleared1Pct) || null;
       const firstBear = bearHits[0] || null;
       const clearedBear = bearHits.find((h) => h.cleared1Pct) || null;
+      const toSummaryHit = (h) => ({
+        ts: h.closeTime,
+        timeIst: formatIstAmPm(h.closeTime),
+        cleared1Pct: !!h.cleared1Pct,
+        within1PctCandle: !!h.within1PctCandle,
+        emaTouch: !!h.emaTouch,
+        candlePct: h.candlePct ?? null,
+        nextLevelDistPct: h.nextLevelDistPct ?? null,
+        nextLevelLabel: h.nextLevelLabel ?? null,
+      });
       out.set(sym, {
         bullTs: firstBull ? firstBull.closeTime : null,
         bullClearedTs: clearedBull ? clearedBull.closeTime : null,
         bullNextLevelPct: clearedBull?.nextLevelDistPct ?? firstBull?.nextLevelDistPct ?? null,
         bullNextLevelLabel: clearedBull?.nextLevelLabel ?? firstBull?.nextLevelLabel ?? null,
+        bullHits: bullHits.map(toSummaryHit),
         bearTs: firstBear ? firstBear.closeTime : null,
         bearClearedTs: clearedBear ? clearedBear.closeTime : null,
         bearNextLevelPct: clearedBear?.nextLevelDistPct ?? firstBear?.nextLevelDistPct ?? null,
         bearNextLevelLabel: clearedBear?.nextLevelLabel ?? firstBear?.nextLevelLabel ?? null,
+        bearHits: bearHits.map(toSummaryHit),
       });
     }
     return out;
@@ -1295,6 +1313,7 @@ export class SnapshotAnalyzer {
             const smcObClearedTs = side === "BULL" ? (smcOb?.bullClearedTs ?? null) : (smcOb?.bearClearedTs ?? null);
             const smcObNextLevelPct = side === "BULL" ? (smcOb?.bullNextLevelPct ?? null) : (smcOb?.bearNextLevelPct ?? null);
             const smcObNextLevelLabel = side === "BULL" ? (smcOb?.bullNextLevelLabel ?? null) : (smcOb?.bearNextLevelLabel ?? null);
+            const smcObHits = side === "BULL" ? (smcOb?.bullHits || []) : (smcOb?.bearHits || []);
             const dailyEma = dailyEmaBySymbol.get(st.symbol);
             const dailyEmaBias = dailyEma?.bias ?? null;
             const dailyEmaAligned = dailyEmaBias ? dailyEmaBias === side : null;
@@ -1327,6 +1346,7 @@ export class SnapshotAnalyzer {
               smcObClearedTimeIst: smcObClearedTs != null ? formatIstAmPm(smcObClearedTs) : null,
               smcObNextLevelPct,
               smcObNextLevelLabel,
+              smcObHits,
               orbBreakoutTs,
               orbBreakoutTimeIst,
               dailyEma9: dailyEma?.ema9 ?? null,
@@ -1459,6 +1479,7 @@ export class SnapshotAnalyzer {
       const smcObClearedTs = side === "BULL" ? (smcOb?.bullClearedTs ?? null) : (smcOb?.bearClearedTs ?? null);
       const smcObNextLevelPct = side === "BULL" ? (smcOb?.bullNextLevelPct ?? null) : (smcOb?.bearNextLevelPct ?? null);
       const smcObNextLevelLabel = side === "BULL" ? (smcOb?.bullNextLevelLabel ?? null) : (smcOb?.bearNextLevelLabel ?? null);
+      const smcObHits = side === "BULL" ? (smcOb?.bullHits || []) : (smcOb?.bearHits || []);
       const orbBreakoutTs = side === "BULL" ? (orb?.orbBullTs ?? null) : (orb?.orbBearTs ?? null);
       const orbBreakoutTimeIst = side === "BULL" ? (orb?.orbBullTimeIst ?? null) : (orb?.orbBearTimeIst ?? null);
 
@@ -1496,6 +1517,7 @@ export class SnapshotAnalyzer {
         smcObClearedTimeIst: smcObClearedTs != null ? formatIstAmPm(smcObClearedTs) : null,
         smcObNextLevelPct,
         smcObNextLevelLabel,
+        smcObHits,
         orbBreakoutTs,
         orbBreakoutTimeIst,
         allFourTs,
@@ -1579,6 +1601,8 @@ export class SnapshotAnalyzer {
         smcObClearedTs != null
           ? (side === "BULL" ? (smcOb?.bullNextLevelLabel ?? null) : (smcOb?.bearNextLevelLabel ?? null))
           : null;
+      const rawSmcHits = side === "BULL" ? (smcOb?.bullHits || []) : (smcOb?.bearHits || []);
+      const smcObHits = rawSmcHits.filter((h) => atOrBefore(h.ts));
       const rawOrbTs = side === "BULL" ? (orb?.orbBullTs ?? null) : (orb?.orbBearTs ?? null);
       const orbBreakoutTs = atOrBefore(rawOrbTs) ? rawOrbTs : null;
       const orbBreakoutTimeIst = orbBreakoutTs != null
@@ -1600,6 +1624,7 @@ export class SnapshotAnalyzer {
         smcObClearedTimeIst: r.smcObClearedTimeIst ?? (smcObClearedTs != null ? formatIstAmPm(smcObClearedTs) : null),
         smcObNextLevelPct: r.smcObNextLevelPct ?? smcObNextLevelPct,
         smcObNextLevelLabel: r.smcObNextLevelLabel ?? smcObNextLevelLabel,
+        smcObHits: r.smcObHits ?? smcObHits,
         orbBreakoutTs: r.orbBreakoutTs ?? orbBreakoutTs,
         orbBreakoutTimeIst: r.orbBreakoutTimeIst ?? orbBreakoutTimeIst,
         dailyEmaBias: r.dailyEmaBias ?? dailyEmaBias,
