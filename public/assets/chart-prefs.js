@@ -8,6 +8,7 @@ const DEFAULT_PREFS = {
   showSR: false,
   showORB: true,
   showPivots: true,
+  showEma: false,
   showVolume: true,
   volMode: "delta", // "delta" | "normal"
 };
@@ -59,9 +60,6 @@ export function formatHoverOhlc(bar) {
 
 export function renderIndicatorMenuHtml(prefs = getChartPrefs(), { open = false } = {}) {
   const p = { ...DEFAULT_PREFS, ...prefs };
-  const smcNote = p.showOB && p.obMode === "smc" && p.tf !== 10 && p.tf !== 15
-    ? '<span class="rl-muted" style="font-size:10px">(10M/15M only)</span>'
-    : "";
   return `
     <details class="rl-ind-menu" ${open ? "open" : ""}>
       <summary class="rl-btn">Indicators ▾</summary>
@@ -70,7 +68,6 @@ export function renderIndicatorMenuHtml(prefs = getChartPrefs(), { open = false 
           <label class="rl-ind-row">
             <input type="checkbox" data-ind-key="showOB" ${p.showOB ? "checked" : ""} />
             <span>OB (Order Block)</span>
-            ${smcNote}
           </label>
           <div class="rl-ind-sub ${p.showOB ? "" : "disabled"}">
             <label class="rl-ind-subrow">
@@ -97,6 +94,13 @@ export function renderIndicatorMenuHtml(prefs = getChartPrefs(), { open = false 
         <label class="rl-ind-row">
           <input type="checkbox" data-ind-key="showPivots" ${p.showPivots ? "checked" : ""} />
           <span>Pivots (Traditional)</span>
+        </label>
+        <label class="rl-ind-row">
+          <input type="checkbox" data-ind-key="showEma" ${p.showEma ? "checked" : ""} />
+          <span>EMA (9 / 20)</span>
+          <span class="rl-muted" style="font-size:10px;display:inline-flex;align-items:center;gap:4px;margin-left:auto">
+            <span style="color:#00ffff">9</span><span>/</span><span style="color:#ffff00">20</span>
+          </span>
         </label>
         <div class="rl-ind-group">
           <label class="rl-ind-row">

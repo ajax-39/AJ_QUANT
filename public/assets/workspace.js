@@ -11,7 +11,6 @@ import { rankSectors } from "./sector-summary.js";
 import { rankMovementText } from "./rank-movement.js";
 import { summarizeSectors, visibleSectors } from "./sector-summary.js";
 import { aggregateBars, vwapSeries, parseCSV } from "./engine.js";
-import { renderSectorStripHtml, compareBySectorStrip } from "./sector-strip.js";
 import {
   journalStats,
   netTradePnL,
@@ -20,6 +19,23 @@ import {
 import { homeMarket } from "./home-market.js";
 import { createStockChart } from "./chart-loader.js";
 import { openStockChartModal } from "./stock-chart-modal.js";
+import {
+  createSectorFlowStore,
+  renderSectorControlsHtml,
+  renderReplayBarHtml,
+} from "./sector-replay.js";
+import {
+  createFilterState,
+  ensureUniversalStockSignals,
+  enrichRowsWithUniversalSignals,
+  applyUniversalFilterRows,
+  toggleColumnSort,
+  sortNumericRows,
+  renderSortableThHtml,
+  renderUniversalFilterMenuHtml,
+  bindUniversalTableInteractions,
+  formatSignedPctText,
+} from "./universal-table-filter.js";
 const $ = (id) => document.getElementById(id);
 const esc = (v) =>
   String(v ?? "").replace(
@@ -104,15 +120,11 @@ export function createWorkspace({ getState, actions: A }) {
     month = today().slice(0, 7),
     sectorsExpanded = false,
     sectorMetric = "change",
-    homeSectorSortConf4 = false,
-    homeSectorSortFirst10 = false,
     journalPage = 1,
     journalSort = "date",
     homeSummaryData = null,
     homeSummaryFetching = false,
-    homeSectorFlowData = null,
     homeSectorFlowRev = null,
-    homeSectorFlowFetching = false,
     homeSelectedFlowSector = null,
     alertsData = null,
     alertsDate = "",
@@ -179,23 +191,157 @@ export function createWorkspace({ getState, actions: A }) {
     }
   }
 
-  async function loadHomeSectorFlow(rev) {
-    if (homeSectorFlowFetching) return;
-    homeSectorFlowFetching = true;
-    try {
-      const res = await fetch("/api/sector-flow", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data && Array.isArray(data.sectors)) {
-        homeSectorFlowData = data;
-        homeSectorFlowRev = rev;
-        if (active === "home") renderHome();
+  const homeFlowStore = createSectorFlowStore({
+    isActive: () => active === "home",
+    onDateChanged: () => {
+      homeBarRankState.clear();
+      homeLastBarSnapKey = "";
+    },
+    onUpdate: (reason) => {
+      if (active !== "home") return;
+      const cardEl = homeRoot.querySelector("#home-sector-flow-card");
+      const flowBodyEl = homeRoot.querySelector("#hsf-flow-body");
+      if (cardEl && flowBodyEl && homeFlowStore.activeSnapshot()) {
+        updateHomeFlowSectionInPlace({ trackDelta: reason !== "select" });
+      } else {
+        renderHome();
       }
-    } catch {
-      // Fallback gracefully if sector flow unavailable
-    } finally {
-      homeSectorFlowFetching = false;
+    },
+  });
+
+  const homeBarRankState = new Map();
+  let homeLastBarSnapKey = "";
+  let homeBarStepParity = 0;
+  const homeStockFilter = createFilterState();
+  let homeShowAllFlowStocks = false;
+  const journalColSort = { sortKey: null, sortDir: "desc" };
+
+  function updateHomeBarRankDeltas(snap, sectors, { trackDelta = true } = {}) {
+    if (!snap || !sectors?.length) return;
+    const fs = homeFlowStore.getState();
+    const snapKey = `${fs.selectedDate || snap.sessionDate || ""}|${snap.mode || ""}|${snap.replayTime || snap.asOfAt || ""}`;
+    const isNewStep = trackDelta && snapKey !== homeLastBarSnapKey;
+    if (!isNewStep && homeBarRankState.size > 0) return;
+
+    if (isNewStep) homeBarStepParity = (homeBarStepParity + 1) % 2;
+    sectors.forEach((sec, idx) => {
+      const rank = idx + 1;
+      const prev = homeBarRankState.get(sec.sector);
+      if (!prev) {
+        homeBarRankState.set(sec.sector, { rank, delta: 0 });
+      } else if (isNewStep) {
+        homeBarRankState.set(sec.sector, { rank, delta: prev.rank - rank });
+      }
+    });
+    if (isNewStep || !homeLastBarSnapKey) {
+      homeLastBarSnapKey = snapKey;
     }
+  }
+
+  function getHomeSortedSectors(snap) {
+    return [...(snap?.sectors || [])].sort(
+      (a, b) => (Number(b.netFlowCr) || 0) - (Number(a.netFlowCr) || 0),
+    );
+  }
+
+  function resolveHomeActiveSector(sectors) {
+    const picked =
+      sectors.find((s) => s.sector === homeSelectedFlowSector) || sectors[0] || null;
+    if (picked) homeSelectedFlowSector = picked.sector;
+    return picked;
+  }
+
+  function buildHomeSummaryChipsHtml(snap) {
+    const sum = snap?.summary || {};
+    const netCr = Number(sum.netFlowCr || 0);
+    return `
+      <h3>Sector Cash Flow</h3>
+      <span class="hsf-summary-chip positive">Inflow ${esc(fmtFlowCr(sum.inflowCr, true))}</span>
+      <span class="hsf-summary-chip negative">Outflow ${esc(fmtFlowCr(-Math.abs(sum.outflowCr || 0), false))}</span>
+      <span class="hsf-summary-chip ${netCr >= 0 ? "positive" : "negative"}">Net ${esc(fmtFlowCr(netCr, true))}</span>
+      <span class="hsf-summary-chip muted">${sum.advancers ?? 0} : ${sum.decliners ?? 0}</span>`;
+  }
+
+  function buildHomeFlowBodyHtml(snap, sectors, activeSecObj, { trackDelta = true } = {}) {
+    const fs = homeFlowStore.getState();
+    const activeSessionDate = fs.selectedDate || snap?.sessionDate || "";
+    const activeFrame = fs.replayIdx >= 0 ? fs.timeline?.[fs.replayIdx] : null;
+    const cutoffMs = activeFrame?.ts ?? null;
+    updateHomeBarRankDeltas(snap, sectors, { trackDelta });
+    return `
+      ${buildHomeSectorFlowSvg(sectors, activeSecObj?.sector)}
+      ${buildHomeSectorFlowStocksHtml(snap, sectors, activeSecObj, activeSessionDate, cutoffMs)}`;
+  }
+
+  function updateHomeFlowSectionInPlace({ trackDelta = true } = {}) {
+    const cardEl = homeRoot.querySelector("#home-sector-flow-card");
+    const snap = homeFlowStore.activeSnapshot();
+    if (!cardEl || !snap) return;
+
+    const sectors = getHomeSortedSectors(snap);
+    const activeSecObj = resolveHomeActiveSector(sectors);
+
+    const chipsEl = cardEl.querySelector("#hsf-summary-chips");
+    if (chipsEl) chipsEl.innerHTML = buildHomeSummaryChipsHtml(snap);
+
+    const secSelectEl = cardEl.querySelector("[data-home-flow-select]");
+    if (secSelectEl) {
+      const nextHtml = buildHomeSectorOptionsHtml(sectors);
+      if (secSelectEl.dataset.sectorOptsKey !== nextHtml) {
+        secSelectEl.dataset.sectorOptsKey = nextHtml;
+        secSelectEl.innerHTML = nextHtml;
+      }
+      if (activeSecObj) secSelectEl.value = activeSecObj.sector;
+    }
+
+    const flowBodyEl = cardEl.querySelector("#hsf-flow-body");
+    if (flowBodyEl) {
+      patchMarkup(flowBodyEl, buildHomeFlowBodyHtml(snap, sectors, activeSecObj, { trackDelta }));
+      bindHomeStockInteractions(flowBodyEl);
+    }
+
+    homeFlowStore.bindDom(cardEl);
+    homeFlowStore.syncDom(cardEl);
+  }
+
+  function bindHomeStockInteractions(containerEl) {
+    if (!containerEl) return;
+    bindUniversalTableInteractions(
+      containerEl,
+      () => homeStockFilter,
+      {
+        onUpdate: (kind) => {
+          if (kind === "filter") {
+            if (homeStockFilter.sector === "all") {
+              homeShowAllFlowStocks = true;
+            } else if (homeStockFilter.sector) {
+              homeShowAllFlowStocks = false;
+              homeSelectedFlowSector = homeStockFilter.sector;
+            }
+          }
+          updateHomeFlowSectionInPlace({ trackDelta: false });
+        },
+        onSortColumn: (key) => {
+          toggleColumnSort(homeStockFilter, key);
+          updateHomeFlowSectionInPlace({ trackDelta: false });
+        },
+        onSortSelect: (val) => {
+          homeStockFilter.sortKey = val || null;
+          homeStockFilter.sortDir = "desc";
+          homeStockFilter.menuOpen = true;
+          updateHomeFlowSectionInPlace({ trackDelta: false });
+        },
+      },
+    );
+  }
+
+  function buildHomeSectorOptionsHtml(sectors) {
+    return sectors
+      .map(
+        (s) =>
+          `<option value="${esc(s.sector)}">${esc(s.sector)} (${esc(fmtFlowCr(s.netFlowCr, true))})</option>`,
+      )
+      .join("");
   }
 
   function fmtFlowCr(v, signed = false) {
@@ -220,11 +366,11 @@ export function createWorkspace({ getState, actions: A }) {
       return '<div class="hsf-empty muted">No sector cash flow bars available yet.</div>';
     }
     const W = 1080,
-      H = 310,
+      H = 326,
       padL = 56,
       padR = 16,
       padT = 18,
-      padB = 110;
+      padB = 124;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
     const maxPos = Math.max(0, ...sectors.map((s) => Number(s.netFlowCr) || 0));
@@ -265,12 +411,22 @@ export function createWorkspace({ getState, actions: A }) {
         }
         const isPos = net >= 0;
         const isSelected = sec.sector === activeSectorKey;
-        const labelY = axisY + 12;
+        const tr = homeBarRankState.get(sec.sector);
+        const rank = tr?.rank || idx + 1;
+        const delta = tr?.delta || 0;
+        const moveDir = delta > 0 ? "up" : delta < 0 ? "down" : "flat";
+        const deltaY = axisY + 14;
+        const labelY = axisY + 25;
+        const deltaLabel = delta > 0 ? `\u25B2${delta}` : delta < 0 ? `\u25BC${Math.abs(delta)}` : "";
         return `
-          <g class="hsf-bar-col${isSelected ? " is-selected" : ""}"
+          <g class="hsf-bar-col${isSelected ? " is-selected" : ""}${delta !== 0 ? ` is-step-${homeBarStepParity}` : ""}"
              role="button"
              tabindex="0"
+             data-render-key="hsf-bar-${esc(sec.sector)}"
+             data-rank-move="${moveDir}"
              data-home-flow-sector="${esc(sec.sector)}"
+             data-rank="${rank}"
+             data-delta="${delta}"
              data-inflow="${Number(sec.inflowCr || 0).toFixed(1)}"
              data-outflow="${Number(sec.outflowCr || 0).toFixed(1)}"
              data-net="${net.toFixed(1)}"
@@ -280,6 +436,7 @@ export function createWorkspace({ getState, actions: A }) {
             <rect x="${(padL + idx * colW).toFixed(1)}" y="${padT}" width="${colW.toFixed(1)}" height="${(plotH + padB - 6).toFixed(1)}" fill="transparent" />
             <rect x="${bx.toFixed(1)}" y="${topY.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="4" ry="4" class="hsf-bar ${isPos ? "pos" : "neg"}${isSelected ? " is-selected" : ""}" />
             <line x1="${cx.toFixed(1)}" y1="${axisY}" x2="${cx.toFixed(1)}" y2="${axisY + 4}" class="hsf-x-tick" />
+            ${deltaLabel ? `<text x="${cx.toFixed(1)}" y="${deltaY.toFixed(1)}" text-anchor="middle" class="hsf-x-delta ${moveDir}">${esc(deltaLabel)}</text>` : ""}
             <text x="0" y="0" transform="translate(${(cx + 3).toFixed(1)}, ${labelY.toFixed(1)}) rotate(-90)" text-anchor="end" class="hsf-x-label${isSelected ? " is-selected" : ""}">${esc(sec.sector)}</text>
           </g>`;
       })
@@ -296,60 +453,128 @@ export function createWorkspace({ getState, actions: A }) {
       </div>`;
   }
 
-  function buildHomeSectorFlowStocksHtml(sectorObj) {
+  function buildHomeSectorFlowStocksHtml(
+    snap,
+    sectors,
+    sectorObj,
+    activeSessionDate = "",
+    cutoffMs = null,
+  ) {
     if (!sectorObj) return "";
-    const stocks = [...(sectorObj.stocks || [])].sort(
-      (a, b) => Math.abs(Number(b.netFlowCr) || 0) - Math.abs(Number(a.netFlowCr) || 0),
-    );
+    if (!homeShowAllFlowStocks) {
+      homeStockFilter.sector = sectorObj.sector;
+    }
+    const allSectorNames = sectors.map((s) => s.sector).sort();
+    const baseStocks = homeShowAllFlowStocks
+      ? sectors.flatMap((sec) =>
+          (sec.stocks || []).map((st) => ({ ...st, sector: st.sector || sec.sector })),
+        )
+      : (sectorObj.stocks || []).map((st) => ({
+          ...st,
+          sector: st.sector || sectorObj.sector,
+        }));
+
+    const sigMap = ensureUniversalStockSignals(activeSessionDate, {
+      smcObTf: homeStockFilter.smcObTf || 10,
+      onReady: () => {
+        if (active === "home") updateHomeFlowSectionInPlace({ trackDelta: false });
+      },
+    });
+    const enriched = enrichRowsWithUniversalSignals(baseStocks, sigMap, { cutoffMs });
+    const filteredStocks = applyUniversalFilterRows(enriched, homeStockFilter, {
+      getSector: (r) => r.sector || sectorObj.sector,
+    });
+    const sortedStocks = sortNumericRows(filteredStocks, {
+      sortKey: homeStockFilter.sortKey,
+      sortDir: homeStockFilter.sortDir,
+      accessors: {
+        price: (r) => r.price,
+        changePct: (r) => r.changePct,
+        maxMovePct: (r) => r.maxMovePct,
+        netFlowCr: (r) => r.netFlowCr,
+        volumeIntensity: (r) => r.volumeIntensity,
+        surge: (r) => (r.surge ? 1 : 0),
+      },
+      defaultComparator: (a, b) =>
+        Math.abs(Number(b.netFlowCr) || 0) - Math.abs(Number(a.netFlowCr) || 0) ||
+        a.symbol.localeCompare(b.symbol),
+    });
+
     const secNet = Number(sectorObj.netFlowCr || 0);
-    const rows = stocks.length
-      ? stocks
+    const rows = sortedStocks.length
+      ? sortedStocks
           .map((st) => {
             const chg = Number(st.changePct || 0);
-            const infl = Number(st.inflowCr || 0);
-            const outf = Number(st.outflowCr || 0);
+            const maxMv = st.maxMovePct;
+            const maxMvCls = maxMv == null ? "muted" : maxMv > 0 ? "positive" : maxMv < 0 ? "negative" : "muted";
             const net = Number(st.netFlowCr || 0);
             const inten = Number(st.volumeIntensity || 0);
             return `
               <tr class="hsf-row" data-hsf-row="${esc(st.symbol)}">
-                <td><button type="button" class="hsf-stock-btn" data-open-stock="${esc(st.symbol)}">${esc(st.symbol)}</button></td>
+                <td><button type="button" class="hsf-stock-btn" data-open-stock="${esc(st.symbol)}" data-stock-date="${esc(activeSessionDate)}">${esc(st.symbol)}</button></td>
                 <td class="num">\u20B9${Number(st.price || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                 <td class="num ${chg > 0 ? "positive" : chg < 0 ? "negative" : "muted"}">${chg > 0 ? "+" : ""}${chg.toFixed(2)}%</td>
-                <td class="num ${infl > 0 ? "positive" : "muted"}">${infl > 0 ? fmtFlowCr(infl, true) : "\u2014"}</td>
-                <td class="num ${outf > 0 ? "negative" : "muted"}">${outf > 0 ? fmtFlowCr(-outf, false) : "\u2014"}</td>
+                <td class="num ${maxMvCls}">${esc(formatSignedPctText(maxMv))}</td>
                 <td class="num ${net >= 0 ? "positive" : "negative"}">${fmtFlowCr(net, true)}</td>
                 <td class="num muted">${inten.toFixed(2)}\u00D7</td>
                 <td class="center">${st.surge ? '<span class="hsf-surge-badge">\u26A1 SURGE</span>' : '<span class="muted">\u2014</span>'}</td>
               </tr>`;
           })
           .join("")
-      : '<tr><td colspan="8" class="hsf-empty muted">No stocks in this sector.</td></tr>';
+      : '<tr><td colspan="7" class="hsf-empty muted">No stocks match the selected filters.</td></tr>';
+
+    const filterHtml = renderUniversalFilterMenuHtml({
+      f: homeStockFilter,
+      sectors: allSectorNames,
+      showSector: true,
+      alignRight: true,
+      sortMode: homeStockFilter.sortKey || "netFlowCr",
+      sortOptions: [
+        ["netFlowCr", "Net Flow"],
+        ["changePct", "Chg %"],
+        ["maxMovePct", "Max Move"],
+        ["price", "LTP"],
+        ["volumeIntensity", "Intensity"],
+        ["surge", "Surge"],
+      ],
+    });
 
     return `
       <div class="hsf-stocks-panel">
         <div class="hsf-stocks-head">
           <div class="hsf-stocks-title">
-            <strong>${esc(sectorObj.sector)}</strong>
-            <span class="muted">${esc(sectorObj.name || "")} \u00B7 ${stocks.length} stocks</span>
-            <span class="hsf-pill positive">Inflow ${esc(fmtFlowCr(sectorObj.inflowCr, true))}</span>
-            <span class="hsf-pill negative">Outflow ${esc(fmtFlowCr(-Math.abs(sectorObj.outflowCr || 0), false))}</span>
-            <span class="hsf-pill ${secNet >= 0 ? "positive" : "negative"}">Net ${esc(fmtFlowCr(secNet, true))}</span>
-            <span class="hsf-pill muted">${sectorObj.advancers || 0} Adv : ${sectorObj.decliners || 0} Dec</span>
+            ${
+              homeShowAllFlowStocks
+                ? `<strong>ALL SECTORS</strong><span class="muted">${sortedStocks.length} matching stocks</span>`
+                : `<button type="button" class="sf-drill-sector-btn" data-open-sector="${esc(sectorObj.sector)}" data-sector-date="${esc(activeSessionDate)}" title="Open ${esc(sectorObj.sector)} index chart">
+                    <span class="sf-drill-sector-code">${esc(sectorObj.sector)}</span>
+                    <span class="sf-drill-sector-sub">${esc(sectorObj.name || "")} \u00B7 ${sortedStocks.length}/${baseStocks.length} stocks</span>
+                    <span class="sf-drill-chart-icon" aria-hidden="true">\u{1F4C8}</span>
+                  </button>
+                  <span class="hsf-pill ${secNet >= 0 ? "positive" : "negative"}">Net ${esc(fmtFlowCr(secNet, true))}</span>
+                  <span class="hsf-pill muted">${sectorObj.advancers || 0} Adv : ${sectorObj.decliners || 0} Dec</span>`
+            }
           </div>
-          <button type="button" class="home-copy-btn" data-open-sector="${esc(sectorObj.sector)}" title="Open ${esc(sectorObj.sector)} index chart">Index Chart \u{1F4C8}</button>
+          <div class="utf-filter-slot">
+            ${filterHtml}
+            ${
+              homeShowAllFlowStocks
+                ? ""
+                : `<button type="button" class="home-copy-btn" data-open-sector="${esc(sectorObj.sector)}" data-sector-date="${esc(activeSessionDate)}" title="Open ${esc(sectorObj.sector)} index chart">Index Chart \u{1F4C8}</button>`
+            }
+          </div>
         </div>
         <div class="hsf-table-wrap">
           <table class="hsf-table">
             <thead>
               <tr>
                 <th>Stock</th>
-                <th class="num">LTP</th>
-                <th class="num">Chg %</th>
-                <th class="num">Inflow</th>
-                <th class="num">Outflow</th>
-                <th class="num">Net Flow</th>
-                <th class="num">Intensity</th>
-                <th class="center">SURGE</th>
+                ${renderSortableThHtml({ label: "LTP", key: "price", activeKey: homeStockFilter.sortKey, sortDir: homeStockFilter.sortDir, align: "right" })}
+                ${renderSortableThHtml({ label: "Chg %", key: "changePct", activeKey: homeStockFilter.sortKey, sortDir: homeStockFilter.sortDir, align: "right" })}
+                ${renderSortableThHtml({ label: "Max Move", key: "maxMovePct", activeKey: homeStockFilter.sortKey, sortDir: homeStockFilter.sortDir, align: "right" })}
+                ${renderSortableThHtml({ label: "Net Flow", key: "netFlowCr", activeKey: homeStockFilter.sortKey, sortDir: homeStockFilter.sortDir, align: "right" })}
+                ${renderSortableThHtml({ label: "Intensity", key: "volumeIntensity", activeKey: homeStockFilter.sortKey, sortDir: homeStockFilter.sortDir, align: "right" })}
+                ${renderSortableThHtml({ label: "SURGE", key: "surge", activeKey: homeStockFilter.sortKey, sortDir: homeStockFilter.sortDir, align: "center" })}
               </tr>
             </thead>
             <tbody>${rows}</tbody>
@@ -359,52 +584,37 @@ export function createWorkspace({ getState, actions: A }) {
   }
 
   function buildHomeSectorFlowSection() {
-    if (!homeSectorFlowData || !Array.isArray(homeSectorFlowData.sectors)) {
+    const fs = homeFlowStore.getState();
+    const snap = homeFlowStore.activeSnapshot();
+    if (!snap || !Array.isArray(snap.sectors)) {
       return `
-        <section class="workspace-card home-sector-flow-card" aria-label="Sector Cash Flow">
+        <section class="workspace-card home-sector-flow-card" id="home-sector-flow-card" aria-label="Sector Cash Flow">
           <div class="section-head">
-            <div><h3>Sector Cash Flow</h3><p class="muted">Loading NSE F&amp;O sector cash flow...</p></div>
+            <div><h3>Sector Cash Flow</h3><p class="muted">${fs.error ? esc(fs.error) : "Loading NSE F&amp;O sector cash flow..."}</p></div>
           </div>
         </section>`;
     }
-    const sectors = [...homeSectorFlowData.sectors].sort(
-      (a, b) => (Number(b.netFlowCr) || 0) - (Number(a.netFlowCr) || 0),
-    );
-    const activeSecObj =
-      sectors.find((s) => s.sector === homeSelectedFlowSector) || sectors[0] || null;
-    if (activeSecObj) homeSelectedFlowSector = activeSecObj.sector;
-
-    const sum = homeSectorFlowData.summary || {};
-    const netCr = Number(sum.netFlowCr || 0);
-    const dateLabel = homeSectorFlowData.sessionDate
-      ? formatDisplayDate(homeSectorFlowData.sessionDate)
-      : "\u2014";
-    const selectOpts = sectors
-      .map(
-        (s) =>
-          `<option value="${esc(s.sector)}"${activeSecObj && s.sector === activeSecObj.sector ? " selected" : ""}>${esc(s.sector)} (${esc(fmtFlowCr(s.netFlowCr, true))})</option>`,
-      )
-      .join("");
+    const sectors = getHomeSortedSectors(snap);
+    const activeSecObj = resolveHomeActiveSector(sectors);
+    const selectOpts = buildHomeSectorOptionsHtml(sectors);
+    const pickerHtml = `
+      <label class="hsf-sector-picker">
+        <span class="muted">Sector</span>
+        <select data-home-flow-select data-sector-opts-key="${esc(selectOpts)}" aria-label="Select sector stock list">${selectOpts}</select>
+      </label>`;
 
     return `
-      <section class="workspace-card home-sector-flow-card" aria-label="Sector Cash Flow">
+      <section class="workspace-card home-sector-flow-card" id="home-sector-flow-card" aria-label="Sector Cash Flow">
         <div class="hsf-header">
-          <div class="hsf-title-group">
-            <h3>Sector Cash Flow</h3>
-            <span class="hsf-live-dot" aria-hidden="true"></span>
-            <span class="hsf-date-pill">${esc(dateLabel)}</span>
-            <span class="hsf-summary-chip positive">Inflow ${esc(fmtFlowCr(sum.inflowCr, true))}</span>
-            <span class="hsf-summary-chip negative">Outflow ${esc(fmtFlowCr(-Math.abs(sum.outflowCr || 0), false))}</span>
-            <span class="hsf-summary-chip ${netCr >= 0 ? "positive" : "negative"}">Net ${esc(fmtFlowCr(netCr, true))}</span>
-            <span class="hsf-summary-chip muted">${sum.advancers ?? 0} : ${sum.decliners ?? 0}</span>
+          <div class="hsf-title-group" id="hsf-summary-chips">
+            ${buildHomeSummaryChipsHtml(snap)}
           </div>
-          <label class="hsf-sector-picker">
-            <span class="muted">Inspect Sector</span>
-            <select data-home-flow-select aria-label="Select sector stock list">${selectOpts}</select>
-          </label>
+          ${renderSectorControlsHtml({ idPrefix: "hsf", extraHtml: pickerHtml, store: homeFlowStore })}
         </div>
-        ${buildHomeSectorFlowSvg(sectors, activeSecObj?.sector)}
-        ${buildHomeSectorFlowStocksHtml(activeSecObj)}
+        ${renderReplayBarHtml({ idPrefix: "hsf", store: homeFlowStore })}
+        <div id="hsf-flow-body">
+          ${buildHomeFlowBodyHtml(snap, sectors, activeSecObj)}
+        </div>
       </section>`;
   }
 
@@ -615,13 +825,26 @@ export function createWorkspace({ getState, actions: A }) {
     });
   }
   function journalRows() {
-    const rows = [...filteredJournal()].sort((a, b) =>
-      journalSort === "symbol"
-        ? a.symbol.localeCompare(b.symbol)
-        : journalSort === "pnl"
-          ? (netTradePnL(b) ?? -Infinity) - (netTradePnL(a) ?? -Infinity)
-          : (b.to || b.from).localeCompare(a.to || a.from),
-    );
+    const base = [...filteredJournal()];
+    const rows = journalColSort.sortKey
+      ? sortNumericRows(base, {
+          sortKey: journalColSort.sortKey,
+          sortDir: journalColSort.sortDir,
+          accessors: {
+            entry: (t) => t.entry,
+            exit: (t) => (t.exit == null || t.exit === "" ? null : t.exit),
+            quantity: (t) => t.quantity,
+            pnl: (t) => netTradePnL(t),
+          },
+          tieBreak: (a, b) => (b.to || b.from).localeCompare(a.to || a.from),
+        })
+      : base.sort((a, b) =>
+          journalSort === "symbol"
+            ? a.symbol.localeCompare(b.symbol)
+            : journalSort === "pnl"
+              ? (netTradePnL(b) ?? -Infinity) - (netTradePnL(a) ?? -Infinity)
+              : (b.to || b.from).localeCompare(a.to || a.from),
+        );
     journalPage = Math.max(
       1,
       Math.min(journalPage, Math.ceil(rows.length / 25) || 1),
@@ -766,18 +989,6 @@ export function createWorkspace({ getState, actions: A }) {
       sell = picks("bearish");
     ctx.scale = homeMarket.pickScale(buy, sell);
     const sectorsBase = rankSectors(summarizeSectors(snapshot), sectorMetric === "pdhl_bull" || sectorMetric === "pdhl_bear" ? "change" : sectorMetric);
-    const sectors =
-      sectorMetric === "pdhl_bull" || sectorMetric === "pdhl_bear"
-        ? [...sectorsBase].sort((a, b) =>
-            compareBySectorStrip(
-              a.name,
-              b.name,
-              sectorMetric === "pdhl_bear" ? "BEAR" : "BULL",
-              homeSummaryData?.sectorStrips || {},
-            ),
-          )
-        : sectorsBase;
-    const shown = visibleSectors(sectors, sectorsExpanded);
     const rev = getState().status?.revision ?? snapshot[0]?.lastCandleAt ?? 0;
     if (
       A.getHomeSummary &&
@@ -785,8 +996,10 @@ export function createWorkspace({ getState, actions: A }) {
     ) {
       loadHomeSummary(false);
     }
-    if (!homeSectorFlowData || homeSectorFlowRev !== rev) {
-      loadHomeSectorFlow(rev);
+    const fsState = homeFlowStore.getState();
+    if (!fsState.data || (fsState.replayIdx < 0 && !fsState.selectedDate && homeSectorFlowRev !== rev)) {
+      homeSectorFlowRev = rev;
+      homeFlowStore.fetchFlow();
     }
     const engineOrder = ["orderblock", "tredye", "blockradar", "market-lab"];
     const fallbackOb = {
@@ -851,38 +1064,26 @@ export function createWorkspace({ getState, actions: A }) {
       return `<article class="workspace-card home-engine-panel" data-engine-card="${esc(engId)}"><header class="home-engine-head"><h3>${esc(eng.name)}</h3><button type="button" class="text-button hr-open-btn" data-navigate="${esc(eng.view)}">Open ↗</button></header><div class="home-engine-cols"><div class="home-engine-col bull"><div class="home-col-head"><h4>Bullish (${(eng.bullish || []).length})</h4><button type="button" class="home-copy-btn" data-home-copy="engine:${esc(engId)}:bullish" title="Copy Bullish Top 5 symbols for TradingView">📋</button></div><div class="home-rank-list">${renderRows(eng.bullish || [], "bullish")}</div></div><div class="home-engine-col bear"><div class="home-col-head"><h4>Bearish (${(eng.bearish || []).length})</h4><button type="button" class="home-copy-btn" data-home-copy="engine:${esc(engId)}:bearish" title="Copy Bearish Top 5 symbols for TradingView">📋</button></div><div class="home-rank-list">${renderRows(eng.bearish || [], "bearish")}</div></div></div></article>`;
     };
     const conf4 = homeSummaryData?.confluence4 || { bullish: [], bearish: [] };
-    const first10 = homeSummaryData?.firstTop10 || { bullish: [], bearish: [] };
-    const sectorStrips = homeSummaryData?.sectorStrips || {};
     const renderConf4Rows = (list, side, timeField, emptyMsg) =>
       list.length
         ? list
             .map(
               (r) =>
-                `<button type="button" class="home-conf4-row ${side}" data-open-stock="${esc(r.symbol)}" data-all4-ts="${r.allFourTs ?? ""}" data-side="${side === "bullish" ? "BULL" : "BEAR"}"><span class="hr-time">${esc(r[timeField] || "—")}</span><b class="hr-sym">${esc(r.symbol)}</b><span class="home-sec-col" data-open-sector="${esc(r.sector || "")}" title="Open ${esc(r.sector || "")} index chart"><span>${esc(r.sector || "—")}</span>${r.sector && r.sector !== "—" ? renderSectorStripHtml(sectorStrips[r.sector], r.sector) : ""}</span><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`,
+                `<button type="button" class="home-conf4-row ${side}" data-open-stock="${esc(r.symbol)}" data-all4-ts="${r.allFourTs ?? ""}" data-side="${side === "bullish" ? "BULL" : "BEAR"}"><span class="hr-time">${esc(r[timeField] || "—")}</span><b class="hr-sym">${esc(r.symbol)}</b><span class="home-sec-col" data-open-sector="${esc(r.sector || "")}" title="Open ${esc(r.sector || "")} index chart">${esc(r.sector || "—")}</span><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`,
             )
             .join("")
         : `<p class="muted pick-none">${emptyMsg}</p>`;
     const renderConf4Buckets = (list, side) => {
-      const applyConf4Sort = (arr) =>
-        homeSectorSortConf4
-          ? [...arr].sort((a, b) => compareBySectorStrip(a.sector, b.sector, side, sectorStrips))
-          : arr;
-      const all4Rows = applyConf4Sort(
-        list
-          .filter((r) => r.allFourTs != null)
-          .sort((a, b) => b.allFourTs - a.allFourTs || a.symbol.localeCompare(b.symbol)),
-      );
-      const orbRows = applyConf4Sort(
-        list
-          .filter((r) => r.orbBreakoutTs != null)
-          .sort((a, b) => b.orbBreakoutTs - a.orbBreakoutTs || a.symbol.localeCompare(b.symbol)),
-      );
-      const pdhlRows = applyConf4Sort(
-        list
-          .filter((r) => r.pdhlBreakoutTs != null)
-          .sort((a, b) => b.pdhlBreakoutTs - a.pdhlBreakoutTs || a.symbol.localeCompare(b.symbol)),
-      );
-      const allRows = applyConf4Sort(list);
+      const all4Rows = list
+        .filter((r) => r.allFourTs != null)
+        .sort((a, b) => b.allFourTs - a.allFourTs || a.symbol.localeCompare(b.symbol));
+      const orbRows = list
+        .filter((r) => r.orbBreakoutTs != null)
+        .sort((a, b) => b.orbBreakoutTs - a.orbBreakoutTs || a.symbol.localeCompare(b.symbol));
+      const pdhlRows = list
+        .filter((r) => r.pdhlBreakoutTs != null)
+        .sort((a, b) => b.pdhlBreakoutTs - a.pdhlBreakoutTs || a.symbol.localeCompare(b.symbol));
+      const allRows = list;
       const buckets = [
         { key: "all4", title: "All 4 Ready (≤ 1PM)", rows: all4Rows, timeField: "allFourTimeIst", empty: "No All 4 Ready stocks yet…" },
         { key: "orb", title: "30M / 1H ORB Breakout (≤ 1PM)", rows: orbRows, timeField: "orbBreakoutTimeIst", empty: "No ORB breakouts yet…" },
@@ -907,21 +1108,11 @@ export function createWorkspace({ getState, actions: A }) {
         })
         .join("");
     };
-    const renderFirst10Rows = (list, side) =>
-      list.length
-        ? list
-            .map(
-              (r) =>
-                `<button type="button" class="home-first10-row with-sector ${side}" data-open-stock="${esc(r.symbol)}"><span class="hr-time">${esc(r.firstTimeIst)}</span><span class="hf-eng">${esc(r.spotterName)}</span><b class="hr-sym">${esc(r.symbol)}</b><span class="home-sec-col" data-open-sector="${esc(r.sector || "")}" title="Open ${esc(r.sector || "")} index chart"><span>${esc(r.sector || "—")}</span>${r.sector && r.sector !== "—" ? renderSectorStripHtml(sectorStrips[r.sector], r.sector) : ""}</span><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`,
-            )
-            .join("")
-        : '<p class="muted pick-none">Waiting for Top 10 entries…</p>';
 
     const conf4Section = `
       <section class="workspace-card home-tracker-panel" aria-label="4/4 Confluence Leaders">
         <header class="home-engine-head">
           <h3>4/4 Confluence Leaders <small class="muted">(Top 10 in All 4 Engines · 1m)</small></h3>
-          <button type="button" class="home-copy-btn" data-home-sector-sort="conf4" title="Sort by Sector 15M PDHL">${homeSectorSortConf4 ? "Sector ▼" : "Sector ⇅"}</button>
         </header>
         <div class="home-engine-cols">
           <div class="home-engine-col bull">
@@ -963,6 +1154,16 @@ export function createWorkspace({ getState, actions: A }) {
         });
       }
     }
+    const flowCardEl = homeRoot.querySelector("#home-sector-flow-card");
+    if (flowCardEl) {
+      const secSel = flowCardEl.querySelector("[data-home-flow-select]");
+      if (secSel && homeSelectedFlowSector && secSel.value !== homeSelectedFlowSector) {
+        secSel.value = homeSelectedFlowSector;
+      }
+      homeFlowStore.bindDom(flowCardEl);
+      homeFlowStore.syncDom(flowCardEl);
+      bindHomeStockInteractions(flowCardEl.querySelector("#hsf-flow-body"));
+    }
     if (!homeRoot.dataset.hsfBound) {
       homeRoot.dataset.hsfBound = "1";
       homeRoot.addEventListener("click", (e) => {
@@ -972,8 +1173,10 @@ export function createWorkspace({ getState, actions: A }) {
         }
         const barCol = e.target.closest("[data-home-flow-sector]");
         if (barCol) {
+          homeShowAllFlowStocks = false;
           homeSelectedFlowSector = barCol.dataset.homeFlowSector;
-          renderHome();
+          homeStockFilter.sector = homeSelectedFlowSector;
+          updateHomeFlowSectionInPlace({ trackDelta: false });
           return;
         }
         const row = e.target.closest(".hsf-table tbody tr[data-hsf-row]");
@@ -986,15 +1189,19 @@ export function createWorkspace({ getState, actions: A }) {
         const barCol = e.target.closest("[data-home-flow-sector]");
         if (barCol) {
           e.preventDefault();
+          homeShowAllFlowStocks = false;
           homeSelectedFlowSector = barCol.dataset.homeFlowSector;
-          renderHome();
+          homeStockFilter.sector = homeSelectedFlowSector;
+          updateHomeFlowSectionInPlace({ trackDelta: false });
         }
       });
       homeRoot.addEventListener("change", (e) => {
         const sel = e.target.closest("[data-home-flow-select]");
         if (sel) {
+          homeShowAllFlowStocks = false;
           homeSelectedFlowSector = sel.value;
-          renderHome();
+          homeStockFilter.sector = homeSelectedFlowSector;
+          updateHomeFlowSectionInPlace({ trackDelta: false });
         }
       });
       homeRoot.addEventListener("mousemove", (e) => {
@@ -1009,8 +1216,16 @@ export function createWorkspace({ getState, actions: A }) {
         const net = Number(col.dataset.net || 0);
         const infl = Number(col.dataset.inflow || 0);
         const outf = Number(col.dataset.outflow || 0);
+        const rank = Number(col.dataset.rank || 0);
+        const delta = Number(col.dataset.delta || 0);
+        const deltaTxt =
+          delta > 0
+            ? ` <span class="positive">(\u25B2${delta})</span>`
+            : delta < 0
+              ? ` <span class="negative">(\u25BC${Math.abs(delta)})</span>`
+              : "";
         tip.innerHTML = `
-          <div class="hsf-tip-title">${esc(col.dataset.homeFlowSector)}</div>
+          <div class="hsf-tip-title">${rank ? `#${rank} ` : ""}${esc(col.dataset.homeFlowSector)}${deltaTxt}</div>
           <div class="hsf-tip-row"><span>Net Flow</span><strong class="${net >= 0 ? "positive" : "negative"}">${esc(fmtFlowCr(net, true))}</strong></div>
           <div class="hsf-tip-row"><span>Inflow</span><span class="positive">${esc(fmtFlowCr(infl, true))}</span></div>
           <div class="hsf-tip-row"><span>Outflow</span><span class="negative">${esc(fmtFlowCr(-Math.abs(outf), false))}</span></div>
@@ -1315,6 +1530,7 @@ export function createWorkspace({ getState, actions: A }) {
     const changed = active !== view;
     active = view;
     if (changed) hidePreview();
+    if (changed && view !== "home") homeFlowStore.stopPlayback({ notify: false });
     if (view === "home") renderHome();
     if (view === "alerts") {
       if (changed) loadAlerts();
@@ -1399,6 +1615,19 @@ export function createWorkspace({ getState, actions: A }) {
       else showPreview(pick, true);
       return;
     }
+    const jSortBtn = e.target.closest("[data-journal-sort]");
+    if (jSortBtn) {
+      toggleColumnSort(journalColSort, jSortBtn.dataset.journalSort);
+      for (const btn of document.querySelectorAll("[data-journal-sort]")) {
+        const activeBtn = btn.dataset.journalSort === journalColSort.sortKey;
+        btn.classList.toggle("is-active", activeBtn);
+        const arrow = btn.querySelector(".utf-sort-arrow");
+        if (arrow) arrow.textContent = activeBtn ? (journalColSort.sortDir === "asc" ? "▲" : "▼") : "⇅";
+      }
+      journalPage = 1;
+      A.render();
+      return;
+    }
     const alertsCopyBtn = e.target.closest("[data-alerts-copy]");
     if (alertsCopyBtn) {
       const [bucket, side] = alertsCopyBtn.dataset.alertsCopy.split(":");
@@ -1442,7 +1671,7 @@ export function createWorkspace({ getState, actions: A }) {
         e.preventDefault();
         e.stopPropagation();
         hidePreview();
-        const sessionDate = homeSummaryData?.sessionDate || getState().sessionDate || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+        const sessionDate = secEl.dataset.sectorDate || homeSummaryData?.sessionDate || getState().sessionDate || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
         openStockChartModal({
           date: sessionDate,
           queue: [{ sym: sec, sector: sec, kind: "sector" }],
@@ -1454,7 +1683,7 @@ export function createWorkspace({ getState, actions: A }) {
     const stock = e.target.closest("[data-open-stock]");
     if (stock) {
       hidePreview();
-      const scope = stock.closest(".home-conf4-sub, .home-rank-list, .sector-members, .home-engine-col") || homeRoot;
+      const scope = stock.closest(".home-conf4-sub, .home-rank-list, .sector-members, .home-engine-col, .hsf-stocks-panel") || homeRoot;
       const buttons = [...scope.querySelectorAll("[data-open-stock]")];
       const queue = buttons.map((b) => {
         const raw = b.dataset.all4Ts;
@@ -1466,18 +1695,8 @@ export function createWorkspace({ getState, actions: A }) {
         };
       });
       const idx = Math.max(0, buttons.indexOf(stock));
-      const sessionDate = homeSummaryData?.sessionDate || getState().sessionDate || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+      const sessionDate = stock.dataset.stockDate || homeSummaryData?.sessionDate || getState().sessionDate || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
       openStockChartModal({ date: sessionDate, queue, index: idx });
-      return;
-    }
-    const secSortBtn = e.target.closest("[data-home-sector-sort]");
-    if (secSortBtn) {
-      if (secSortBtn.dataset.homeSectorSort === "conf4") {
-        homeSectorSortConf4 = !homeSectorSortConf4;
-      } else {
-        homeSectorSortFirst10 = !homeSectorSortFirst10;
-      }
-      renderHome();
       return;
     }
     if (e.target.closest("[data-expand-sectors]")) {
@@ -1524,6 +1743,12 @@ export function createWorkspace({ getState, actions: A }) {
     const id = e.target.id;
     if (id === "journal-sort") {
       journalSort = e.target.value;
+      journalColSort.sortKey = null;
+      for (const btn of document.querySelectorAll("[data-journal-sort]")) {
+        btn.classList.remove("is-active");
+        const arrow = btn.querySelector(".utf-sort-arrow");
+        if (arrow) arrow.textContent = "⇅";
+      }
       journalPage = 1;
       A.render();
     }

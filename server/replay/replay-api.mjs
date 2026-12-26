@@ -8,7 +8,7 @@ import {
 import { SnapshotAnalyzer } from "./snapshot-analyzer.mjs";
 import { findBarGaps, expectedSessionBounds, mergeCandleBars } from "../candle-gaps.mjs";
 import { marketSession } from "../../public/assets/exchange-calendar.js";
-import { getOrFetchSectorSession, getSectorStripsForDate } from "../sector-chart-cache.mjs";
+import { getOrFetchSectorSession } from "../sector-chart-cache.mjs";
 import path from "node:path";
 
 const chartGapRepairCooldown = new Map();
@@ -134,37 +134,22 @@ export function createReplayApi({
       const resolveCacheBase = () =>
         market?.cacheDir || (snapshotRecorder?.dir ? path.dirname(snapshotRecorder.dir) : null);
 
-      if (req.method === "GET" && p === "/api/replay/checkpoint") {
-        const date = assertValidDate(url.searchParams.get("date"));
-        const engine = url.searchParams.get("engine") || "all";
-        const hhmm = url.searchParams.get("hhmm") || null;
-        const index = url.searchParams.get("index");
-        const stepMinutes = Number(url.searchParams.get("step") || 1);
-        const topN = Number(url.searchParams.get("topN") || 10);
-        const search = url.searchParams.get("search") || "";
-        const cacheBase = resolveCacheBase();
-        const [cpData, sectorStrips] = await Promise.all([
-          Promise.resolve(analyzer.getCheckpoint({ date, engine, hhmm, index, stepMinutes, topN, search })),
-          getSectorStripsForDate({ date, market, cacheBase }),
-        ]);
-        await sendJson(req, res, { ...cpData, sectorStrips });
-        return true;
-      }
-
-      if (req.method === "GET" && p === "/api/replay/cross-engine") {
-        const date = assertValidDate(url.searchParams.get("date"));
-        const hhmm = url.searchParams.get("hhmm") || null;
-        const topN = Number(url.searchParams.get("topN") || 5);
-        await sendJson(req, res, analyzer.getCrossEngineMatrix({ date, hhmm, topN }));
-        return true;
-      }
+      const dateContextCache = new Map();
 
       const loadDatePdhlContext = async (date) => {
+        const liveSession = market?.snapshot?.()?.sessionDate;
+        const cached = dateContextCache.get(date);
+        const ttl = date === liveSession ? 15_000 : Infinity;
+        if (cached && Date.now() - cached.fetchedAt < ttl) {
+          return cached.value;
+        }
         let marketBarsBySymbol = null;
+        const prevCloseBySymbol = new Map();
         const snap = await loadReplaySessionSnapshot(market, date);
         if (snap && snap.sessionDate === date && Array.isArray(snap.stocks)) {
           marketBarsBySymbol = new Map();
           for (const s of snap.stocks) {
+            if (s.previousClose > 0) prevCloseBySymbol.set(s.symbol, s.previousClose);
             if (Array.isArray(s.bars) && s.bars.length) {
               marketBarsBySymbol.set(s.symbol, s.bars);
             }
@@ -231,8 +216,87 @@ export function createReplayApi({
         } catch {
           // Historical PDH/PDL optional
         }
-        return { marketBarsBySymbol, dailyLevelsBySymbol, obTimesBySymbol };
+        const baseSignals = {
+          pdhlBySymbol: analyzer._computePdhlBreakouts(dailyLevelsBySymbol, marketBarsBySymbol),
+          orbBySymbol: analyzer._computeOrbBreakouts(marketBarsBySymbol),
+          dailyEmaBySymbol: analyzer._computeDailyEmas(dailyLevelsBySymbol, marketBarsBySymbol),
+        };
+        const smcObByTfCache = new Map();
+        const getSmcObBySymbol = (tf = 10) => {
+          const tfMin = Math.max(1, Math.min(60, Number(tf) || 10));
+          if (!smcObByTfCache.has(tfMin)) {
+            smcObByTfCache.set(
+              tfMin,
+              analyzer._computeSmcObBreakouts(dailyLevelsBySymbol, marketBarsBySymbol, tfMin),
+            );
+          }
+          return smcObByTfCache.get(tfMin);
+        };
+        const value = {
+          marketBarsBySymbol,
+          prevCloseBySymbol,
+          dailyLevelsBySymbol,
+          obTimesBySymbol,
+          precomputedSignals: {
+            ...baseSignals,
+            smcObBySymbol: getSmcObBySymbol(10),
+          },
+          getSmcObBySymbol,
+        };
+        dateContextCache.set(date, { fetchedAt: Date.now(), value });
+        return value;
       };
+
+      if (req.method === "GET" && p === "/api/replay/checkpoint") {
+        const date = assertValidDate(url.searchParams.get("date"));
+        const engine = url.searchParams.get("engine") || "all";
+        const hhmm = url.searchParams.get("hhmm") || null;
+        const index = url.searchParams.get("index");
+        const stepMinutes = Number(url.searchParams.get("step") || 1);
+        const topN = Number(url.searchParams.get("topN") || 10);
+        const search = url.searchParams.get("search") || "";
+        const smcObTf = Math.max(1, Math.min(60, Number(url.searchParams.get("smcObTf") || 10) || 10));
+        const [cpData, ctx] = await Promise.all([
+          Promise.resolve(analyzer.getCheckpoint({ date, engine, hhmm, index, stepMinutes, topN, search })),
+          loadDatePdhlContext(date),
+        ]);
+        if (cpData?.available) {
+          const cutoffMs = cpData.checkpoint?.ts ?? null;
+          const precomputedSignals = {
+            ...ctx.precomputedSignals,
+            smcObBySymbol: ctx.getSmcObBySymbol(smcObTf),
+          };
+          cpData.bullish = analyzer.enrichRowsWithSignals(cpData.bullish, { ...ctx, precomputedSignals, cutoffMs });
+          cpData.bearish = analyzer.enrichRowsWithSignals(cpData.bearish, { ...ctx, precomputedSignals, cutoffMs });
+        }
+        await sendJson(req, res, cpData);
+        return true;
+      }
+
+      if (req.method === "GET" && p === "/api/replay/cross-engine") {
+        const date = assertValidDate(url.searchParams.get("date"));
+        const hhmm = url.searchParams.get("hhmm") || null;
+        const topN = Number(url.searchParams.get("topN") || 5);
+        const smcObTf = Math.max(1, Math.min(60, Number(url.searchParams.get("smcObTf") || 10) || 10));
+        const [crossData, ctx] = await Promise.all([
+          Promise.resolve(analyzer.getCrossEngineMatrix({ date, hhmm, topN })),
+          loadDatePdhlContext(date),
+        ]);
+        if (crossData?.confluence?.length) {
+          const cutMs = crossData.hhmm ? Date.parse(`${date}T${crossData.hhmm}:00+05:30`) : null;
+          const precomputedSignals = {
+            ...ctx.precomputedSignals,
+            smcObBySymbol: ctx.getSmcObBySymbol(smcObTf),
+          };
+          crossData.confluence = analyzer.enrichRowsWithSignals(crossData.confluence, {
+            ...ctx,
+            precomputedSignals,
+            cutoffMs: Number.isFinite(cutMs) ? cutMs : null,
+          });
+        }
+        await sendJson(req, res, crossData);
+        return true;
+      }
 
       if (req.method === "GET" && p === "/api/replay/cross-engine-confluence") {
         const date = assertValidDate(url.searchParams.get("date"));
@@ -391,43 +455,44 @@ export function createReplayApi({
         const date = assertValidDate(url.searchParams.get("date"));
         const engine = url.searchParams.get("engine") || "all";
         const topN = Number(url.searchParams.get("topN") || 5);
-        const cacheBase = resolveCacheBase();
-        const [{ marketBarsBySymbol, dailyLevelsBySymbol, obTimesBySymbol }, sectorStrips] = await Promise.all([
-          loadDatePdhlContext(date),
-          getSectorStripsForDate({ date, market, cacheBase }),
-        ]);
-        await sendJson(req, res, {
-          ...analyzer.getDayTopEntries({
+        const smcObTf = Math.max(1, Math.min(60, Number(url.searchParams.get("smcObTf") || 10) || 10));
+        const { marketBarsBySymbol, dailyLevelsBySymbol, obTimesBySymbol, getSmcObBySymbol } =
+          await loadDatePdhlContext(date);
+        await sendJson(
+          req,
+          res,
+          analyzer.getDayTopEntries({
             date,
             engine,
             topN,
             dailyLevelsBySymbol,
             marketBarsBySymbol,
             obTimesBySymbol,
+            smcObBySymbol: getSmcObBySymbol(smcObTf),
+            smcObTf,
           }),
-          sectorStrips,
-        });
+        );
         return true;
       }
 
       if (req.method === "GET" && p === "/api/replay/gainers-losers") {
         const date = assertValidDate(url.searchParams.get("date"));
-        const cacheBase = resolveCacheBase();
-        const [targetSnap, { marketBarsBySymbol, dailyLevelsBySymbol, obTimesBySymbol }, sectorStrips] = await Promise.all([
-          loadReplaySessionSnapshot(market, date),
-          loadDatePdhlContext(date),
-          getSectorStripsForDate({ date, market, cacheBase }),
-        ]);
-        await sendJson(req, res, {
-          ...analyzer.getGainersLosers({
+        const smcObTf = Math.max(1, Math.min(60, Number(url.searchParams.get("smcObTf") || 10) || 10));
+        const [targetSnap, { marketBarsBySymbol, dailyLevelsBySymbol, obTimesBySymbol, getSmcObBySymbol }] =
+          await Promise.all([loadReplaySessionSnapshot(market, date), loadDatePdhlContext(date)]);
+        await sendJson(
+          req,
+          res,
+          analyzer.getGainersLosers({
             date,
             targetSnap,
             dailyLevelsBySymbol,
             marketBarsBySymbol,
             obTimesBySymbol,
+            smcObBySymbol: getSmcObBySymbol(smcObTf),
+            smcObTf,
           }),
-          sectorStrips,
-        });
+        );
         return true;
       }
 
@@ -475,6 +540,10 @@ export function createReplayApi({
           minJump: body.minJump ?? 5,
           surgeMaxRank: body.surgeMaxRank ?? 20,
         });
+        if (result?.rapidMovers?.length) {
+          const ctx = await loadDatePdhlContext(date);
+          result.rapidMovers = analyzer.enrichRowsWithSignals(result.rapidMovers, ctx);
+        }
         await sendJson(req, res, result);
         return true;
       }

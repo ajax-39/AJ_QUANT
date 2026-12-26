@@ -1,5 +1,6 @@
 import { createStockChart } from "./chart-loader.js";
 import { formatDisplayDate } from "./format.js";
+import { renderSectorRankBadgeHtml } from "./universal-table-filter.js";
 import {
   getChartPrefs,
   setChartPrefs,
@@ -171,6 +172,23 @@ function renderPopup() {
   const qLen = popupState.queue.length;
   const idx = popupState.index;
   const sum = popupState.summary;
+  const badgeDate = sum?.date || popupState.date || "";
+  const badgeSector = popupState.stock?.sector || sum?.sector || "";
+  const sectorBadgeHtml = renderSectorRankBadgeHtml({
+    symbol: sym,
+    sector: badgeSector,
+    date: badgeDate,
+    onReady: () => {
+      const el = document.getElementById("sp-sector-badge");
+      if (el && popupState.symbol === sym) {
+        el.innerHTML = renderSectorRankBadgeHtml({
+          symbol: sym,
+          sector: popupState.stock?.sector || popupState.summary?.sector || "",
+          date: popupState.summary?.date || popupState.date || "",
+        });
+      }
+    },
+  });
 
   backdrop.innerHTML = `
     <div class="rl-modal" role="dialog" aria-modal="true" aria-label="${esc(sym)} chart popup">
@@ -184,6 +202,7 @@ function renderPopup() {
               : ""
           }
           <span><b>${esc(sym)}</b></span>
+          <span id="sp-sector-badge">${sectorBadgeHtml}</span>
           ${sum?.date ? `<span class="rl-muted" style="font-size:11px">${esc(formatDisplayDate(sum.date))}</span>` : ""}
           ${[1, 5, 10, 15, 30]
             .map(
@@ -246,6 +265,7 @@ function renderPopup() {
       showLevels: prefs.showSR,
       showOrb: prefs.showORB,
       showPivots: prefs.showPivots,
+      showEma: prefs.showEma,
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
       volMode: prefs.volMode,
     });

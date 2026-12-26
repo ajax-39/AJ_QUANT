@@ -1,17 +1,77 @@
 import { formatDisplayDate } from "./format.js";
 
+function esc(v) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function deriveControlMeta(store) {
+  if (!store) {
+    return {
+      dateOpts: [],
+      datesKey: "",
+      activeDate: "",
+      isLive: false,
+      modeLabel: "",
+      maxIdx: 0,
+      playing: false,
+      replayIdx: -1,
+      hasTimeline: false,
+      timeText: "—",
+    };
+  }
+  const st = store.getState();
+  const d = store.activeSnapshot();
+  const dates = Array.isArray(st.data?.availableDates) ? st.data.availableDates : [];
+  const activeDate = st.selectedDate || d?.sessionDate || "";
+  const dateOpts = dates.length ? dates : [activeDate].filter(Boolean);
+  const isLive = d?.mode === "live";
+  const modeLabel =
+    d?.mode === "replay"
+      ? `Replay · ${d.replayTime || ""}`
+      : isLive
+        ? "Live session"
+        : d?.mode === "historical"
+          ? `Session · ${formatDisplayDate(d.sessionDate)}`
+          : d
+            ? "Last session"
+            : "";
+  const maxIdx = Math.max(0, st.timeline.length - 1);
+  const currentIdx = st.replayIdx >= 0 ? st.replayIdx : maxIdx;
+  const activeFrame = st.timeline[currentIdx];
+  return {
+    dateOpts,
+    datesKey: dateOpts.join(","),
+    activeDate,
+    isLive,
+    modeLabel,
+    maxIdx,
+    playing: st.playing,
+    replayIdx: st.replayIdx,
+    hasTimeline: st.timeline.length > 0,
+    timeText: activeFrame ? `${activeFrame.time} IST` : "—",
+  };
+}
+
 /**
  * Render the shared session date selector and Live/Replay mode pill HTML.
  */
-export function renderSectorControlsHtml({ idPrefix = "", extraHtml = "" } = {}) {
+export function renderSectorControlsHtml({ idPrefix = "", extraHtml = "", store = null } = {}) {
   const idAttr = (suffix) => (idPrefix ? ` id="${idPrefix}-${suffix}"` : "");
+  const m = deriveControlMeta(store);
+  const optsHtml = m.dateOpts
+    .map((dt) => `<option value="${esc(dt)}">${esc(formatDisplayDate(dt))}</option>`)
+    .join("");
   return `
     <div class="sf-controls" data-sr-controls>
       ${extraHtml}
-      <select class="sf-select"${idAttr("date-select")} data-sr-date aria-label="Session date"></select>
+      <select class="sf-select"${idAttr("date-select")} data-sr-date data-dates-key="${esc(m.datesKey)}" aria-label="Session date">${optsHtml}</select>
       <span class="sf-mode-pill"${idAttr("mode-pill")} data-sr-mode-pill>
-        <span class="sf-mode-dot"${idAttr("mode-dot")} data-sr-mode-dot></span>
-        <span${idAttr("mode-text")} data-sr-mode-text></span>
+        <span class="sf-mode-dot${m.isLive ? " is-live" : ""}"${idAttr("mode-dot")} data-sr-mode-dot></span>
+        <span${idAttr("mode-text")} data-sr-mode-text>${esc(m.modeLabel)}</span>
       </span>
     </div>`;
 }
@@ -20,16 +80,17 @@ export function renderSectorControlsHtml({ idPrefix = "", extraHtml = "" } = {})
  * Render the shared 5-minute replay bar HTML (Play/Pause, -5m, Slider, +5m, Time, Latest).
  * Note: <input type="range"> omits the `value` attribute intentionally so DOM patching never fights slider drag.
  */
-export function renderReplayBarHtml({ idPrefix = "" } = {}) {
+export function renderReplayBarHtml({ idPrefix = "", store = null } = {}) {
   const idAttr = (suffix) => (idPrefix ? ` id="${idPrefix}-${suffix}"` : "");
+  const m = deriveControlMeta(store);
   return `
     <div class="sf-replay-bar"${idAttr("replay-bar")} data-sr-bar aria-label="5-minute replay bar">
-      <button type="button" class="sf-rbtn"${idAttr("replay-play")} data-sr-play>▶ Play</button>
+      <button type="button" class="sf-rbtn${m.playing ? " is-active" : ""}"${idAttr("replay-play")} data-sr-play>${m.playing ? "⏸ Pause" : "▶ Play"}</button>
       <button type="button" class="sf-rbtn"${idAttr("replay-prev")} data-sr-prev>−5m</button>
-      <input type="range" class="sf-replay-slider"${idAttr("replay-slider")} data-sr-slider min="0" max="0" step="1" aria-label="5-minute interval replay slider" />
+      <input type="range" class="sf-replay-slider"${idAttr("replay-slider")} data-sr-slider min="0" max="${m.maxIdx}" step="1"${m.hasTimeline ? "" : " disabled"} aria-label="5-minute interval replay slider" />
       <button type="button" class="sf-rbtn"${idAttr("replay-next")} data-sr-next>+5m</button>
-      <span class="sf-replay-time"${idAttr("replay-time")} data-sr-time>—</span>
-      <button type="button" class="sf-rbtn is-active"${idAttr("replay-live")} data-sr-live>Latest</button>
+      <span class="sf-replay-time"${idAttr("replay-time")} data-sr-time>${esc(m.timeText)}</span>
+      <button type="button" class="sf-rbtn${m.replayIdx < 0 ? " is-active" : ""}"${idAttr("replay-live")} data-sr-live>Latest</button>
     </div>`;
 }
 
@@ -204,7 +265,7 @@ export function createSectorFlowStore({
       if (dateSelect.dataset.datesKey !== nextKey) {
         dateSelect.dataset.datesKey = nextKey;
         dateSelect.innerHTML = dateOpts
-          .map((dt) => `<option value="${dt}">${formatDisplayDate(dt)}</option>`)
+          .map((dt) => `<option value="${esc(dt)}">${esc(formatDisplayDate(dt))}</option>`)
           .join("");
       }
       if (activeDate && dateSelect.value !== activeDate) {

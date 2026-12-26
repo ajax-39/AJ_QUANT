@@ -1,44 +1,12 @@
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
-import { SECTOR_INDICES, getIndexForSector } from "./sector-indices.mjs";
+import { getIndexForSector } from "./sector-indices.mjs";
 import { findBarGaps, expectedSessionBounds, mergeCandleBars } from "./candle-gaps.mjs";
-import { marketSession, minuteOfDay } from "../public/assets/exchange-calendar.js";
+import { marketSession } from "../public/assets/exchange-calendar.js";
 
 const repairCooldown = new Map();
 const inflightBySector = new Map();
-
-/**
- * Computes a 24-char 15M PDHL status strip (09:15 to 15:15 IST):
- * 'G' = close > PDH, 'R' = close < PDL, 'N' = inside PDHL, '_' = pending/empty.
- */
-export function compute15mPdhlStrip(bars, pdh, pdl) {
-  const slots = new Array(24).fill("_");
-  if (!Array.isArray(bars) || !bars.length || pdh == null || pdl == null) {
-    return slots.join("");
-  }
-  const slotCloses = new Array(24).fill(null);
-  let maxTime = 0;
-  for (const b of bars) {
-    if (!b || !Number.isFinite(b.time) || !Number.isFinite(b.close)) continue;
-    if (b.time > maxTime) maxTime = b.time;
-    const mod = minuteOfDay(b.time);
-    const idx = Math.floor((mod - 555) / 15);
-    if (idx >= 0 && idx < 24) {
-      slotCloses[idx] = b.close;
-    }
-  }
-  if (!maxTime) return slots.join("");
-  const lastCompletedEndMod = minuteOfDay(maxTime + 60000);
-  for (let i = 0; i < 24; i++) {
-    const slotEndMod = 555 + (i + 1) * 15;
-    if (slotEndMod > lastCompletedEndMod) break;
-    const c = slotCloses[i];
-    if (c == null) continue;
-    slots[i] = c > pdh ? "G" : c < pdl ? "R" : "N";
-  }
-  return slots.join("");
-}
 
 export async function getOrFetchSectorSession({ date, sector, market, cacheBase }) {
   const idx = getIndexForSector(sector);
@@ -124,25 +92,4 @@ export async function getOrFetchSectorSession({ date, sector, market, cacheBase 
         previousClose: null,
         idx,
       };
-}
-
-export async function getSectorStripsForDate({ date, market, cacheBase }) {
-  if (!date) return {};
-  const out = {};
-  const queue = [...SECTOR_INDICES];
-  const worker = async () => {
-    while (queue.length) {
-      const entry = queue.shift();
-      if (!entry) continue;
-      const data = await getOrFetchSectorSession({
-        date,
-        sector: entry.sector,
-        market,
-        cacheBase,
-      });
-      out[entry.sector] = compute15mPdhlStrip(data?.bars, data?.pdh, data?.pdl);
-    }
-  };
-  await Promise.all([worker(), worker(), worker()]);
-  return out;
 }

@@ -5,6 +5,18 @@ import {
   renderSectorControlsHtml,
   renderReplayBarHtml,
 } from "./sector-replay.js";
+import {
+  createFilterState,
+  ensureUniversalStockSignals,
+  enrichRowsWithUniversalSignals,
+  applyUniversalFilterRows,
+  toggleColumnSort,
+  sortNumericRows,
+  renderSortableThHtml,
+  renderUniversalFilterMenuHtml,
+  bindUniversalTableInteractions,
+  formatSignedPctText,
+} from "./universal-table-filter.js";
 
 const viewEl = document.getElementById("sector-view");
 
@@ -20,6 +32,8 @@ const state = {
   canvasHeight: 500,
   topRankState: new Map(),
   lastTopSnapshotKey: "",
+  stockFilter: createFilterState(),
+  showAllSectorsStocks: false,
 };
 
 function isSectorViewActive() {
@@ -228,6 +242,8 @@ function onTopSectorClick(e) {
   const sec = d?.sectors?.find((s) => s.sector === secName);
   if (!sec) return;
   state.selectedSector = sec.sector;
+  state.showAllSectorsStocks = false;
+  state.stockFilter.sector = sec.sector;
   updateTopSectors(d, { trackDelta: false });
   renderDrilldown(sec);
   viewEl.querySelector("#sf-drilldown")?.scrollIntoView({
@@ -374,43 +390,113 @@ function renderDrilldown(sec) {
     return;
   }
   const fs = flowStore.getState();
+  const snap = activeSnapshot();
   const activeSessionDate = fs.selectedDate || fs.data?.sessionDate || "";
+  const activeFrame = fs.replayIdx >= 0 ? fs.timeline?.[fs.replayIdx] : null;
+  const cutoffMs = activeFrame?.ts ?? null;
+  const allSectors = Array.isArray(snap?.sectors) ? snap.sectors : [sec];
+  const allSectorNames = allSectors.map((x) => x.sector).sort();
+
+  if (!state.showAllSectorsStocks) {
+    state.stockFilter.sector = sec.sector;
+  }
+
+  const baseStocks = state.showAllSectorsStocks
+    ? allSectors.flatMap((sc) =>
+        (sc.stocks || []).map((st) => ({ ...st, sector: st.sector || sc.sector })),
+      )
+    : (sec.stocks || []).map((st) => ({ ...st, sector: st.sector || sec.sector }));
+
+  const sigMap = ensureUniversalStockSignals(activeSessionDate, {
+    smcObTf: state.stockFilter?.smcObTf || 10,
+    onReady: () => {
+      if (isSectorViewActive()) {
+        const cur = activeSnapshot();
+        const curSec = cur?.sectors?.find((x) => x.sector === state.selectedSector) || cur?.sectors?.[0] || null;
+        renderDrilldown(curSec);
+      }
+    },
+  });
+  const enriched = enrichRowsWithUniversalSignals(baseStocks, sigMap, { cutoffMs });
+  const filteredStocks = applyUniversalFilterRows(enriched, state.stockFilter, {
+    getSector: (r) => r.sector || sec.sector,
+  });
+  const sortedStocks = sortNumericRows(filteredStocks, {
+    sortKey: state.stockFilter.sortKey,
+    sortDir: state.stockFilter.sortDir,
+    accessors: {
+      price: (r) => r.price,
+      changePct: (r) => r.changePct,
+      maxMovePct: (r) => r.maxMovePct,
+      netFlowCr: (r) => r.netFlowCr,
+      volumeIntensity: (r) => r.volumeIntensity,
+    },
+    defaultComparator: (a, b) =>
+      Math.abs(Number(b.netFlowCr) || 0) - Math.abs(Number(a.netFlowCr) || 0) ||
+      a.symbol.localeCompare(b.symbol),
+  });
+
   const netClass = sec.netFlowCr >= 0 ? "sf-green" : "sf-red";
-  const rows = (sec.stocks || [])
-    .map((s) => {
-      const chgClass = s.changePct >= 0 ? "sf-green" : "sf-red";
-      const netCls = s.netFlowCr >= 0 ? "sf-green" : "sf-red";
-      return `<tr data-symbol="${escapeHtml(s.symbol)}" data-date="${escapeHtml(activeSessionDate)}">
-        <td>
-          <div class="sf-sym-cell">
-            <span>${escapeHtml(s.symbol)}</span>
-            ${s.surge ? `<span class="sf-surge-tag">⚡ SURGE</span>` : ""}
-          </div>
-        </td>
-        <td class="num">₹${Number(s.price || 0).toFixed(2)}</td>
-        <td class="num ${chgClass}">${s.changePct >= 0 ? "+" : ""}${Number(s.changePct || 0).toFixed(2)}%</td>
-        <td class="num sf-green">${fmtShortCr(s.inflowCr, true)}</td>
-        <td class="num sf-red">${fmtShortCr(-s.outflowCr, true)}</td>
-        <td class="num ${netCls}">${fmtShortCr(s.netFlowCr, true)}</td>
-        <td class="num sf-white">${Number(s.volumeIntensity || 1).toFixed(2)}x</td>
-      </tr>`;
-    })
-    .join("");
+  const rows = sortedStocks.length
+    ? sortedStocks
+        .map((s) => {
+          const chgClass = s.changePct > 0 ? "sf-green" : s.changePct < 0 ? "sf-red" : "sf-white";
+          const maxMv = s.maxMovePct;
+          const maxMvCls = maxMv == null ? "sf-white" : maxMv > 0 ? "sf-green" : maxMv < 0 ? "sf-red" : "sf-white";
+          const netCls = s.netFlowCr >= 0 ? "sf-green" : "sf-red";
+          return `<tr data-symbol="${escapeHtml(s.symbol)}" data-date="${escapeHtml(activeSessionDate)}">
+            <td>
+              <div class="sf-sym-cell">
+                <span>${escapeHtml(s.symbol)}</span>
+                ${s.surge ? `<span class="sf-surge-tag">⚡ SURGE</span>` : ""}
+              </div>
+            </td>
+            <td class="num">₹${Number(s.price || 0).toFixed(2)}</td>
+            <td class="num ${chgClass}">${s.changePct > 0 ? "+" : ""}${Number(s.changePct || 0).toFixed(2)}%</td>
+            <td class="num ${maxMvCls}">${escapeHtml(formatSignedPctText(maxMv))}</td>
+            <td class="num ${netCls}">${fmtShortCr(s.netFlowCr, true)}</td>
+            <td class="num sf-white">${Number(s.volumeIntensity || 1).toFixed(2)}x</td>
+          </tr>`;
+        })
+        .join("")
+    : `<tr><td colspan="6" class="sf-empty">No stocks match the selected filters.</td></tr>`;
+
+  const filterHtml = renderUniversalFilterMenuHtml({
+    f: state.stockFilter,
+    sectors: allSectorNames,
+    showSector: true,
+    alignRight: true,
+    sortMode: state.stockFilter.sortKey || "netFlowCr",
+    sortOptions: [
+      ["netFlowCr", "Net Flow"],
+      ["changePct", "Chg %"],
+      ["maxMovePct", "Max Move"],
+      ["price", "LTP"],
+      ["volumeIntensity", "Intensity"],
+    ],
+  });
 
   drillEl.innerHTML = `
     <div class="sf-drill-header">
       <div class="sf-drill-title">
-        <button type="button" class="sf-drill-sector-btn" data-sf-open-sector="${escapeHtml(sec.sector)}" data-sf-open-date="${escapeHtml(activeSessionDate)}" title="Open ${escapeHtml(sec.sector)} index chart">
-          <span class="sf-drill-sector-code">${escapeHtml(sec.sector)}</span>
-          <span class="sf-drill-sector-sub">${escapeHtml(sec.name)} · ${sec.stockCount} stocks</span>
-          <span class="sf-drill-chart-icon" aria-hidden="true">📈</span>
-        </button>
+        ${
+          state.showAllSectorsStocks
+            ? `<span class="sf-drill-sector-code">ALL SECTORS</span><span class="sf-drill-sector-sub">${sortedStocks.length} matching stocks</span>`
+            : `<button type="button" class="sf-drill-sector-btn" data-sf-open-sector="${escapeHtml(sec.sector)}" data-sf-open-date="${escapeHtml(activeSessionDate)}" title="Open ${escapeHtml(sec.sector)} index chart">
+                <span class="sf-drill-sector-code">${escapeHtml(sec.sector)}</span>
+                <span class="sf-drill-sector-sub">${escapeHtml(sec.name)} · ${sortedStocks.length}/${baseStocks.length} stocks</span>
+                <span class="sf-drill-chart-icon" aria-hidden="true">📈</span>
+              </button>`
+        }
       </div>
       <div class="sf-drill-stats">
-        <span class="sf-green">Inflow: ${fmtCr(sec.inflowCr)}</span>
-        <span class="sf-red">Outflow: ${fmtCr(sec.outflowCr)}</span>
-        <span class="${netClass}">Net: ${fmtCr(sec.netFlowCr, true)}</span>
-        <span class="sf-white">Breadth: ${sec.advancers} : ${sec.decliners}</span>
+        ${
+          state.showAllSectorsStocks
+            ? ""
+            : `<span class="${netClass}">Net: ${fmtCr(sec.netFlowCr, true)}</span>
+               <span class="sf-white">Breadth: ${sec.advancers} : ${sec.decliners}</span>`
+        }
+        ${filterHtml}
       </div>
     </div>
     <div class="sf-table-wrap">
@@ -418,18 +504,51 @@ function renderDrilldown(sec) {
         <thead>
           <tr>
             <th>Stock</th>
-            <th class="num">LTP</th>
-            <th class="num">Chg %</th>
-            <th class="num">Inflow</th>
-            <th class="num">Outflow</th>
-            <th class="num">Net Flow</th>
-            <th class="num">Intensity</th>
+            ${renderSortableThHtml({ label: "LTP", key: "price", activeKey: state.stockFilter.sortKey, sortDir: state.stockFilter.sortDir, align: "right" })}
+            ${renderSortableThHtml({ label: "Chg %", key: "changePct", activeKey: state.stockFilter.sortKey, sortDir: state.stockFilter.sortDir, align: "right" })}
+            ${renderSortableThHtml({ label: "Max Move", key: "maxMovePct", activeKey: state.stockFilter.sortKey, sortDir: state.stockFilter.sortDir, align: "right" })}
+            ${renderSortableThHtml({ label: "Net Flow", key: "netFlowCr", activeKey: state.stockFilter.sortKey, sortDir: state.stockFilter.sortDir, align: "right" })}
+            ${renderSortableThHtml({ label: "Intensity", key: "volumeIntensity", activeKey: state.stockFilter.sortKey, sortDir: state.stockFilter.sortDir, align: "right" })}
           </tr>
         </thead>
         <tbody>${rows}</tbody>
       </table>
     </div>
   `;
+
+  bindUniversalTableInteractions(
+    drillEl,
+    () => state.stockFilter,
+    {
+      onUpdate: (kind) => {
+        if (kind === "filter") {
+          if (state.stockFilter.sector === "all") {
+            state.showAllSectorsStocks = true;
+          } else if (state.stockFilter.sector) {
+            state.showAllSectorsStocks = false;
+            state.selectedSector = state.stockFilter.sector;
+          }
+        }
+        const cur = activeSnapshot();
+        const curSec = cur?.sectors?.find((x) => x.sector === state.selectedSector) || cur?.sectors?.[0] || null;
+        renderDrilldown(curSec);
+      },
+      onSortColumn: (key) => {
+        toggleColumnSort(state.stockFilter, key);
+        const cur = activeSnapshot();
+        const curSec = cur?.sectors?.find((x) => x.sector === state.selectedSector) || cur?.sectors?.[0] || null;
+        renderDrilldown(curSec);
+      },
+      onSortSelect: (val) => {
+        state.stockFilter.sortKey = val || null;
+        state.stockFilter.sortDir = "desc";
+        state.stockFilter.menuOpen = true;
+        const cur = activeSnapshot();
+        const curSec = cur?.sectors?.find((x) => x.sector === state.selectedSector) || cur?.sectors?.[0] || null;
+        renderDrilldown(curSec);
+      },
+    },
+  );
 }
 
 function syncCanvasSize() {
@@ -503,23 +622,32 @@ function buildLayout(w, h, data) {
   const inSpineTop = padTop + 10;
   const outSpineTop = inSpineTop + inSpineH + spineGap;
 
-  const rightInHeaderY = inSpineTop - 2;
-  const inStep = topIn.length > 0 ? Math.min(24, (inSpineH - 12) / Math.max(1, topIn.length)) : 20;
+  // Balance right-side stock rows cleanly by item count so uneven inflow/outflow ₹ doesn't overlap headers
+  const inCount = Math.max(1, topIn.length);
+  const outCount = Math.max(1, topOut.length);
+  const rightTop = padTop + 6;
+  const rightGroupGap = 18;
+  const rightHeaderH = 34;
+  const rightAvail = Math.max(180, availH - rightGroupGap - rightHeaderH * 2);
+  const countRatio = inCount / (inCount + outCount);
+  const inRowsH = Math.round(rightAvail * countRatio);
+  const outRowsH = rightAvail - inRowsH;
+  const rightInHeaderY = rightTop;
+  const inStep = Math.min(26, Math.max(16, inRowsH / inCount));
   const inStockNodes = topIn.map((st, i) => ({
     ...st,
     x: rightDotX,
-    y: rightInHeaderY + 28 + i * inStep,
+    y: rightInHeaderY + rightHeaderH + i * inStep,
     valX: rightValX,
     thickness: Math.max(1.2, (Math.max(0, st.netFlowCr) / maxStockFlow) * 4.2),
   }));
 
-  const rightOutHeaderY = outSpineTop - 2;
-  const outStep =
-    topOut.length > 0 ? Math.min(24, (outSpineH - 12) / Math.max(1, topOut.length)) : 20;
+  const rightOutHeaderY = rightInHeaderY + rightHeaderH + inCount * inStep + rightGroupGap;
+  const outStep = Math.min(26, Math.max(16, outRowsH / outCount));
   const outStockNodes = topOut.map((st, i) => ({
     ...st,
     x: rightDotX,
-    y: rightOutHeaderY + 28 + i * outStep,
+    y: rightOutHeaderY + rightHeaderH + i * outStep,
     valX: rightValX,
     thickness: Math.max(1.2, (Math.abs(st.netFlowCr) / maxStockFlow) * 4.2),
   }));
@@ -919,6 +1047,8 @@ function bindCanvasEvents() {
     if (!hit) return;
     if (hit.type === "sector") {
       state.selectedSector = hit.item.sector;
+      state.showAllSectorsStocks = false;
+      state.stockFilter.sector = hit.item.sector;
       updateTopSectors(activeSnapshot(), { trackDelta: false });
       renderDrilldown(hit.item);
       viewEl.querySelector("#sf-drilldown")?.scrollIntoView({

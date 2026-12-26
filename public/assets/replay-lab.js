@@ -1,6 +1,12 @@
 import { createStockChart } from "./chart-loader.js";
 import { getChartPrefs, setChartPrefs, renderIndicatorMenuHtml, bindIndicatorMenu, formatHoverOhlc } from "./chart-prefs.js";
-import { renderSectorStripHtml, compareBySectorStrip } from "./sector-strip.js";
+import {
+  toggleColumnSort,
+  sortNumericRows,
+  applyUniversalFilterRows,
+  formatSignedPctText,
+  renderSectorRankBadgeHtml,
+} from "./universal-table-filter.js";
 
 const ENGINE_LABELS = {
   orderblock: "OrderBlock",
@@ -55,16 +61,32 @@ const state = {
   dayTopSortBear: "all4",
   dayTopData: null,
   gainersData: null,
-  sectorStrips: {},
+  boardSort: "rank",
   gainersSort: "change",
   gainersSortBull: "change",
   gainersSortBear: "change",
   filterMenuOpen: false,
+  colSorts: {},
+  boardFilters: {
+    pdhl: false,
+    pdhlPending: false,
+    ob: false,
+    obMode: "smc",
+    smcObTf: 10,
+    obClearance: false,
+    orb: false,
+    ema: false,
+    emaAlign: "yes",
+    sector: "all",
+    search: "",
+  },
   dayTopFilters: {
     pdhl: true,
     pdhlPending: false,
     ob: true,
     obMode: "smc",
+    smcObTf: 10,
+    obClearance: false,
     orb: true,
     ema: true,
     emaAlign: "yes",
@@ -76,6 +98,8 @@ const state = {
     pdhlPending: false,
     ob: false,
     obMode: "smc",
+    smcObTf: 10,
+    obClearance: false,
     orb: false,
     ema: false,
     emaAlign: "yes",
@@ -210,7 +234,6 @@ async function loadSession(date) {
   state.confluence4Data = null;
   state.popupSummary = null;
   state.gainersData = null;
-  state.sectorStrips = {};
   const meta = await apiJson(`/api/replay/session?date=${encodeURIComponent(date)}`);
   state.symbols = meta.symbols || [];
   if (!state.timelineSymbol && state.symbols.length) {
@@ -231,12 +254,12 @@ async function loadSession(date) {
 
 async function loadCurrentViewData() {
   if (!state.selectedDate) return;
+  const smcObTf = Math.max(1, Math.min(60, Number(activeFilters()?.smcObTf || 10)));
   if (state.activeTab === "board") {
     const res = await apiJson(
-      `/api/replay/checkpoint?date=${encodeURIComponent(state.selectedDate)}&engine=${encodeURIComponent(state.engine)}&index=${state.checkpointIdx}&step=${state.stepMinutes}&topN=${state.topN}&search=${encodeURIComponent(state.search)}`,
+      `/api/replay/checkpoint?date=${encodeURIComponent(state.selectedDate)}&engine=${encodeURIComponent(state.engine)}&index=${state.checkpointIdx}&step=${state.stepMinutes}&topN=${state.topN}&search=${encodeURIComponent(state.search)}&smcObTf=${smcObTf}`,
     );
     state.boardData = res;
-    if (res.sectorStrips) state.sectorStrips = res.sectorStrips;
     state.checkpoints = res.checkpoints || [];
     state.checkpointIdx = res.index || 0;
   } else if (state.activeTab === "timeline" && state.timelineSymbol) {
@@ -246,16 +269,14 @@ async function loadCurrentViewData() {
     state.timelineData = res;
   } else if (state.activeTab === "daytop") {
     const res = await apiJson(
-      `/api/replay/day-top-entries?date=${encodeURIComponent(state.selectedDate)}&engine=${encodeURIComponent(state.dayTopEngine)}&topN=${state.dayTopN}`,
+      `/api/replay/day-top-entries?date=${encodeURIComponent(state.selectedDate)}&engine=${encodeURIComponent(state.dayTopEngine)}&topN=${state.dayTopN}&smcObTf=${smcObTf}`,
     );
     state.dayTopData = res;
-    if (res.sectorStrips) state.sectorStrips = res.sectorStrips;
   } else if (state.activeTab === "gainers") {
     const res = await apiJson(
-      `/api/replay/gainers-losers?date=${encodeURIComponent(state.selectedDate)}`,
+      `/api/replay/gainers-losers?date=${encodeURIComponent(state.selectedDate)}&smcObTf=${smcObTf}`,
     );
     state.gainersData = res;
-    if (res.sectorStrips) state.sectorStrips = res.sectorStrips;
   }
 }
 
@@ -287,14 +308,53 @@ function sectorCell(sym) {
   if (sec === "—") {
     return `<td class="rl-muted" style="font-size:11px;white-space:nowrap">—</td>`;
   }
-  return `<td style="font-size:11px;white-space:nowrap"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><button type="button" class="rl-sym-link" data-open-sector="${sec}" style="color:#fff;font-weight:500" title="Open ${sec} index chart">${sec}</button>${renderSectorStripHtml(state.sectorStrips?.[sec], sec)}</div></td>`;
+  return `<td style="font-size:11px;white-space:nowrap"><button type="button" class="rl-sym-link" data-open-sector="${sec}" style="color:#fff;font-weight:500" title="Open ${sec} index chart">${sec}</button></td>`;
 }
 
-function renderBoardColumn(rows, side, total) {
+function rlTh(tblId, label, colKey, title = "") {
+  const cs = state.colSorts[tblId];
+  const isActive = cs?.sortKey === colKey;
+  const arrow = isActive ? (cs.sortDir === "asc" ? "▲" : "▼") : "⇅";
+  return `<th><button type="button" class="utf-th-sort${isActive ? " is-active" : ""}" data-rl-col-sort="${tblId}|${colKey}" title="${title || `Sort by ${label}`}"><span>${label}</span><span class="utf-sort-arrow" aria-hidden="true">${arrow}</span></button></th>`;
+}
+
+function applyRlTableSort(tblId, rows, accessors) {
+  const cs = state.colSorts[tblId];
+  if (!cs?.sortKey) return rows;
+  return sortNumericRows(rows, {
+    sortKey: cs.sortKey,
+    sortDir: cs.sortDir,
+    accessors,
+  });
+}
+
+function renderBoardColumn(rawRows, side, total) {
   const isBull = side === "BULL";
   const isSimp = state.mode === "simplified";
   const allDefs = state.metricsCatalog[state.engine] || [];
   const visibleDefs = isSimp ? [] : allDefs;
+  const tblId = `board-${side}`;
+
+  const bf = state.boardFilters;
+  const filteredRows = applyUniversalFilterRows(rawRows || [], bf, {
+    getSector: (r) => r.sector || state.sectorBySymbol?.[r.symbol] || "",
+  });
+  let sorted = filteredRows;
+  if (state.boardSort && !state.colSorts[tblId]?.sortKey) {
+    sorted = applyUniversalFilters(filteredRows, state.boardSort, isBull ? 1 : -1, bf);
+  }
+  const metricAccessors = Object.fromEntries(
+    visibleDefs.map((d) => [`m:${d.key}`, (r) => r.m?.[d.key]]),
+  );
+  const rows = applyRlTableSort(tblId, sorted, {
+    rank: (r) => r.rank,
+    rankDelta: (r) => (typeof r.rankDelta === "number" ? r.rankDelta : null),
+    score: (r) => r.score,
+    price: (r) => r.price,
+    changePct: (r) => r.changePct,
+    maxMovePct: (r) => r.maxMovePct,
+    ...metricAccessors,
+  });
 
   return `
     <div class="rl-card">
@@ -309,14 +369,15 @@ function renderBoardColumn(rows, side, total) {
         <table class="rl-table">
           <thead>
             <tr>
-              <th>#</th>
-              <th>Δ</th>
+              ${rlTh(tblId, "#", "rank")}
+              ${rlTh(tblId, "Δ", "rankDelta")}
               <th>Symbol</th>
               <th>Sector</th>
-              ${isSimp ? "" : "<th>Score</th>"}
-              <th>Price</th>
-              <th>Chg%</th>
-              ${visibleDefs.map((d) => `<th>${d.label}</th>`).join("")}
+              ${isSimp ? "" : rlTh(tblId, "Score", "score")}
+              ${rlTh(tblId, "Price", "price")}
+              ${rlTh(tblId, "Chg%", "changePct")}
+              ${rlTh(tblId, "Max Move", "maxMovePct", "Intraday peak excursion % vs prev close")}
+              ${visibleDefs.map((d) => rlTh(tblId, d.label, `m:${d.key}`)).join("")}
             </tr>
           </thead>
           <tbody>
@@ -333,13 +394,14 @@ function renderBoardColumn(rows, side, total) {
                     ${isSimp ? "" : `<td><b>${r.score}</b></td>`}
                     <td>${Number(r.price).toFixed(2)}</td>
                     <td>${fmtPct(r.changePct)}</td>
+                    <td>${r.maxMovePct != null ? fmtPct(r.maxMovePct) : `<span class="rl-muted">${formatSignedPctText(null)}</span>`}</td>
                     ${visibleDefs
                       .map((d) => `<td>${fmtVal(r.m?.[d.key], d.format)}</td>`)
                       .join("")}
                   </tr>`,
                     )
                     .join("")
-                : `<tr><td colspan="${(isSimp ? 6 : 7) + visibleDefs.length}" class="rl-empty">No matching stocks at this timestamp.</td></tr>`
+                : `<tr><td colspan="${(isSimp ? 7 : 8) + visibleDefs.length}" class="rl-empty">No matching stocks at this timestamp.</td></tr>`
             }
           </tbody>
         </table>
@@ -587,6 +649,21 @@ function renderStockSummaryCard() {
           <div class="rl-group" style="justify-content:space-between;margin-bottom:6px">
             <div class="rl-group">
               <span class="rl-label">${sum.symbol} Chart</span>
+              <span id="rl-summary-sector-badge">${renderSectorRankBadgeHtml({
+                symbol: sum.symbol,
+                sector: state.sectorBySymbol?.[sum.symbol] || sum.sector || "",
+                date: sum.date || state.selectedDate || "",
+                onReady: () => {
+                  const el = document.getElementById("rl-summary-sector-badge");
+                  if (el && state.summaryData?.symbol === sum.symbol) {
+                    el.innerHTML = renderSectorRankBadgeHtml({
+                      symbol: sum.symbol,
+                      sector: state.sectorBySymbol?.[sum.symbol] || state.summaryData?.sector || "",
+                      date: state.summaryData?.date || state.selectedDate || "",
+                    });
+                  }
+                },
+              })}</span>
               ${(() => {
                 const prefs = getChartPrefs();
                 return `${[1, 5, 10, 15, 30]
@@ -898,19 +975,37 @@ function renderTimelineView() {
 }
 
 function activeFilters() {
+  if (state.activeTab === "board") return state.boardFilters;
   return state.activeTab === "gainers" ? state.gainersFilters : state.dayTopFilters;
 }
 
-function getDayTopOb(r, obMode = activeFilters().obMode) {
-  return obMode === "smc"
-    ? { ts: r.smcObTs ?? null, timeIst: r.smcObTimeIst ?? null }
-    : { ts: r.firstObTs ?? null, timeIst: r.firstObTimeIst ?? null };
+function getDayTopOb(r, fOrMode = activeFilters()) {
+  const isObj = typeof fOrMode === "object" && fOrMode !== null;
+  const obMode = (isObj ? fOrMode.obMode : fOrMode) || "smc";
+  const useClearance = obMode === "smc" && Boolean(isObj ? fOrMode.obClearance : activeFilters()?.obClearance);
+  if (obMode === "smc") {
+    return useClearance
+      ? {
+          ts: r.smcObClearedTs ?? null,
+          timeIst: r.smcObClearedTimeIst ?? null,
+          nextPct: r.smcObNextLevelPct ?? null,
+          nextLabel: r.smcObNextLevelLabel ?? null,
+        }
+      : { ts: r.smcObTs ?? null, timeIst: r.smcObTimeIst ?? null };
+  }
+  return { ts: r.firstObTs ?? null, timeIst: r.firstObTimeIst ?? null };
 }
 
-function getDayTopAll4(r, obMode = activeFilters().obMode) {
-  return obMode === "smc"
-    ? { ts: r.allFourSmcTs ?? null, timeIst: r.allFourSmcTimeIst ?? null }
-    : { ts: r.allFourTs ?? null, timeIst: r.allFourTimeIst ?? null };
+function getDayTopAll4(r, fOrMode = activeFilters()) {
+  const isObj = typeof fOrMode === "object" && fOrMode !== null;
+  const obMode = (isObj ? fOrMode.obMode : fOrMode) || "smc";
+  const useClearance = obMode === "smc" && Boolean(isObj ? fOrMode.obClearance : activeFilters()?.obClearance);
+  if (obMode === "smc") {
+    return useClearance
+      ? { ts: r.allFourSmcClearedTs ?? null, timeIst: r.allFourSmcClearedTimeIst ?? null }
+      : { ts: r.allFourSmcTs ?? null, timeIst: r.allFourSmcTimeIst ?? null };
+  }
+  return { ts: r.allFourTs ?? null, timeIst: r.allFourTimeIst ?? null };
 }
 
 function applyUniversalFilters(rows, sortMode, defaultSideOrder = 1, f = activeFilters()) {
@@ -918,8 +1013,8 @@ function applyUniversalFilters(rows, sortMode, defaultSideOrder = 1, f = activeF
   if (f.pdhl && !f.pdhlPending) {
     list = list.filter((r) => r.pdhlBreakoutTs != null);
   }
-  if (f.ob) {
-    list = list.filter((r) => getDayTopOb(r, f.obMode).ts != null);
+  if (f.ob || ((f.obMode || "smc") === "smc" && f.obClearance)) {
+    list = list.filter((r) => getDayTopOb(r, f).ts != null);
   }
   if (f.orb) {
     list = list.filter((r) => r.orbBreakoutTs != null);
@@ -942,6 +1037,14 @@ function applyUniversalFilters(rows, sortMode, defaultSideOrder = 1, f = activeF
         ? (b.changePct ?? 0) - (a.changePct ?? 0) || a.symbol.localeCompare(b.symbol)
         : (a.changePct ?? 0) - (b.changePct ?? 0) || a.symbol.localeCompare(b.symbol),
     );
+  } else if (sortMode === "maxMovePct") {
+    list.sort((a, b) =>
+      defaultSideOrder >= 0
+        ? (b.maxMovePct ?? -Infinity) - (a.maxMovePct ?? -Infinity) || a.symbol.localeCompare(b.symbol)
+        : (a.maxMovePct ?? Infinity) - (b.maxMovePct ?? Infinity) || a.symbol.localeCompare(b.symbol),
+    );
+  } else if (sortMode === "rank") {
+    list.sort((a, b) => (a.rank ?? 9999) - (b.rank ?? 9999) || a.symbol.localeCompare(b.symbol));
   } else if (sortMode === "pdhl") {
     list.sort(
       (a, b) =>
@@ -952,8 +1055,8 @@ function applyUniversalFilters(rows, sortMode, defaultSideOrder = 1, f = activeF
   } else if (sortMode === "ob") {
     list.sort(
       (a, b) =>
-        (getDayTopOb(a, f.obMode).ts ?? Number.POSITIVE_INFINITY) -
-          (getDayTopOb(b, f.obMode).ts ?? Number.POSITIVE_INFINITY) ||
+        (getDayTopOb(a, f).ts ?? Number.POSITIVE_INFINITY) -
+          (getDayTopOb(b, f).ts ?? Number.POSITIVE_INFINITY) ||
         (a.firstTs ?? 0) - (b.firstTs ?? 0) ||
         a.symbol.localeCompare(b.symbol),
     );
@@ -967,24 +1070,9 @@ function applyUniversalFilters(rows, sortMode, defaultSideOrder = 1, f = activeF
   } else if (sortMode === "all4") {
     list.sort(
       (a, b) =>
-        (getDayTopAll4(a, f.obMode).ts ?? Number.POSITIVE_INFINITY) -
-          (getDayTopAll4(b, f.obMode).ts ?? Number.POSITIVE_INFINITY) ||
+        (getDayTopAll4(a, f).ts ?? Number.POSITIVE_INFINITY) -
+          (getDayTopAll4(b, f).ts ?? Number.POSITIVE_INFINITY) ||
         (a.firstTs ?? 0) - (b.firstTs ?? 0) ||
-        a.symbol.localeCompare(b.symbol),
-    );
-  } else if (sortMode === "sector-pdhl") {
-    const dirSide = defaultSideOrder >= 0 ? "BULL" : "BEAR";
-    list.sort(
-      (a, b) =>
-        compareBySectorStrip(
-          a.sector || sectorOf(a.symbol),
-          b.sector || sectorOf(b.symbol),
-          dirSide,
-          state.sectorStrips,
-        ) ||
-        (defaultSideOrder >= 0
-          ? (b.changePct ?? 0) - (a.changePct ?? 0)
-          : (a.changePct ?? 0) - (b.changePct ?? 0)) ||
         a.symbol.localeCompare(b.symbol),
     );
   } else if (sortMode === "symbol") {
@@ -1004,6 +1092,7 @@ function renderUniversalFilterMenuHtml({ sectors = [], sortMode, sortOptions = [
   const activeCount =
     (f.pdhl ? 1 : 0) +
     (f.ob ? 1 : 0) +
+    ((f.obMode || "smc") === "smc" && f.obClearance ? 1 : 0) +
     (f.orb ? 1 : 0) +
     (f.ema ? 1 : 0) +
     (f.sector !== "all" ? 1 : 0) +
@@ -1037,9 +1126,19 @@ function renderUniversalFilterMenuHtml({ sectors = [], sortMode, sortOptions = [
             <label class="rl-ind-subrow">
               <span>Type</span>
               <select class="rl-select rl-ind-sel" data-uf-key="obMode">
-                <option value="smc" ${f.obMode === "smc" ? "selected" : ""}>SMC OB (10M)</option>
+                <option value="smc" ${f.obMode === "smc" ? "selected" : ""}>SMC OB</option>
                 <option value="engine" ${f.obMode === "engine" ? "selected" : ""}>Engine OB</option>
               </select>
+            </label>
+            <label class="rl-ind-subrow">
+              <span>TF</span>
+              <select class="rl-select rl-ind-sel" data-uf-key="smcObTf" ${(f.obMode || "smc") === "smc" ? "" : "disabled"}>
+                ${[1, 5, 10, 15, 30].map((tf) => `<option value="${tf}" ${Number(f.smcObTf || 10) === tf ? "selected" : ""}>${tf}M</option>`).join("")}
+              </select>
+            </label>
+            <label class="rl-ind-subrow" title="Keep stocks where after an OB candle closes, the next level (PDHL, 30M/1H ORB, Pivot) ahead is at least 1% away">
+              <input type="checkbox" data-uf-key="obClearance" ${f.obClearance ? "checked" : ""} ${(f.obMode || "smc") === "smc" ? "" : "disabled"} />
+              <span>Next Level ≥ 1%</span>
             </label>
           </div>
         </div>
@@ -1128,6 +1227,13 @@ function mergeDayTopRows(byEngine, enginesList, sideKey) {
           prev.orbBreakoutTs != null
             ? Math.max(r.firstTs, prev.pdhlBreakoutTs, prev.smcObTs, prev.orbBreakoutTs)
             : null;
+        const allFourSmcClearedTs =
+          r.firstTs != null &&
+          prev.pdhlBreakoutTs != null &&
+          prev.smcObClearedTs != null &&
+          prev.orbBreakoutTs != null
+            ? Math.max(r.firstTs, prev.pdhlBreakoutTs, prev.smcObClearedTs, prev.orbBreakoutTs)
+            : null;
         bySym.set(r.symbol, {
           ...prev,
           firstTs: r.firstTs,
@@ -1138,6 +1244,8 @@ function mergeDayTopRows(byEngine, enginesList, sideKey) {
           allFourTimeIst: allFourTs != null ? fmtIstAmPmMs(allFourTs) : null,
           allFourSmcTs,
           allFourSmcTimeIst: allFourSmcTs != null ? fmtIstAmPmMs(allFourSmcTs) : null,
+          allFourSmcClearedTs,
+          allFourSmcClearedTimeIst: allFourSmcClearedTs != null ? fmtIstAmPmMs(allFourSmcClearedTs) : null,
         });
       }
     }
@@ -1170,7 +1278,17 @@ function renderDayTopView() {
     const engLabel = engId === "all" ? "All 4 Engines" : ENGINE_LABELS[engId] || engId;
     const sideSortKey = isBull ? "dayTopSortBull" : "dayTopSortBear";
     const sideSort = state[sideSortKey] || sortMode;
-    const rows = applyUniversalFilters(rawRows, sideSort, isBull ? 1 : -1);
+    const tblId = `daytop-${engId}-${side}`;
+    const filteredRows = applyUniversalFilters(rawRows, sideSort, isBull ? 1 : -1);
+    const rows = applyRlTableSort(tblId, filteredRows, {
+      firstTs: (r) => r.firstTs,
+      firstExitTs: (r) => r.firstExitTs,
+      pdhlBreakoutTs: (r) => r.pdhlBreakoutTs,
+      obTs: (r) => getDayTopOb(r, f).ts,
+      orbBreakoutTs: (r) => r.orbBreakoutTs,
+      all4Ts: (r) => getDayTopAll4(r, f).ts,
+      engineCount: (r) => r.engineCount || 1,
+    });
     return `
       <div class="rl-card">
         <div class="rl-card-head ${isBull ? "bull" : "bear"}">
@@ -1184,16 +1302,16 @@ function renderDayTopView() {
           <table class="rl-table">
             <thead>
               <tr>
-                ${showArrival ? "<th>1st Arrival</th>" : ""}
-                ${showExit ? "<th>1st Exit</th>" : ""}
-                ${showPdhl ? "<th>PDHL Breakout</th>" : ""}
-                ${showOb ? "<th>1st OB</th>" : ""}
-                ${showOrb ? "<th>30M/1H ORB</th>" : ""}
-                ${showAll4 ? "<th>All 4 Time</th>" : ""}
+                ${showArrival ? rlTh(tblId, "1st Arrival", "firstTs") : ""}
+                ${showExit ? rlTh(tblId, "1st Exit", "firstExitTs") : ""}
+                ${showPdhl ? rlTh(tblId, "PDHL Breakout", "pdhlBreakoutTs") : ""}
+                ${showOb ? rlTh(tblId, "1st OB", "obTs") : ""}
+                ${showOrb ? rlTh(tblId, "30M/1H ORB", "orbBreakoutTs") : ""}
+                ${showAll4 ? rlTh(tblId, "All 4 Time", "all4Ts") : ""}
                 <th>Symbol</th>
-                <th><button type="button" class="rl-sym-link" data-col-sort="${sideSortKey}:sector-pdhl:all4" style="color:#fff" title="Sort by Sector 15M PDHL">Sector ${sideSort === "sector-pdhl" ? "▼" : "⇅"}</button></th>
+                <th>Sector</th>
                 <th>Daily EMA</th>
-                <th>Engines</th>
+                ${rlTh(tblId, "Engines", "engineCount")}
               </tr>
             </thead>
             <tbody>
@@ -1212,14 +1330,21 @@ function renderDayTopView() {
                           : f.pdhlPending
                             ? `<span class="rl-muted" title="${lvlTitle}">⏳ Pending</span>`
                             : `<span class="rl-muted" title="${lvlTitle}">—</span>`;
-                        const obInfo = getDayTopOb(r, obMode);
+                        const obTfLabel = Number(f.smcObTf || 10);
+                        const obInfo = getDayTopOb(r, f);
+                        const clearanceNote =
+                          obMode === "smc" && f.obClearance
+                            ? obInfo.nextLabel != null && obInfo.nextPct != null
+                              ? ` · Next ${obInfo.nextLabel} ${obInfo.nextPct}% away`
+                              : " · Open sky (≥1%)"
+                            : "";
                         const obCell = obInfo.timeIst
-                          ? `<span title="${obMode === "smc" ? `First 10M ${isBull ? "bullish" : "bearish"} SMC OB confirmed` : `First ${isBull ? "bullish" : "bearish"} Engine OB confirmed`}"><b>${obInfo.timeIst}</b></span>`
-                          : `<span class="rl-muted" title="No ${isBull ? "bullish" : "bearish"} ${obMode === "smc" ? "10M SMC OB" : "Engine OB"} confirmed">—</span>`;
+                          ? `<span title="${obMode === "smc" ? `First ${obTfLabel}M ${isBull ? "bullish" : "bearish"} SMC OB${f.obClearance ? " (≥1% room)" : ""} confirmed${clearanceNote}` : `First ${isBull ? "bullish" : "bearish"} Engine OB confirmed`}"><b>${obInfo.timeIst}</b></span>`
+                          : `<span class="rl-muted" title="No ${isBull ? "bullish" : "bearish"} ${obMode === "smc" ? `${obTfLabel}M SMC OB${f.obClearance ? " with ≥1% room" : ""}` : "Engine OB"} confirmed">—</span>`;
                         const orbCell = r.orbBreakoutTimeIst
                           ? `<span title="5m close beyond 1st 30M or 1H ORB ≤ 1:00 PM"><b>${r.orbBreakoutTimeIst}</b></span>`
                           : `<span class="rl-muted">—</span>`;
-                        const all4Info = getDayTopAll4(r, obMode);
+                        const all4Info = getDayTopAll4(r, f);
                         const all4Cell = all4Info.timeIst
                           ? `<span class="${isBull ? "rl-pos" : "rl-neg"}" title="All 4 conditions satisfied (Arrival + PDHL + ${obMode === "smc" ? "SMC OB" : "Engine OB"} + ORB)"><b>${all4Info.timeIst}</b></span>`
                           : `<span class="rl-muted">—</span>`;
@@ -1282,7 +1407,6 @@ function renderDayTopView() {
             ["pdhl", "PDHL Breakout Time"],
             ["ob", "1st OB Time"],
             ["orb", "30M/1H ORB Time"],
-            ["sector-pdhl", "Sector (15M PDHL)"],
           ],
         })}
         ${d ? `<span class="rl-muted" style="font-size:12px">Scanned ${d.totalMinutes} 1m snapshots on ${fmtDisplayDate(d.date)}</span>` : ""}
@@ -1331,7 +1455,16 @@ function renderGainersLosersView() {
     const isBull = side === "BULL";
     const sideSortKey = isBull ? "gainersSortBull" : "gainersSortBear";
     const sideSort = state[sideSortKey] || sortMode;
-    const rows = applyUniversalFilters(rawRows, sideSort, isBull ? 1 : -1);
+    const tblId = `gainers-${side}`;
+    const filteredRows = applyUniversalFilters(rawRows, sideSort, isBull ? 1 : -1);
+    const rows = applyRlTableSort(tblId, filteredRows, {
+      changePct: (r) => r.changePct,
+      maxMovePct: (r) => r.maxMovePct,
+      pdhlBreakoutTs: (r) => r.pdhlBreakoutTs,
+      obTs: (r) => getDayTopOb(r, f).ts,
+      orbBreakoutTs: (r) => r.orbBreakoutTs,
+      all4Ts: (r) => getDayTopAll4(r, f).ts,
+    });
     return `
       <div class="rl-card">
         <div class="rl-card-head ${isBull ? "bull" : "bear"}">
@@ -1347,9 +1480,10 @@ function renderGainersLosersView() {
               <tr>
                 <th>#</th>
                 <th>Symbol</th>
-                <th><button type="button" class="rl-sym-link" data-col-sort="${sideSortKey}:sector-pdhl:change" style="color:#fff" title="Sort by Sector 15M PDHL">Sector ${sideSort === "sector-pdhl" ? "▼" : "⇅"}</button></th>
-                <th><button type="button" class="rl-sym-link" data-col-sort="${sideSortKey}:change:change" style="color:#fff" title="Sort by % Change">% Chg ${sideSort === "change" ? "▼" : "⇅"}</button></th>
-                ${isDet ? "<th>PDHL</th><th>OB</th><th>ORB</th><th>All 4</th>" : ""}
+                <th>Sector</th>
+                ${rlTh(tblId, "% Chg", "changePct")}
+                ${rlTh(tblId, "Max Move", "maxMovePct", "Intraday peak excursion % vs prev close")}
+                ${isDet ? `${rlTh(tblId, "PDHL", "pdhlBreakoutTs")}${rlTh(tblId, "OB", "obTs")}${rlTh(tblId, "ORB", "orbBreakoutTs")}${rlTh(tblId, "All 4", "all4Ts")}` : ""}
               </tr>
             </thead>
             <tbody>
@@ -1357,15 +1491,17 @@ function renderGainersLosersView() {
                 rows.length
                   ? rows
                       .map((r, i) => {
-                        const obInfo = getDayTopOb(r, obMode);
-                        const all4Info = getDayTopAll4(r, obMode);
+                        const obInfo = getDayTopOb(r, f);
+                        const all4Info = getDayTopAll4(r, f);
                         const chgCls = r.changePct >= 0 ? "rl-pos" : "rl-neg";
+                        const maxMvCls = r.maxMovePct == null ? "rl-muted" : r.maxMovePct > 0 ? "rl-pos" : r.maxMovePct < 0 ? "rl-neg" : "rl-muted";
                         return `
                   <tr>
                     <td class="rl-muted">${i + 1}</td>
                     <td><button class="rl-sym-link" data-sym="${r.symbol}" data-all4-ts="${all4Info.ts ?? ""}" data-side="${r.side}">${r.symbol}</button></td>
                     ${sectorCell(r.symbol)}
                     <td class="${chgCls}"><b>${r.changePct >= 0 ? "+" : ""}${r.changePct.toFixed(2)}%</b></td>
+                    <td class="${maxMvCls}">${r.maxMovePct != null ? `<b>${formatSignedPctText(r.maxMovePct)}</b>` : "—"}</td>
                     ${
                       isDet
                         ? `<td>${r.pdhlBreakoutTimeIst ? `<b>${r.pdhlBreakoutTimeIst}</b>` : '<span class="rl-muted">—</span>'}</td>
@@ -1377,7 +1513,7 @@ function renderGainersLosersView() {
                   </tr>`;
                       })
                       .join("")
-                  : `<tr><td colspan="${isDet ? 8 : 4}" class="rl-empty">No ${isBull ? "gainers" : "losers"} matching filters on ${d?.date ? fmtDisplayDate(d.date) : "—"}.</td></tr>`
+                  : `<tr><td colspan="${isDet ? 9 : 5}" class="rl-empty">No ${isBull ? "gainers" : "losers"} matching filters on ${d?.date ? fmtDisplayDate(d.date) : "—"}.</td></tr>`
               }
             </tbody>
           </table>
@@ -1398,7 +1534,7 @@ function renderGainersLosersView() {
           sortKey: "gainersSort",
           sortOptions: [
             ["change", "% Change"],
-            ["sector-pdhl", "Sector (15M PDHL)"],
+            ["maxMovePct", "Max Move"],
             ["all4", "All 4 Time"],
             ["pdhl", "PDHL Breakout Time"],
             ["ob", "OB Time"],
@@ -1662,6 +1798,22 @@ function render() {
         state.activeTab === "board" && state.checkpoints.length
           ? `
         <div class="rl-scrubber">
+          ${renderUniversalFilterMenuHtml({
+            sectors: [...new Set(Object.values(state.sectorBySymbol || {}).filter(Boolean))].sort(),
+            sortMode: state.boardSort || "rank",
+            sortKey: "boardSort",
+            sortOptions: [
+              ["rank", "Engine Rank"],
+              ["change", "% Change"],
+              ["maxMovePct", "Max Move"],
+              ["all4", "All 4 Time"],
+              ["pdhl", "PDHL Breakout Time"],
+              ["ob", "OB Time"],
+              ["orb", "30M/1H ORB Time"],
+              ["symbol", "Symbol (A-Z)"],
+            ],
+            f: state.boardFilters,
+          })}
           <button id="rl-first" class="rl-btn">⏮</button>
           <button id="rl-prev" class="rl-btn">◀</button>
           <button id="rl-play" class="rl-btn primary">${state.playing ? "⏸ Pause" : "▶ Play"}</button>
@@ -1717,6 +1869,30 @@ function render() {
                         : ""
                     }
                     <span><b>${state.popupSummary.symbol}</b></span>
+                    <span id="rl-popup-sector-badge">${(() => {
+                      const popItem = state.popupQueue[state.popupIndex] || {};
+                      const isSecPop = popItem.kind === "sector";
+                      const popSym = state.popupSummary.symbol;
+                      const popSec = isSecPop
+                        ? (popItem.sector || popSym)
+                        : (state.sectorBySymbol?.[popSym] || state.popupSummary.sector || "");
+                      const popDate = state.popupSummary.date || state.selectedDate || "";
+                      return renderSectorRankBadgeHtml({
+                        symbol: isSecPop ? "" : popSym,
+                        sector: popSec,
+                        date: popDate,
+                        onReady: () => {
+                          const el = document.getElementById("rl-popup-sector-badge");
+                          if (el && state.popupSummary?.symbol === popSym) {
+                            el.innerHTML = renderSectorRankBadgeHtml({
+                              symbol: isSecPop ? "" : popSym,
+                              sector: popSec,
+                              date: popDate,
+                            });
+                          }
+                        },
+                      });
+                    })()}</span>
                     ${(() => {
                       const prefs = getChartPrefs();
                       return `${[1, 5, 10, 15, 30]
@@ -2040,24 +2216,41 @@ function bindEvents(root) {
     state.filterMenuOpen = filterMenu.open;
   });
   filterMenu?.querySelectorAll("[data-filter-preset]").forEach((btn) =>
-    btn.addEventListener("click", () => {
-      const targetKey = state.activeTab === "gainers" ? "gainersFilters" : "dayTopFilters";
+    btn.addEventListener("click", async () => {
+      const targetKey =
+        state.activeTab === "board"
+          ? "boardFilters"
+          : state.activeTab === "gainers"
+            ? "gainersFilters"
+            : "dayTopFilters";
       const preset = btn.dataset.filterPreset;
+      const prevTf = Number(state[targetKey]?.smcObTf || 10);
       if (preset === "all4") {
-        state[targetKey] = { ...state[targetKey], pdhl: true, pdhlPending: false, ob: true, orb: true };
+        state[targetKey] = { ...state[targetKey], pdhl: true, pdhlPending: false, ob: true, orb: true, ema: true, emaAlign: "yes" };
       } else {
-        state[targetKey] = { ...state[targetKey], pdhl: false, pdhlPending: false, ob: false, orb: false, ema: false, sector: "all", search: "" };
+        state[targetKey] = { ...state[targetKey], pdhl: false, pdhlPending: false, ob: false, smcObTf: 10, obClearance: false, orb: false, ema: false, sector: "all", search: "" };
       }
       state.filterMenuOpen = true;
+      if (preset !== "all4" && prevTf !== 10) {
+        await loadCurrentViewData();
+      }
       render();
     }),
   );
   filterMenu?.querySelectorAll("[data-uf-key]").forEach((el) =>
-    el.addEventListener("change", () => {
+    el.addEventListener("change", async () => {
       const target = activeFilters();
       const key = el.dataset.ufKey;
-      target[key] = el.type === "checkbox" ? Boolean(el.checked) : el.value;
+      target[key] =
+        el.type === "checkbox"
+          ? Boolean(el.checked)
+          : key === "smcObTf"
+            ? Math.max(1, Math.min(60, Number(el.value) || 10))
+            : el.value;
       state.filterMenuOpen = true;
+      if (key === "smcObTf") {
+        await loadCurrentViewData();
+      }
       render();
     }),
   );
@@ -2075,6 +2268,7 @@ function bindEvents(root) {
     sel.addEventListener("change", () => {
       const k = sel.dataset.ufSort;
       state[k] = sel.value;
+      state.colSorts = {};
       if (k === "dayTopSort") {
         state.dayTopSortBull = sel.value;
         state.dayTopSortBear = sel.value;
@@ -2083,6 +2277,16 @@ function bindEvents(root) {
         state.gainersSortBear = sel.value;
       }
       state.filterMenuOpen = true;
+      render();
+    }),
+  );
+  root.querySelectorAll("[data-rl-col-sort]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const [tblId, colKey] = btn.dataset.rlColSort.split("|");
+      if (!state.colSorts[tblId]) {
+        state.colSorts[tblId] = { sortKey: null, sortDir: "desc" };
+      }
+      toggleColumnSort(state.colSorts[tblId], colKey);
       render();
     }),
   );
@@ -2295,6 +2499,7 @@ function bindEvents(root) {
       showLevels: prefs.showSR,
       showOrb: prefs.showORB,
       showPivots: prefs.showPivots,
+      showEma: prefs.showEma,
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
       volMode: prefs.volMode,
     });
@@ -2338,6 +2543,7 @@ function bindEvents(root) {
       showLevels: prefs.showSR,
       showOrb: prefs.showORB,
       showPivots: prefs.showPivots,
+      showEma: prefs.showEma,
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
       volMode: prefs.volMode,
     });

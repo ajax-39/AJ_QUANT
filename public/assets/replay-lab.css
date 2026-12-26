@@ -346,24 +346,6 @@ body[data-view="alerts"] .workspace-toolbar {
   color: #ffffff;
 }
 
-.sec-pdhl-strip {
-  display: inline-flex;
-  align-items: center;
-  gap: 1.5px;
-  margin-left: 6px;
-  vertical-align: middle;
-}
-.sec-pdhl-box {
-  display: inline-block;
-  width: 3.5px;
-  height: 10px;
-  border-radius: 1px;
-}
-.sec-pdhl-box.is-g { background: #00df98; }
-.sec-pdhl-box.is-r { background: #ff456a; }
-.sec-pdhl-box.is-n { background: #64748b; }
-.sec-pdhl-box.is-e { background: transparent; border: 1px solid rgba(255, 255, 255, 0.25); box-sizing: border-box; }
-
 .rl-delta-up {
   color: #4ade80;
   font-size: 11px;

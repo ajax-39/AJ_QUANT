@@ -1,5 +1,6 @@
 import { createStockChart } from "./chart-loader.js";
 import { getChartPrefs, setChartPrefs, renderIndicatorMenuHtml, bindIndicatorMenu, formatHoverOhlc } from "./chart-prefs.js";
+import { renderSectorRankBadgeHtml } from "./universal-table-filter.js";
 
 const modalState = {
   date: "",
@@ -76,6 +77,29 @@ function renderModal() {
   const item = modalState.queue[modalState.index] || {};
   const prefs = getChartPrefs();
   const titleSym = sum?.symbol || item.sym || "—";
+  const isSectorItem = item.kind === "sector";
+  const badgeDate = sum?.date || modalState.date || "";
+  const badgeSector = isSectorItem ? (item.sector || titleSym) : (sum?.sector || "");
+  const badgeSym = isSectorItem ? "" : titleSym;
+  const sectorBadgeHtml = renderSectorRankBadgeHtml({
+    symbol: badgeSym,
+    sector: badgeSector,
+    date: badgeDate,
+    onReady: () => {
+      const el = document.getElementById("rl-home-sector-badge");
+      if (el && modalState.backdrop) {
+        const curItem = modalState.queue[modalState.index] || {};
+        const curSum = modalState.summary;
+        const curIsSector = curItem.kind === "sector";
+        const curSym = curSum?.symbol || curItem.sym || "";
+        el.innerHTML = renderSectorRankBadgeHtml({
+          symbol: curIsSector ? "" : curSym,
+          sector: curIsSector ? (curItem.sector || curSym) : (curSum?.sector || ""),
+          date: curSum?.date || modalState.date || "",
+        });
+      }
+    },
+  });
 
   modalState.chart?.remove();
   modalState.chart = null;
@@ -92,6 +116,7 @@ function renderModal() {
               : ""
           }
           <span><b>${titleSym}</b></span>
+          <span id="rl-home-sector-badge">${sectorBadgeHtml}</span>
           ${[1, 5, 10, 15, 30]
             .map(
               (tf) =>
@@ -165,6 +190,7 @@ function renderModal() {
       showLevels: prefs.showSR,
       showOrb: prefs.showORB,
       showPivots: prefs.showPivots,
+      showEma: prefs.showEma,
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
       volMode: prefs.volMode,
     });

@@ -12,6 +12,30 @@ function round(val, digits = 2) {
   return Math.round(Number(val) * f) / f;
 }
 
+/**
+ * Compute Option A intraday Max Move % vs prevClose across bars up to cutoffMs.
+ */
+export function computeIntradayMaxMovePct(bars, prevClose, cutoffMs = null) {
+  if (!Array.isArray(bars) || !bars.length || !(prevClose > 0)) return null;
+  let dayHigh = -Infinity;
+  let dayLow = Infinity;
+  for (const b of bars) {
+    const t = Number(b.time ?? b.ts);
+    if (cutoffMs != null && Number.isFinite(t) && t > cutoffMs) continue;
+    const c = Number(b.close ?? b.c);
+    const h = Number(b.high ?? b.h ?? c);
+    const l = Number(b.low ?? b.l ?? c);
+    if (Number.isFinite(h) && h > dayHigh) dayHigh = h;
+    if (Number.isFinite(l) && l < dayLow) dayLow = l;
+  }
+  const up = dayHigh > 0 && Number.isFinite(dayHigh) ? ((dayHigh - prevClose) / prevClose) * 100 : null;
+  const down = dayLow > 0 && Number.isFinite(dayLow) ? ((dayLow - prevClose) / prevClose) * 100 : null;
+  if (up == null && down == null) return null;
+  if (up == null) return round(down, 2);
+  if (down == null) return round(up, 2);
+  return round(Math.abs(up) >= Math.abs(down) ? up : down, 2);
+}
+
 function buildTimelineSlots(snaps, stepMinutes = 1) {
   if (!Array.isArray(snaps) || !snaps.length) return [];
   const stepMs = (Number(stepMinutes) > 1 ? Number(stepMinutes) : 1) * 60000;
@@ -1151,7 +1175,8 @@ export class SnapshotAnalyzer {
     return out;
   }
 
-  _computeSmcObBreakouts(dailyLevelsBySymbol, marketBarsBySymbol) {
+  _computeSmcObBreakouts(dailyLevelsBySymbol, marketBarsBySymbol, smcObTf = 10) {
+    const tfMinutes = Math.max(1, Math.min(60, Number(smcObTf) || 10));
     const out = new Map();
     if (!marketBarsBySymbol) return out;
     for (const [sym, mBars] of marketBarsBySymbol.entries()) {
@@ -1159,17 +1184,27 @@ export class SnapshotAnalyzer {
       const lvl = dailyLevelsBySymbol?.get?.(sym);
       const hits = detectSmcObHits({
         bars1m: mBars,
-        tfMinutes: 10,
+        tfMinutes,
         pdh: lvl?.pdh ?? null,
         pdl: lvl?.pdl ?? null,
         pdc: lvl?.pdc ?? null,
         side: "both",
       });
-      const firstBull = hits.find((h) => h.side === "BULL") || null;
-      const firstBear = hits.find((h) => h.side === "BEAR") || null;
+      const bullHits = hits.filter((h) => h.side === "BULL");
+      const bearHits = hits.filter((h) => h.side === "BEAR");
+      const firstBull = bullHits[0] || null;
+      const clearedBull = bullHits.find((h) => h.cleared1Pct) || null;
+      const firstBear = bearHits[0] || null;
+      const clearedBear = bearHits.find((h) => h.cleared1Pct) || null;
       out.set(sym, {
         bullTs: firstBull ? firstBull.closeTime : null,
+        bullClearedTs: clearedBull ? clearedBull.closeTime : null,
+        bullNextLevelPct: clearedBull?.nextLevelDistPct ?? firstBull?.nextLevelDistPct ?? null,
+        bullNextLevelLabel: clearedBull?.nextLevelLabel ?? firstBull?.nextLevelLabel ?? null,
         bearTs: firstBear ? firstBear.closeTime : null,
+        bearClearedTs: clearedBear ? clearedBear.closeTime : null,
+        bearNextLevelPct: clearedBear?.nextLevelDistPct ?? firstBear?.nextLevelDistPct ?? null,
+        bearNextLevelLabel: clearedBear?.nextLevelLabel ?? firstBear?.nextLevelLabel ?? null,
       });
     }
     return out;
@@ -1182,6 +1217,8 @@ export class SnapshotAnalyzer {
     dailyLevelsBySymbol = null,
     marketBarsBySymbol = null,
     obTimesBySymbol = null,
+    smcObBySymbol: precomputedSmcObBySymbol = null,
+    smcObTf = 10,
   } = {}) {
     const dateData = this.recorder.loadDate(date);
     const engineList = engine === "all" ? ENGINES : [engine];
@@ -1189,7 +1226,9 @@ export class SnapshotAnalyzer {
     const pdhlBySymbol = this._computePdhlBreakouts(dailyLevelsBySymbol, marketBarsBySymbol);
     const orbBySymbol = this._computeOrbBreakouts(marketBarsBySymbol);
     const dailyEmaBySymbol = this._computeDailyEmas(dailyLevelsBySymbol, marketBarsBySymbol);
-    const smcObBySymbol = this._computeSmcObBreakouts(dailyLevelsBySymbol, marketBarsBySymbol);
+    const smcObBySymbol =
+      precomputedSmcObBySymbol ||
+      this._computeSmcObBreakouts(dailyLevelsBySymbol, marketBarsBySymbol, smcObTf);
 
     // Precompute which engines had each (side, symbol) in Top-N for cross-engine badge context,
     // plus the combined minute timeline to know when a symbol exits all 4 engines.
@@ -1253,6 +1292,9 @@ export class SnapshotAnalyzer {
             const obTimes = obTimesBySymbol?.get(st.symbol);
             const smcOb = smcObBySymbol.get(st.symbol);
             const smcObTs = side === "BULL" ? (smcOb?.bullTs ?? null) : (smcOb?.bearTs ?? null);
+            const smcObClearedTs = side === "BULL" ? (smcOb?.bullClearedTs ?? null) : (smcOb?.bearClearedTs ?? null);
+            const smcObNextLevelPct = side === "BULL" ? (smcOb?.bullNextLevelPct ?? null) : (smcOb?.bearNextLevelPct ?? null);
+            const smcObNextLevelLabel = side === "BULL" ? (smcOb?.bullNextLevelLabel ?? null) : (smcOb?.bearNextLevelLabel ?? null);
             const dailyEma = dailyEmaBySymbol.get(st.symbol);
             const dailyEmaBias = dailyEma?.bias ?? null;
             const dailyEmaAligned = dailyEmaBias ? dailyEmaBias === side : null;
@@ -1281,6 +1323,10 @@ export class SnapshotAnalyzer {
               firstObTimeIst: firstObTs != null ? formatIstAmPm(firstObTs) : null,
               smcObTs,
               smcObTimeIst: smcObTs != null ? formatIstAmPm(smcObTs) : null,
+              smcObClearedTs,
+              smcObClearedTimeIst: smcObClearedTs != null ? formatIstAmPm(smcObClearedTs) : null,
+              smcObNextLevelPct,
+              smcObNextLevelLabel,
               orbBreakoutTs,
               orbBreakoutTimeIst,
               dailyEma9: dailyEma?.ema9 ?? null,
@@ -1323,6 +1369,13 @@ export class SnapshotAnalyzer {
             rest.orbBreakoutTs != null
               ? Math.max(rest.firstTs, rest.pdhlBreakoutTs, rest.smcObTs, rest.orbBreakoutTs)
               : null;
+          const allFourSmcClearedTs =
+            rest.firstTs != null &&
+            rest.pdhlBreakoutTs != null &&
+            rest.smcObClearedTs != null &&
+            rest.orbBreakoutTs != null
+              ? Math.max(rest.firstTs, rest.pdhlBreakoutTs, rest.smcObClearedTs, rest.orbBreakoutTs)
+              : null;
           const allExitSnap = allExitByKey.get(`${rest.side}|${rest.symbol}`) || null;
           return {
             ...rest,
@@ -1335,6 +1388,8 @@ export class SnapshotAnalyzer {
             allFourTimeIst: allFourTs != null ? formatIstAmPm(allFourTs) : null,
             allFourSmcTs,
             allFourSmcTimeIst: allFourSmcTs != null ? formatIstAmPm(allFourSmcTs) : null,
+            allFourSmcClearedTs,
+            allFourSmcClearedTimeIst: allFourSmcClearedTs != null ? formatIstAmPm(allFourSmcClearedTs) : null,
           };
         })
         .sort(
@@ -1367,12 +1422,16 @@ export class SnapshotAnalyzer {
     dailyLevelsBySymbol = null,
     marketBarsBySymbol = null,
     obTimesBySymbol = null,
+    smcObBySymbol: precomputedSmcObBySymbol = null,
+    smcObTf = 10,
   } = {}) {
     const stocks = Array.isArray(targetSnap?.stocks) ? targetSnap.stocks : [];
     const pdhlBySymbol = this._computePdhlBreakouts(dailyLevelsBySymbol, marketBarsBySymbol);
     const orbBySymbol = this._computeOrbBreakouts(marketBarsBySymbol);
     const dailyEmaBySymbol = this._computeDailyEmas(dailyLevelsBySymbol, marketBarsBySymbol);
-    const smcObBySymbol = this._computeSmcObBreakouts(dailyLevelsBySymbol, marketBarsBySymbol);
+    const smcObBySymbol =
+      precomputedSmcObBySymbol ||
+      this._computeSmcObBreakouts(dailyLevelsBySymbol, marketBarsBySymbol, smcObTf);
 
     const rows = [];
     for (const s of stocks) {
@@ -1384,6 +1443,7 @@ export class SnapshotAnalyzer {
       if (!(close > 0) || !(prevClose > 0)) continue;
 
       const changePct = round(((close - prevClose) / prevClose) * 100, 2);
+      const maxMovePct = computeIntradayMaxMovePct(bars, prevClose);
       const side = changePct >= 0 ? "BULL" : "BEAR";
       const pdhl = pdhlBySymbol.get(sym);
       const orb = orbBySymbol.get(sym);
@@ -1396,6 +1456,9 @@ export class SnapshotAnalyzer {
       const rawObTs = side === "BULL" ? (obTimes?.bullObTs ?? null) : (obTimes?.bearObTs ?? null);
       const firstObTs = rawObTs != null && minuteOfDay(rawObTs) <= PDHL_CUTOFF_MINUTE ? rawObTs : null;
       const smcObTs = side === "BULL" ? (smcOb?.bullTs ?? null) : (smcOb?.bearTs ?? null);
+      const smcObClearedTs = side === "BULL" ? (smcOb?.bullClearedTs ?? null) : (smcOb?.bearClearedTs ?? null);
+      const smcObNextLevelPct = side === "BULL" ? (smcOb?.bullNextLevelPct ?? null) : (smcOb?.bearNextLevelPct ?? null);
+      const smcObNextLevelLabel = side === "BULL" ? (smcOb?.bullNextLevelLabel ?? null) : (smcOb?.bearNextLevelLabel ?? null);
       const orbBreakoutTs = side === "BULL" ? (orb?.orbBullTs ?? null) : (orb?.orbBearTs ?? null);
       const orbBreakoutTimeIst = side === "BULL" ? (orb?.orbBullTimeIst ?? null) : (orb?.orbBearTimeIst ?? null);
 
@@ -1407,6 +1470,10 @@ export class SnapshotAnalyzer {
         pdhlBreakoutTs != null && smcObTs != null && orbBreakoutTs != null
           ? Math.max(pdhlBreakoutTs, smcObTs, orbBreakoutTs)
           : null;
+      const allFourSmcClearedTs =
+        pdhlBreakoutTs != null && smcObClearedTs != null && orbBreakoutTs != null
+          ? Math.max(pdhlBreakoutTs, smcObClearedTs, orbBreakoutTs)
+          : null;
       const dailyEmaBias = dailyEma?.bias ?? null;
 
       rows.push({
@@ -1416,6 +1483,7 @@ export class SnapshotAnalyzer {
         close: round(close, 2),
         previousClose: round(prevClose, 2),
         changePct,
+        maxMovePct,
         pdh: pdhl?.pdh ?? null,
         pdl: pdhl?.pdl ?? null,
         pdhlBreakoutTs,
@@ -1424,12 +1492,18 @@ export class SnapshotAnalyzer {
         firstObTimeIst: firstObTs != null ? formatIstAmPm(firstObTs) : null,
         smcObTs,
         smcObTimeIst: smcObTs != null ? formatIstAmPm(smcObTs) : null,
+        smcObClearedTs,
+        smcObClearedTimeIst: smcObClearedTs != null ? formatIstAmPm(smcObClearedTs) : null,
+        smcObNextLevelPct,
+        smcObNextLevelLabel,
         orbBreakoutTs,
         orbBreakoutTimeIst,
         allFourTs,
         allFourTimeIst: allFourTs != null ? formatIstAmPm(allFourTs) : null,
         allFourSmcTs,
         allFourSmcTimeIst: allFourSmcTs != null ? formatIstAmPm(allFourSmcTs) : null,
+        allFourSmcClearedTs,
+        allFourSmcClearedTimeIst: allFourSmcClearedTs != null ? formatIstAmPm(allFourSmcClearedTs) : null,
         dailyEma9: dailyEma?.ema9 ?? null,
         dailyEma20: dailyEma?.ema20 ?? null,
         dailyEmaBias,
@@ -1445,5 +1519,92 @@ export class SnapshotAnalyzer {
       .sort((a, b) => a.changePct - b.changePct || a.symbol.localeCompare(b.symbol));
 
     return { date, total: rows.length, gainers, losers };
+  }
+
+  /**
+   * Enrich Replay Board / Cross-Engine / RapidMover rows with intraday maxMovePct and universal filter signals.
+   */
+  enrichRowsWithSignals(
+    rows,
+    {
+      cutoffMs = null,
+      prevCloseBySymbol = null,
+      dailyLevelsBySymbol = null,
+      marketBarsBySymbol = null,
+      obTimesBySymbol = null,
+      smcObTf = 10,
+      precomputedSignals = null,
+    } = {},
+  ) {
+    if (!Array.isArray(rows) || !rows.length) return rows || [];
+    const sig = precomputedSignals || {
+      pdhlBySymbol: this._computePdhlBreakouts(dailyLevelsBySymbol, marketBarsBySymbol),
+      orbBySymbol: this._computeOrbBreakouts(marketBarsBySymbol),
+      dailyEmaBySymbol: this._computeDailyEmas(dailyLevelsBySymbol, marketBarsBySymbol),
+      smcObBySymbol: this._computeSmcObBreakouts(dailyLevelsBySymbol, marketBarsBySymbol, smcObTf),
+    };
+
+    const atOrBefore = (ts) => ts != null && (cutoffMs == null || ts <= cutoffMs);
+
+    return rows.map((r) => {
+      const sym = String(r.symbol || "").toUpperCase();
+      const side = r.side || ((r.changePct ?? 0) >= 0 ? "BULL" : "BEAR");
+      const mBars = marketBarsBySymbol?.get(sym);
+      const prevClose = prevCloseBySymbol?.get(sym) ?? r.previousClose ?? mBars?.[0]?.open ?? null;
+      const maxMovePct = r.maxMovePct ?? computeIntradayMaxMovePct(mBars, prevClose, cutoffMs);
+
+      const pdhl = sig.pdhlBySymbol?.get(sym);
+      const orb = sig.orbBySymbol?.get(sym);
+      const obTimes = obTimesBySymbol?.get(sym);
+      const smcOb = sig.smcObBySymbol?.get(sym);
+      const dailyEma = sig.dailyEmaBySymbol?.get(sym);
+
+      const rawPdhlTs = side === "BULL" ? (pdhl?.pdhBreakoutTs ?? null) : (pdhl?.pdlBreakoutTs ?? null);
+      const pdhlBreakoutTs = atOrBefore(rawPdhlTs) ? rawPdhlTs : null;
+      const pdhlBreakoutTimeIst = pdhlBreakoutTs != null
+        ? (side === "BULL" ? pdhl?.pdhBreakoutTimeIst : pdhl?.pdlBreakoutTimeIst)
+        : null;
+
+      const rawObTs = side === "BULL" ? (obTimes?.bullObTs ?? null) : (obTimes?.bearObTs ?? null);
+      const firstObTs = rawObTs != null && minuteOfDay(rawObTs) <= PDHL_CUTOFF_MINUTE && atOrBefore(rawObTs) ? rawObTs : null;
+      const rawSmcTs = side === "BULL" ? (smcOb?.bullTs ?? null) : (smcOb?.bearTs ?? null);
+      const smcObTs = atOrBefore(rawSmcTs) ? rawSmcTs : null;
+      const rawSmcClearedTs = side === "BULL" ? (smcOb?.bullClearedTs ?? null) : (smcOb?.bearClearedTs ?? null);
+      const smcObClearedTs = atOrBefore(rawSmcClearedTs) ? rawSmcClearedTs : null;
+      const smcObNextLevelPct =
+        smcObClearedTs != null
+          ? (side === "BULL" ? (smcOb?.bullNextLevelPct ?? null) : (smcOb?.bearNextLevelPct ?? null))
+          : null;
+      const smcObNextLevelLabel =
+        smcObClearedTs != null
+          ? (side === "BULL" ? (smcOb?.bullNextLevelLabel ?? null) : (smcOb?.bearNextLevelLabel ?? null))
+          : null;
+      const rawOrbTs = side === "BULL" ? (orb?.orbBullTs ?? null) : (orb?.orbBearTs ?? null);
+      const orbBreakoutTs = atOrBefore(rawOrbTs) ? rawOrbTs : null;
+      const orbBreakoutTimeIst = orbBreakoutTs != null
+        ? (side === "BULL" ? orb?.orbBullTimeIst : orb?.orbBearTimeIst)
+        : null;
+
+      const dailyEmaBias = dailyEma?.bias ?? null;
+      return {
+        ...r,
+        sector: r.sector || getSectorForSymbol(sym) || "",
+        maxMovePct,
+        pdhlBreakoutTs: r.pdhlBreakoutTs ?? pdhlBreakoutTs,
+        pdhlBreakoutTimeIst: r.pdhlBreakoutTimeIst ?? pdhlBreakoutTimeIst,
+        firstObTs: r.firstObTs ?? firstObTs,
+        firstObTimeIst: r.firstObTimeIst ?? (firstObTs != null ? formatIstAmPm(firstObTs) : null),
+        smcObTs: r.smcObTs ?? smcObTs,
+        smcObTimeIst: r.smcObTimeIst ?? (smcObTs != null ? formatIstAmPm(smcObTs) : null),
+        smcObClearedTs: r.smcObClearedTs ?? smcObClearedTs,
+        smcObClearedTimeIst: r.smcObClearedTimeIst ?? (smcObClearedTs != null ? formatIstAmPm(smcObClearedTs) : null),
+        smcObNextLevelPct: r.smcObNextLevelPct ?? smcObNextLevelPct,
+        smcObNextLevelLabel: r.smcObNextLevelLabel ?? smcObNextLevelLabel,
+        orbBreakoutTs: r.orbBreakoutTs ?? orbBreakoutTs,
+        orbBreakoutTimeIst: r.orbBreakoutTimeIst ?? orbBreakoutTimeIst,
+        dailyEmaBias: r.dailyEmaBias ?? dailyEmaBias,
+        dailyEmaAligned: r.dailyEmaAligned ?? (dailyEmaBias ? dailyEmaBias === side : null),
+      };
+    });
   }
 }

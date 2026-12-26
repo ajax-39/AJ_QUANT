@@ -66,7 +66,7 @@ function touchesAnyLevel(lo, hi, levels) {
 }
 
 /**
- * Detects 10M / 15M SMC OB breakout candles matching AJAX_Engine_Filter.pine.
+ * Detects SMC OB breakout candles on any timeframe matching AJAX_Engine_Filter.pine.
  */
 export function detectSmcObHits({
   bars1m,
@@ -77,7 +77,7 @@ export function detectSmcObHits({
   pdc = null,
   side = "both",
 } = {}) {
-  if (tfMinutes !== 10 && tfMinutes !== 15) return [];
+  const resolvedTfMinutes = Math.max(1, Number(tfMinutes) || 10);
   if (!Array.isArray(bars1m) || !bars1m.length) return [];
 
   let h30 = null;
@@ -96,10 +96,11 @@ export function detectSmcObHits({
     }
   }
 
-  const bars = Array.isArray(tfBars) && tfBars.length ? tfBars : aggregateSessionBars(bars1m, tfMinutes);
-  const pivots = computeTraditionalPivots(pdh, pdl, pdc);
+  const bars = Array.isArray(tfBars) && tfBars.length ? tfBars : aggregateSessionBars(bars1m, resolvedTfMinutes);
+  const pivotLevels = computeTraditionalPivotLevels(pdh, pdl, pdc, "both");
+  const pivots = pivotLevels.slice(0, 7).map((l) => l.price);
   const last1mEnd = (bars1m[bars1m.length - 1]?.time ?? 0) + 60000;
-  const tfMs = tfMinutes * 60000;
+  const tfMs = resolvedTfMinutes * 60000;
 
   const wantBull = side === "both" || side === "BULL" || side === "bullish";
   const wantBear = side === "both" || side === "BEAR" || side === "bearish";
@@ -154,7 +155,42 @@ export function detectSmcObHits({
         if (startMod >= 615) activeLevels.push(h60, l60);
         if (touchesAnyLevel(patLo, patHi, activeLevels)) {
           hit = true;
-          hits.push({ time: b.time, closeTime: barCloseTs, side: dir });
+          // Evaluate next active level strictly ahead of candle close (PDHL, Pivots, 30M ORB, and 1H ORB once >= 10:15)
+          const aheadLevels = [];
+          if (Number.isFinite(pdh)) aheadLevels.push({ label: "PDH", price: pdh });
+          if (Number.isFinite(pdl)) aheadLevels.push({ label: "PDL", price: pdl });
+          if (Number.isFinite(h30)) aheadLevels.push({ label: "30M H", price: h30 });
+          if (Number.isFinite(l30)) aheadLevels.push({ label: "30M L", price: l30 });
+          if (closeMod >= 615) {
+            if (Number.isFinite(h60)) aheadLevels.push({ label: "1H H", price: h60 });
+            if (Number.isFinite(l60)) aheadLevels.push({ label: "1H L", price: l60 });
+          }
+          for (const piv of pivotLevels) {
+            if (Number.isFinite(piv?.price)) {
+              aheadLevels.push({ label: piv.label, price: piv.price });
+            }
+          }
+          let nextLevel = null;
+          for (const lvl of aheadLevels) {
+            if (isBull ? lvl.price > b.close : lvl.price < b.close) {
+              const distPct = b.close > 0
+                ? (isBull ? ((lvl.price - b.close) / b.close) * 100 : ((b.close - lvl.price) / b.close) * 100)
+                : 0;
+              if (!nextLevel || distPct < nextLevel.distPct) {
+                nextLevel = { label: lvl.label, price: lvl.price, distPct: Number(distPct.toFixed(2)) };
+              }
+            }
+          }
+          hits.push({
+            time: b.time,
+            closeTime: barCloseTs,
+            side: dir,
+            close: b.close,
+            nextLevelDistPct: nextLevel ? nextLevel.distPct : null,
+            nextLevelLabel: nextLevel ? nextLevel.label : null,
+            nextLevelPrice: nextLevel ? nextLevel.price : null,
+            cleared1Pct: !nextLevel || nextLevel.distPct >= 1.0,
+          });
         }
       }
       prevHit = hit;

@@ -28,6 +28,18 @@ import { createMarketAnalyzer } from "./market-analyzer.js";
 import { exchangeSession, istDate } from "./exchange-calendar.js";
 import { createRankTracker, rankMovementText } from "./rank-movement.js";
 import { sortStocks } from "./stock-order.js";
+import {
+  createFilterState,
+  computeStockMaxMovePct,
+  ensureUniversalStockSignals,
+  ensureSectorFlowBySymbol,
+  enrichRowsWithUniversalSignals,
+  applyUniversalFilterRows,
+  renderUniversalFilterMenuHtml,
+  bindUniversalTableInteractions,
+  formatSignedPctText,
+  renderSectorRankBadgeHtml,
+} from "./universal-table-filter.js";
 import { netTradePnL } from "./journal-analytics.js";
 import { createWorkspace } from "./workspace.js";
 import {
@@ -110,6 +122,7 @@ let market = [],
   replay = null,
   toastTimer = null,
   pendingDelete = null;
+const obFilter = createFilterState();
 let activeProviderName = "Yahoo Finance";
 let scannerOptions = readScannerOptions(),
   boardToken = "",
@@ -759,10 +772,89 @@ function renderOverview() {
 function setupCard(s) {
   return `<article class="setup-card ${s.direction}" data-symbol="${escape(s.symbol)}" role="button" tabindex="0" aria-label="Open ${escape(s.symbol)} chart"><div class="setup-card-top"><span class="stock-avatar">${escape(s.symbol.slice(0, 2))}</span><div class="setup-card-name"><h3>${escape(s.symbol)}</h3><p>${escape(s.sector)} · Rank #${s.rank || "—"}</p></div>${starButton(s.symbol)}</div><div class="setup-card-price"><strong>${percent(s.change)}</strong><span>₹${price(s.price)}</span>${sparkline(s)}</div><div class="setup-card-rank"><span class="direction-badge ${s.direction}">${s.direction.toUpperCase()}</span><span>${s.score} conviction</span>${s.pick ? "<span>· TOP PICK</span>" : ""}${s.choppy ? '<span class="muted">· CHOPPY</span>' : ""}</div><div class="setup-card-levels"><div><span>ORDER BLOCK</span><b>${s.zone ? price(s.zone.low) + "–" + price(s.zone.high) : "No active zone"}</b></div><div><span>${s.direction === "bullish" ? "SUPPORT" : "RESISTANCE"}</span><b>${price(s.stop)}</b></div><div><span>RISK / REWARD</span><b>${s.rr ? "1:" + fmt(s.rr, 1) : "—"}</b></div></div></article>`;
 }
+function updateObSortIndicators() {
+  const asc = sort.endsWith("-asc") || sort === "symbol";
+  const baseKey = sort.split("-")[0];
+  for (const btn of document.querySelectorAll("[data-ob-sort]")) {
+    const active = btn.dataset.obSort === baseKey;
+    btn.classList.toggle("is-active", active);
+    const arrow = btn.querySelector(".utf-sort-arrow");
+    if (arrow) arrow.textContent = active ? (asc ? "▲" : "▼") : "⇅";
+  }
+  const sortEl = $("sort-filter");
+  if (sortEl && [...sortEl.options].some((o) => o.value === sort)) {
+    sortEl.value = sort;
+  }
+  const statusEl = $("sort-status");
+  if (statusEl && sortEl?.selectedOptions?.[0]) {
+    statusEl.textContent = "Sorted by " + sortEl.selectedOptions[0].textContent;
+  }
+}
+
 function renderOrderblocks() {
-  const list = filtered(),
-    sorted = sortStocks(list, sort),
+  const baseList = filtered().map((s) => ({
+    ...s,
+    maxMovePct: computeStockMaxMovePct(s),
+  }));
+  const sessDate = snapshot[0]?.sessionDate || yahooStatus?.sessionDate || istDate();
+  const sigMap = ensureUniversalStockSignals(sessDate, {
+    smcObTf: obFilter.smcObTf || 10,
+    onReady: () => {
+      if (view === "orderblocks") renderOrderblocks();
+    },
+  });
+  const enrichedList = enrichRowsWithUniversalSignals(baseList, sigMap);
+  const filteredList = applyUniversalFilterRows(enrichedList, obFilter);
+  const sorted = sortStocks(filteredList, sort),
     picks = sorted.filter((s) => s.pick);
+
+  const filterSlot = $("ob-universal-filter-slot");
+  if (filterSlot) {
+    const allSectors = [...new Set(snapshot.map((s) => s.sector).filter(Boolean))].sort();
+    filterSlot.innerHTML = renderUniversalFilterMenuHtml({
+      f: obFilter,
+      sectors: allSectors,
+      alignRight: true,
+      sortMode: sort,
+      sortOptions: [
+        ["score", "Conviction: high to low"],
+        ["score-asc", "Conviction: low to high"],
+        ["change", "Price change: high to low"],
+        ["change-asc", "Price change: low to high"],
+        ["maxMove", "Max move: high to low"],
+        ["maxMove-asc", "Max move: low to high"],
+        ["rank-asc", "Rank: top first"],
+        ["rank", "Rank: lowest first"],
+        ["price", "Last price: high to low"],
+        ["price-asc", "Last price: low to high"],
+        ["vwap", "VWAP: high to low"],
+        ["vwap-asc", "VWAP: low to high"],
+        ["rr", "Risk/reward: high to low"],
+        ["rr-asc", "Risk/reward: low to high"],
+        ["symbol", "Stock name: A–Z"],
+      ],
+    });
+    bindUniversalTableInteractions(
+      $("orderblocks-view"),
+      () => obFilter,
+      {
+        onUpdate: () => {
+          renderOrderblocks();
+          drawVisibleCharts();
+        },
+        onSortSelect: (val) => {
+          if (val) {
+            sort = val;
+            obFilter.menuOpen = true;
+            renderOrderblocks();
+            drawVisibleCharts();
+          }
+        },
+      },
+    );
+  }
+  updateObSortIndicators();
+
   $("pick-cards").innerHTML = picks.length
     ? picks.map(setupCard).join("")
     : empty(
@@ -770,14 +862,15 @@ function renderOrderblocks() {
         "There are no active top-pick setups for the current filters.",
       );
   $("stock-table-body").innerHTML = sorted
-    .map(
-      (s) =>
-        `<tr data-symbol="${escape(s.symbol)}" tabindex="0" aria-label="Open ${escape(s.symbol)} chart"><td class="muted">${s.rank ? String(s.rank).padStart(2, "0") : "—"} <small class="rank-movement ${s.enteredTopTen ? "rank-new" : ""}" title="Movement since the previous minute snapshot">${rankMovementText(s)}</small></td><td><div class="table-symbol"><span class="stock-avatar">${escape(s.symbol.slice(0, 2))}</span><div class="table-stock">${escape(s.symbol)}${s.eventRisk ? '<span class="event-flag">EVENT</span>' : ""}</div></div></td><td><span class="muted">${escape(s.sector || "—")}</span></td><td>₹${price(s.price)}</td><td class="${s.direction}">${percent(s.change)}</td><td class="${s.direction}"><div class="score-bar"><b>${s.score}</b><span><i style="width:${s.score}%"></i></span></div></td><td>${s.zone ? price(s.zone.low) + "–" + price(s.zone.high) : '<span class="muted">No active zone</span>'}</td><td>${price(s.vwap)}</td><td>${s.rr ? "1:" + fmt(s.rr, 1) : "—"}</td><td><div class="table-chart">${sparkline(s)}</div></td><td>${starButton(s.symbol)}</td></tr>`,
-    )
+    .map((s) => {
+      const maxMv = s.maxMovePct;
+      const maxMvCls = maxMv == null ? "muted" : maxMv > 0 ? "positive" : maxMv < 0 ? "negative" : "muted";
+      return `<tr data-symbol="${escape(s.symbol)}" tabindex="0" aria-label="Open ${escape(s.symbol)} chart"><td class="muted">${s.rank ? String(s.rank).padStart(2, "0") : "—"} <small class="rank-movement ${s.enteredTopTen ? "rank-new" : ""}" title="Movement since the previous minute snapshot">${rankMovementText(s)}</small></td><td><div class="table-symbol"><span class="stock-avatar">${escape(s.symbol.slice(0, 2))}</span><div class="table-stock">${escape(s.symbol)}${s.eventRisk ? '<span class="event-flag">EVENT</span>' : ""}</div></div></td><td><span class="muted">${escape(s.sector || "—")}</span></td><td>₹${price(s.price)}</td><td class="${s.direction}">${percent(s.change)}</td><td class="${maxMvCls}">${escape(formatSignedPctText(maxMv))}</td><td class="${s.direction}"><div class="score-bar"><b>${s.score}</b><span><i style="width:${s.score}%"></i></span></div></td><td>${s.zone ? price(s.zone.low) + "–" + price(s.zone.high) : '<span class="muted">No active zone</span>'}</td><td>${price(s.vwap)}</td><td>${s.rr ? "1:" + fmt(s.rr, 1) : "—"}</td><td><div class="table-chart">${sparkline(s)}</div></td><td>${starButton(s.symbol)}</td></tr>`;
+    })
     .join("");
-  $("table-empty").hidden = !!list.length;
+  $("table-empty").hidden = !!sorted.length;
   $("table-empty").innerHTML =
-    "<h3>No stocks match</h3><p>Try a different search, sector or direction.</p>";
+    "<h3>No stocks match</h3><p>Try a different search, sector, or filter combination.</p>";
 }
 function renderLiquidity() {
   const list = filtered().sort((a, b) => b.volume - a.volume);
@@ -1552,7 +1645,22 @@ function renderStock(fillRisk) {
   updateDetailNavigation();
   $("stock-dialog").classList.toggle("bearish", s.direction === "bearish");
   $("detail-avatar").textContent = s.symbol.slice(0, 2);
-  $("detail-symbol").textContent = s.symbol;
+  const detailBadgeHtml = renderSectorRankBadgeHtml({
+    symbol: s.symbol,
+    sector: s.sector || "",
+    date: s.sessionDate || "",
+    onReady: () => {
+      const b = document.getElementById("detail-sector-badge");
+      if (b && $("stock-dialog")?.open && selected === s.symbol) {
+        b.innerHTML = renderSectorRankBadgeHtml({
+          symbol: s.symbol,
+          sector: s.sector || "",
+          date: s.sessionDate || "",
+        });
+      }
+    },
+  });
+  $("detail-symbol").innerHTML = `${escape(s.symbol)}<span id="detail-sector-badge" style="margin-left:8px;vertical-align:middle">${detailBadgeHtml}</span>`;
   $("detail-name").textContent = s.name + " · " + s.sector;
   $("detail-sparkline").innerHTML = sparkline(s, 160, 34);
   $("detail-price").textContent = "₹" + price(s.price);
@@ -1585,12 +1693,39 @@ function renderStock(fillRisk) {
         : s.zone
           ? "NOT PICKED · outside top 3"
           : "NO ACTIVE ORDER BLOCK";
+  const flowInfo = ensureSectorFlowBySymbol(s.sessionDate, {
+    onReady: () => {
+      if ($("stock-dialog")?.open && selected === s.symbol) drawDetailChart(s);
+    },
+  });
+  const sfStock = flowInfo?.map?.get(s.symbol) || null;
+  const fmtCrCompact = (v) => {
+    const abs = Math.abs(Number(v || 0));
+    return abs > 0 && abs < 10 ? abs.toFixed(1) : Math.round(abs).toLocaleString("en-IN");
+  };
+  const inflowMetric = sfStock
+    ? sfStock.inflowCr > 0
+      ? `<span class="positive">+₹${fmtCrCompact(sfStock.inflowCr)} cr</span>`
+      : "—"
+    : "…";
+  const outflowMetric = sfStock
+    ? sfStock.outflowCr > 0
+      ? `<span class="negative">−₹${fmtCrCompact(sfStock.outflowCr)} cr</span>`
+      : "—"
+    : "…";
+  const netFlowMetric = sfStock
+    ? `<span class="${sfStock.netFlowCr >= 0 ? "positive" : "negative"}">${sfStock.netFlowCr >= 0 ? "+" : "−"}₹${fmtCrCompact(sfStock.netFlowCr)} cr</span>`
+    : "…";
+
   const metrics = [
     ["RANK", `p${fmt(s.percentile, 1)} · #${s.rank || "—"}/${sideCount}`],
     [
       "CONV",
       `${s.score} <span class="conviction-dots ${s.direction}">${Array.from({ length: 5 }, (_, i) => `<i style="opacity:${i < Math.round(s.score / 20) ? 1 : 0.18}"></i>`).join("")}</span>`,
     ],
+    ["INFLOW", inflowMetric],
+    ["OUTFLOW", outflowMetric],
+    ["NET FLOW", netFlowMetric],
     ["VWAP", price(s.vwap)],
     [
       "OB",
@@ -1751,6 +1886,7 @@ function drawDetailChart() {
     showLevels: prefs.showSR,
     showOrb: prefs.showORB,
     showPivots: prefs.showPivots,
+    showEma: prefs.showEma,
     showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
     volMode: prefs.volMode,
     annotations: window.OrderbookExperience?.annotationsFor(s) || [],
@@ -2075,6 +2211,21 @@ $("sort-filter").onchange = () => {
     "Sorted by " + $("sort-filter").selectedOptions[0].textContent;
   drawVisibleCharts();
 };
+$("orderblocks-table")?.addEventListener("click", (event) => {
+  const sortBtn = event.target.closest("[data-ob-sort]");
+  if (!sortBtn) return;
+  event.preventDefault();
+  const key = sortBtn.dataset.obSort;
+  const curBase = sort.split("-")[0];
+  const curAsc = sort.endsWith("-asc");
+  if (curBase === key) {
+    sort = curAsc ? key : `${key}-asc`;
+  } else {
+    sort = key === "rank" ? "rank-asc" : key;
+  }
+  renderOrderblocks();
+  drawVisibleCharts();
+});
 $("theme-button").onclick = () =>
   setTheme(
     document.documentElement.dataset.theme === "dark" ? "light" : "dark",

@@ -6,6 +6,21 @@ const FIVE_MIN_MS = 300_000;
 const SURGE_MULTIPLIER = 2.0;
 
 /**
+ * Compute Option A intraday max move % from previousClose:
+ * peak absolute excursion between intraday high% and intraday low%.
+ */
+export function computeMaxMovePct(dayHigh, dayLow, prevClose) {
+  if (!(prevClose > 0)) return null;
+  const up = Number.isFinite(dayHigh) && dayHigh > 0 ? ((dayHigh - prevClose) / prevClose) * 100 : null;
+  const down = Number.isFinite(dayLow) && dayLow > 0 ? ((dayLow - prevClose) / prevClose) * 100 : null;
+  if (up == null && down == null) return null;
+  if (up == null) return Number(down.toFixed(2));
+  if (down == null) return Number(up.toFixed(2));
+  const peak = Math.abs(up) >= Math.abs(down) ? up : down;
+  return Number(peak.toFixed(2));
+}
+
+/**
  * Parses an IST time string ("HH:MM" or "HH:MM:SS") on a given YYYY-MM-DD date
  * into epoch milliseconds.
  */
@@ -150,6 +165,7 @@ export function computeStockMoneyFlow(stock, { sessionOpenMs = null, cutoffMs = 
   const outflowCr = outflowRs / CRORE;
   const netFlowCr = inflowCr - outflowCr;
   const totalFlowCr = grossValRs / CRORE;
+  const maxMovePct = computeMaxMovePct(dayHigh, dayLow, prevClose);
 
   return {
     symbol,
@@ -158,6 +174,7 @@ export function computeStockMoneyFlow(stock, { sessionOpenMs = null, cutoffMs = 
     price: Number(price.toFixed(2)),
     previousClose: Number((prevClose || 0).toFixed(2)),
     changePct,
+    maxMovePct,
     direction,
     inflowCr: Number(inflowCr.toFixed(2)),
     outflowCr: Number(outflowCr.toFixed(2)),

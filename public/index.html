@@ -599,17 +599,28 @@
               event-risk stocks excluded
             </p>
           </div>
-          <label class="select-wrap"
-            ><select id="sort-filter" aria-label="Sort order block table">
-              <option value="score">Conviction: high to low</option>
-              <option value="score-asc">Conviction: low to high</option>
-              <option value="change">Price change: high to low</option>
-              <option value="change-asc">Price change: low to high</option>
-              <option value="symbol">Stock name: A–Z</option>
-              <option value="rr">Risk/reward: high to low</option>
-              <option value="rr-asc">Risk/reward: low to high</option>
-            </select></label
-          >
+          <div class="utf-filter-slot">
+            <span id="ob-universal-filter-slot"></span>
+            <label class="select-wrap"
+              ><select id="sort-filter" aria-label="Sort order block table">
+                <option value="score">Conviction: high to low</option>
+                <option value="score-asc">Conviction: low to high</option>
+                <option value="change">Price change: high to low</option>
+                <option value="change-asc">Price change: low to high</option>
+                <option value="maxMove">Max move: high to low</option>
+                <option value="maxMove-asc">Max move: low to high</option>
+                <option value="rank-asc">Rank: top first</option>
+                <option value="rank">Rank: lowest first</option>
+                <option value="price">Last price: high to low</option>
+                <option value="price-asc">Last price: low to high</option>
+                <option value="vwap">VWAP: high to low</option>
+                <option value="vwap-asc">VWAP: low to high</option>
+                <option value="symbol">Stock name: A–Z</option>
+                <option value="rr">Risk/reward: high to low</option>
+                <option value="rr-asc">Risk/reward: low to high</option>
+              </select></label
+            >
+          </div>
         </div>
         <p id="sort-status" class="sort-status" role="status">
           Sorted by conviction: high to low
@@ -617,18 +628,19 @@
         <div id="pick-cards" class="pick-grid"></div>
         <section class="panel stock-table-panel">
           <div class="table-scroll">
-            <table class="stock-table">
+            <table class="stock-table" id="orderblocks-table">
               <thead>
                 <tr>
-                  <th>Rank</th>
+                  <th><button type="button" class="utf-th-sort" data-ob-sort="rank"><span>Rank</span><span class="utf-sort-arrow" aria-hidden="true">⇅</span></button></th>
                   <th>Stock</th>
                   <th>Sector</th>
-                  <th>Last price</th>
-                  <th>Change</th>
-                  <th>Conviction</th>
+                  <th><button type="button" class="utf-th-sort" data-ob-sort="price"><span>Last price</span><span class="utf-sort-arrow" aria-hidden="true">⇅</span></button></th>
+                  <th><button type="button" class="utf-th-sort" data-ob-sort="change"><span>Change</span><span class="utf-sort-arrow" aria-hidden="true">⇅</span></button></th>
+                  <th><button type="button" class="utf-th-sort" data-ob-sort="maxMove"><span>Max Move</span><span class="utf-sort-arrow" aria-hidden="true">⇅</span></button></th>
+                  <th><button type="button" class="utf-th-sort is-active" data-ob-sort="score"><span>Conviction</span><span class="utf-sort-arrow" aria-hidden="true">▼</span></button></th>
                   <th>Order block</th>
-                  <th>VWAP</th>
-                  <th>R:R</th>
+                  <th><button type="button" class="utf-th-sort" data-ob-sort="vwap"><span>VWAP</span><span class="utf-sort-arrow" aria-hidden="true">⇅</span></button></th>
+                  <th><button type="button" class="utf-th-sort" data-ob-sort="rr"><span>R:R</span><span class="utf-sort-arrow" aria-hidden="true">⇅</span></button></th>
                   <th>Session</th>
                   <th><span class="sr-only">Watchlist</span></th>
                 </tr>
@@ -731,16 +743,16 @@
         <div id="journal-analytics"></div>
         <section class="panel">
           <div class="table-scroll">
-            <table class="stock-table">
+            <table class="stock-table" id="journal-table-root">
               <thead>
                 <tr>
                   <th>From / to</th>
                   <th>Stock</th>
                   <th>Side</th>
-                  <th>Entry</th>
-                  <th>Exit</th>
-                  <th>Qty</th>
-                  <th>P&L</th>
+                  <th><button type="button" class="utf-th-sort" data-journal-sort="entry"><span>Entry</span><span class="utf-sort-arrow" aria-hidden="true">⇅</span></button></th>
+                  <th><button type="button" class="utf-th-sort" data-journal-sort="exit"><span>Exit</span><span class="utf-sort-arrow" aria-hidden="true">⇅</span></button></th>
+                  <th><button type="button" class="utf-th-sort" data-journal-sort="quantity"><span>Qty</span><span class="utf-sort-arrow" aria-hidden="true">⇅</span></button></th>
+                  <th><button type="button" class="utf-th-sort" data-journal-sort="pnl"><span>P&amp;L</span><span class="utf-sort-arrow" aria-hidden="true">⇅</span></button></th>
                   <th>Setup / notes</th>
                   <th>Actions</th>
                 </tr>

@@ -18,7 +18,6 @@ import { YahooProvider } from "./provider-contract.mjs";
 import { fetchYahooChart, normalizeYahooStock } from "./yahoo.mjs";
 import { UpstoxAuth } from "./upstox-auth.mjs";
 import { UpstoxInstrumentMapper } from "./upstox-instruments.mjs";
-import { getSectorStripsForDate } from "./sector-chart-cache.mjs";
 import { UpstoxProvider } from "./upstox.mjs";
 import { UpstoxLiveFeed } from "./upstox-ws.mjs";
 import { MarketHub } from "./market-hub.mjs";
@@ -630,16 +629,11 @@ export function createUtilityApi(
             sector: sectorBySymbol.get(r.symbol) || "—",
           }));
 
-        const sectorStrips = sessionDate
-          ? await getSectorStripsForDate({ date: sessionDate, market, cacheBase: market?.cacheDir })
-          : {};
-
         await sendJson(req, res, {
           revision: obBoard.revision ?? status?.revision ?? 0,
           asOf,
           sessionDate,
           marketHours: !!status?.marketHours,
-          sectorStrips,
           confluence4: {
             bullish: enrichConf4(tracked.confluence4?.bullish, "BULL"),
             bearish: enrichConf4(tracked.confluence4?.bearish, "BEAR"),
