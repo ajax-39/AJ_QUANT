@@ -2,6 +2,7 @@ import { ENGINES, ENGINE_METRICS, formatIstAmPm } from "./snapshot-recorder.mjs"
 import { aggregateBars } from "../../public/assets/engine.js";
 import { minuteOfDay } from "../../public/assets/exchange-calendar.js";
 import { detectSmcObHits } from "../../public/assets/smc-ob.js";
+import { getSectorForSymbol } from "../sector-indices.mjs";
 
 export const PDHL_CUTOFF_MINUTE = 780; // 1:00 PM IST (13:00)
 
@@ -1358,5 +1359,91 @@ export class SnapshotAnalyzer {
       bullish: single ? single.bullish : [],
       bearish: single ? single.bearish : [],
     };
+  }
+
+  getGainersLosers({
+    date,
+    targetSnap = null,
+    dailyLevelsBySymbol = null,
+    marketBarsBySymbol = null,
+    obTimesBySymbol = null,
+  } = {}) {
+    const stocks = Array.isArray(targetSnap?.stocks) ? targetSnap.stocks : [];
+    const pdhlBySymbol = this._computePdhlBreakouts(dailyLevelsBySymbol, marketBarsBySymbol);
+    const orbBySymbol = this._computeOrbBreakouts(marketBarsBySymbol);
+    const dailyEmaBySymbol = this._computeDailyEmas(dailyLevelsBySymbol, marketBarsBySymbol);
+    const smcObBySymbol = this._computeSmcObBreakouts(dailyLevelsBySymbol, marketBarsBySymbol);
+
+    const rows = [];
+    for (const s of stocks) {
+      if (!s?.symbol) continue;
+      const sym = s.symbol.toUpperCase();
+      const bars = Array.isArray(s.bars) ? s.bars : [];
+      const close = s.price > 0 ? s.price : bars.at(-1)?.close ?? null;
+      const prevClose = s.previousClose > 0 ? s.previousClose : bars[0]?.open ?? null;
+      if (!(close > 0) || !(prevClose > 0)) continue;
+
+      const changePct = round(((close - prevClose) / prevClose) * 100, 2);
+      const side = changePct >= 0 ? "BULL" : "BEAR";
+      const pdhl = pdhlBySymbol.get(sym);
+      const orb = orbBySymbol.get(sym);
+      const obTimes = obTimesBySymbol?.get(sym);
+      const smcOb = smcObBySymbol.get(sym);
+      const dailyEma = dailyEmaBySymbol.get(sym);
+
+      const pdhlBreakoutTs = side === "BULL" ? (pdhl?.pdhBreakoutTs ?? null) : (pdhl?.pdlBreakoutTs ?? null);
+      const pdhlBreakoutTimeIst = side === "BULL" ? (pdhl?.pdhBreakoutTimeIst ?? null) : (pdhl?.pdlBreakoutTimeIst ?? null);
+      const rawObTs = side === "BULL" ? (obTimes?.bullObTs ?? null) : (obTimes?.bearObTs ?? null);
+      const firstObTs = rawObTs != null && minuteOfDay(rawObTs) <= PDHL_CUTOFF_MINUTE ? rawObTs : null;
+      const smcObTs = side === "BULL" ? (smcOb?.bullTs ?? null) : (smcOb?.bearTs ?? null);
+      const orbBreakoutTs = side === "BULL" ? (orb?.orbBullTs ?? null) : (orb?.orbBearTs ?? null);
+      const orbBreakoutTimeIst = side === "BULL" ? (orb?.orbBullTimeIst ?? null) : (orb?.orbBearTimeIst ?? null);
+
+      const allFourTs =
+        pdhlBreakoutTs != null && firstObTs != null && orbBreakoutTs != null
+          ? Math.max(pdhlBreakoutTs, firstObTs, orbBreakoutTs)
+          : null;
+      const allFourSmcTs =
+        pdhlBreakoutTs != null && smcObTs != null && orbBreakoutTs != null
+          ? Math.max(pdhlBreakoutTs, smcObTs, orbBreakoutTs)
+          : null;
+      const dailyEmaBias = dailyEma?.bias ?? null;
+
+      rows.push({
+        symbol: sym,
+        sector: getSectorForSymbol(sym) || s.sector || "",
+        side,
+        close: round(close, 2),
+        previousClose: round(prevClose, 2),
+        changePct,
+        pdh: pdhl?.pdh ?? null,
+        pdl: pdhl?.pdl ?? null,
+        pdhlBreakoutTs,
+        pdhlBreakoutTimeIst,
+        firstObTs,
+        firstObTimeIst: firstObTs != null ? formatIstAmPm(firstObTs) : null,
+        smcObTs,
+        smcObTimeIst: smcObTs != null ? formatIstAmPm(smcObTs) : null,
+        orbBreakoutTs,
+        orbBreakoutTimeIst,
+        allFourTs,
+        allFourTimeIst: allFourTs != null ? formatIstAmPm(allFourTs) : null,
+        allFourSmcTs,
+        allFourSmcTimeIst: allFourSmcTs != null ? formatIstAmPm(allFourSmcTs) : null,
+        dailyEma9: dailyEma?.ema9 ?? null,
+        dailyEma20: dailyEma?.ema20 ?? null,
+        dailyEmaBias,
+        dailyEmaAligned: dailyEmaBias ? dailyEmaBias === side : null,
+      });
+    }
+
+    const gainers = rows
+      .filter((r) => r.changePct >= 0)
+      .sort((a, b) => b.changePct - a.changePct || a.symbol.localeCompare(b.symbol));
+    const losers = rows
+      .filter((r) => r.changePct < 0)
+      .sort((a, b) => a.changePct - b.changePct || a.symbol.localeCompare(b.symbol));
+
+    return { date, total: rows.length, gainers, losers };
   }
 }

@@ -1,17 +1,12 @@
 import { createStockChart } from "./chart-loader.js";
+import { getChartPrefs, setChartPrefs, renderIndicatorMenuHtml, bindIndicatorMenu, formatHoverOhlc } from "./chart-prefs.js";
 
 const modalState = {
   date: "",
   queue: [],
   index: -1,
   summary: null,
-  tf: 10,
-  showOB: true,
-  obMode: "smc",
-  filterObBySide: true,
-  showSR: false,
-  showORB: true,
-  showPivots: true,
+  indMenuOpen: false,
   chart: null,
   backdrop: null,
   keyBound: false,
@@ -79,8 +74,8 @@ function renderModal() {
 
   const sum = modalState.summary;
   const item = modalState.queue[modalState.index] || {};
+  const prefs = getChartPrefs();
   const titleSym = sum?.symbol || item.sym || "—";
-  const titleDate = sum?.date || modalState.date || "—";
 
   modalState.chart?.remove();
   modalState.chart = null;
@@ -96,40 +91,21 @@ function renderModal() {
                  <button type="button" id="rl-home-next" class="rl-btn" ${modalState.index >= modalState.queue.length - 1 ? "disabled" : ""} title="Next stock">›</button>`
               : ""
           }
-          <span><b>${titleSym}</b> (${titleDate})</span>
+          <span><b>${titleSym}</b></span>
           ${[1, 5, 10, 15, 30]
             .map(
               (tf) =>
-                `<button type="button" class="rl-btn ${modalState.tf === tf ? "active" : ""}" data-hm-tf="${tf}">${tf}M</button>`,
+                `<button type="button" class="rl-btn ${prefs.tf === tf ? "active" : ""}" data-hm-tf="${tf}">${tf}M</button>`,
             )
             .join("")}
-          <label class="rl-chip ${modalState.showOB ? "active" : ""}">
-            <input type="checkbox" id="rl-home-ob" ${modalState.showOB ? "checked" : ""} /> OB
-          </label>
-          <select id="rl-home-ob-mode" class="rl-select" style="padding:2px 6px;font-size:11px" title="OB Detection Mode (SMC OB works on 10M/15M)">
-            <option value="smc" ${modalState.obMode === "smc" ? "selected" : ""}>SMC OB</option>
-            <option value="engine" ${modalState.obMode === "engine" ? "selected" : ""}>Engine OB</option>
-          </select>
-          ${modalState.showOB && modalState.obMode === "smc" && modalState.tf !== 10 && modalState.tf !== 15 ? '<span class="rl-muted" style="font-size:11px">(10M/15M only)</span>' : ""}
-          <label class="rl-chip ${modalState.filterObBySide ? "active" : ""}" title="Show only OBs matching chart direction">
-            <input type="checkbox" id="rl-home-ob-side" ${modalState.filterObBySide ? "checked" : ""} /> Side OB
-          </label>
-          <label class="rl-chip ${modalState.showSR ? "active" : ""}">
-            <input type="checkbox" id="rl-home-sr" ${modalState.showSR ? "checked" : ""} /> S/R
-          </label>
-          <label class="rl-chip ${modalState.showORB ? "active" : ""}">
-            <input type="checkbox" id="rl-home-orb" ${modalState.showORB ? "checked" : ""} /> ORB
-          </label>
-          <label class="rl-chip ${modalState.showPivots ? "active" : ""}" title="Show Traditional Pivot Points (Bias-filtered)">
-            <input type="checkbox" id="rl-home-pivots" ${modalState.showPivots ? "checked" : ""} /> Pivots
-          </label>
+          ${renderIndicatorMenuHtml(prefs, { open: modalState.indMenuOpen })}
         </div>
         <div class="rl-group">
           <span id="rl-home-tooltip" class="rl-muted" style="font-size:11px;font-family:monospace">Hover chart for OHLC</span>
           <button type="button" id="rl-home-close" class="rl-btn">✕ Close</button>
         </div>
       </div>
-      <div id="rl-home-chart" class="tradingview-chart" style="width:100%;height:460px">
+      <div id="rl-home-chart" class="tradingview-chart" style="width:100%;height:500px">
         ${sum?.bars?.length ? "" : '<div class="rl-empty">Loading chart…</div>'}
       </div>
     </div>
@@ -141,32 +117,16 @@ function renderModal() {
   el.querySelector("#rl-home-next")?.addEventListener("click", () => stepQueue(1));
   el.querySelectorAll("[data-hm-tf]").forEach((btn) =>
     btn.addEventListener("click", () => {
-      modalState.tf = Number(btn.dataset.hmTf) || 5;
+      setChartPrefs({ tf: Number(btn.dataset.hmTf) || 10 });
       renderModal();
     }),
   );
-  el.querySelector("#rl-home-ob")?.addEventListener("change", (e) => {
-    modalState.showOB = e.target.checked;
-    renderModal();
+  const indMenu = el.querySelector(".rl-ind-menu");
+  indMenu?.addEventListener("toggle", () => {
+    modalState.indMenuOpen = indMenu.open;
   });
-  el.querySelector("#rl-home-ob-mode")?.addEventListener("change", (e) => {
-    modalState.obMode = e.target.value || "smc";
-    renderModal();
-  });
-  el.querySelector("#rl-home-ob-side")?.addEventListener("change", (e) => {
-    modalState.filterObBySide = e.target.checked;
-    renderModal();
-  });
-  el.querySelector("#rl-home-sr")?.addEventListener("change", (e) => {
-    modalState.showSR = e.target.checked;
-    renderModal();
-  });
-  el.querySelector("#rl-home-orb")?.addEventListener("change", (e) => {
-    modalState.showORB = e.target.checked;
-    renderModal();
-  });
-  el.querySelector("#rl-home-pivots")?.addEventListener("change", (e) => {
-    modalState.showPivots = e.target.checked;
+  bindIndicatorMenu(indMenu, () => {
+    modalState.indMenuOpen = true;
     renderModal();
   });
 
@@ -176,11 +136,7 @@ function renderModal() {
     const chart = createStockChart(chartEl, {
       onHover: (b) => {
         if (!tipEl) return;
-        if (!b) {
-          tipEl.textContent = "Hover chart for OHLC";
-          return;
-        }
-        tipEl.textContent = `${b.displayTime} IST  O ${Number(b.open).toFixed(2)}  H ${Number(b.high).toFixed(2)}  L ${Number(b.low).toFixed(2)}  C ${Number(b.close).toFixed(2)}`;
+        tipEl.textContent = formatHoverOhlc(b);
       },
     });
     modalState.chart = chart;
@@ -201,15 +157,16 @@ function renderModal() {
       allFourMarker: sum.allFourMarker || null,
     };
     chart.update(chartStock, {
-      timeframe: modalState.tf,
+      timeframe: prefs.tf,
       showVWAP: true,
-      showZones: modalState.showOB,
-      obMode: modalState.obMode,
-      filterObBySide: modalState.filterObBySide,
-      showLevels: modalState.showSR,
-      showOrb: modalState.showORB,
-      showPivots: modalState.showPivots,
-      showVolume: chartStock.bars.some((b) => b.volume > 0),
+      showZones: prefs.showOB,
+      obMode: prefs.obMode,
+      filterObBySide: prefs.filterObBySide,
+      showLevels: prefs.showSR,
+      showOrb: prefs.showORB,
+      showPivots: prefs.showPivots,
+      showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
+      volMode: prefs.volMode,
     });
   }
 }
@@ -218,7 +175,10 @@ async function loadAndRender(item) {
   modalState.summary = null;
   renderModal();
   try {
-    const url = `/api/replay/summary?date=${encodeURIComponent(modalState.date)}&symbol=${encodeURIComponent(item.sym)}`;
+    const url =
+      item.kind === "sector"
+        ? `/api/replay/sector-chart?date=${encodeURIComponent(modalState.date)}&sector=${encodeURIComponent(item.sector || item.sym)}`
+        : `/api/replay/summary?date=${encodeURIComponent(modalState.date)}&symbol=${encodeURIComponent(item.sym)}`;
     const res = await fetch(url);
     const sum = await res.json();
     if (!res.ok) throw new Error(sum.error || `HTTP ${res.status}`);

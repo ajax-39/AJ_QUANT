@@ -8,6 +8,14 @@ import {
   normalizeScannerOptions,
 } from "./scanner-options.js";
 import { hydrateChartStock, peekChartStock } from "./chart-data.js";
+import { formatDisplayDate } from "./format.js";
+import {
+  getChartPrefs,
+  setChartPrefs,
+  renderIndicatorMenuHtml,
+  bindIndicatorMenu,
+  formatHoverOhlc,
+} from "./chart-prefs.js";
 import { marketPageState, setPageState } from "./loading-ui.js";
 import { refreshOnConnect } from "./refresh-policy.js";
 import { MARKET_MEDIA_TYPE, readMarketResponse } from "./market-wire.js";
@@ -144,6 +152,10 @@ function warmCharts() {
 
 const headings = {
   home: ["Home", "Your market, your process."],
+  sector: [
+    "Sector Money Flow",
+    "Live NSE F&O sector rotation, inflow/outflow, breadth & surge.",
+  ],
   feedback: ["Feedback", "Record an issue or idea."],
   settings: ["Settings", "Make this workspace yours."],
   terminal: [
@@ -696,22 +708,9 @@ function renderOverview() {
     yahooStatus?.session?.state === "preopen" &&
     !yahooStatus?.refreshing;
   $("session-date").textContent = last
-    ? new Date(last).toLocaleDateString("en-GB", {
-        timeZone: "Asia/Kolkata",
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-      })
+    ? formatDisplayDate(last)
     : isPreopenReady
-      ? new Date(yahooStatus?.serverTime || Date.now()).toLocaleDateString(
-          "en-GB",
-          {
-            timeZone: "Asia/Kolkata",
-            day: "2-digit",
-            month: "short",
-            year: "numeric",
-          },
-        )
+      ? formatDisplayDate(yahooStatus?.serverTime || Date.now())
       : yahooStatus?.refreshing
         ? "Loading stocks..."
         : "Connecting...";
@@ -820,7 +819,7 @@ function renderJournal() {
   )
     .map((t) => {
       const pnl = netTradePnL(t);
-      return `<tr><td>${escape(t.from)}<br><span class="muted">${escape(t.to || "Open")}</span></td><td>${escape(t.symbol)}</td><td><span class="direction-badge ${t.side === "short" ? "bearish" : ""}">${escape(t.side.toUpperCase())}</span></td><td>${price(t.entry)}</td><td>${t.exit == null || t.exit === "" ? "—" : price(t.exit)}</td><td>${fmt(t.quantity, 0)}</td><td class="${pnl == null ? "muted" : pnl >= 0 ? "positive" : "negative"}">${pnl == null ? "Open" : (pnl >= 0 ? "+" : "−") + "₹" + fmt(Math.abs(pnl))}</td><td class="journal-note">${escape(t.setup)}<small title="${escape(t.notes)}">${escape(t.notes)}</small></td><td><div class="journal-actions"><button class="text-button" data-view-trade="${escape(t.id)}">View</button><button class="icon-button" data-edit="${escape(t.id)}" aria-label="Edit ${escape(t.symbol)} trade">${icon("edit")}</button><button class="icon-button" data-delete="${escape(t.id)}" aria-label="Delete ${escape(t.symbol)} trade">${icon("trash")}</button></div></td></tr>`;
+      return `<tr><td>${escape(formatDisplayDate(t.from))}<br><span class="muted">${escape(t.to ? formatDisplayDate(t.to) : "Open")}</span></td><td>${escape(t.symbol)}</td><td><span class="direction-badge ${t.side === "short" ? "bearish" : ""}">${escape(t.side.toUpperCase())}</span></td><td>${price(t.entry)}</td><td>${t.exit == null || t.exit === "" ? "—" : price(t.exit)}</td><td>${fmt(t.quantity, 0)}</td><td class="${pnl == null ? "muted" : pnl >= 0 ? "positive" : "negative"}">${pnl == null ? "Open" : (pnl >= 0 ? "+" : "−") + "₹" + fmt(Math.abs(pnl))}</td><td class="journal-note">${escape(t.setup)}<small title="${escape(t.notes)}">${escape(t.notes)}</small></td><td><div class="journal-actions"><button class="text-button" data-view-trade="${escape(t.id)}">View</button><button class="icon-button" data-edit="${escape(t.id)}" aria-label="Edit ${escape(t.symbol)} trade">${icon("edit")}</button><button class="icon-button" data-delete="${escape(t.id)}" aria-label="Delete ${escape(t.symbol)} trade">${icon("trash")}</button></div></td></tr>`;
     })
     .join("");
   $("journal-empty").hidden = !!journal.length;
@@ -1456,7 +1455,7 @@ function defaultDetailContext(symbol) {
     list = filtered().sort((a, b) => b.volume - a.volume);
     label = "Liquidity";
   } else {
-    list = [stock];
+    list = stock ? [stock] : [];
     label = "Stock details";
   }
   return { symbols: list.map((s) => s.symbol), label };
@@ -1483,17 +1482,44 @@ function openStock(symbol, context = {}) {
   window.dispatchEvent(
     new CustomEvent("orderbook-stock-open", { detail: { symbol } }),
   );
-  if (!snapshot.some((s) => s.symbol === symbol)) return;
+  const stock =
+    boardPresentation.latest.find((s) => s.symbol === symbol) ||
+    snapshot.find((s) => s.symbol === symbol) ||
+    null;
+  if (!stock && !context.date) return;
+
   if (!context.preserveContext)
     detailNavigation = createDetailNavigation(
       snapshot,
       symbol,
       context.symbols ? context : defaultDetailContext(symbol),
     );
+
+  // Universal Replay-style popup view first; clicking "Full Detailed Chart" passes context.detailed = true
+  if (!context.detailed && window.OrderbookStockPopup) {
+    const navQueue = detailNavigation?.symbols?.length
+      ? detailNavigation.symbols
+      : stock
+        ? [symbol]
+        : [symbol];
+    const navIndex = Math.max(0, navQueue.indexOf(symbol));
+    window.OrderbookStockPopup.open({
+      symbol,
+      stock,
+      date: context.date || null,
+      queue: navQueue,
+      index: navIndex,
+      onOpenDetail: (sym) =>
+        openStock(sym, { ...context, detailed: true, preserveContext: true }),
+    });
+    return;
+  }
+
+  if (!stock) return;
   selected = symbol;
   const preferences = workspace?.preferences();
   if (preferences) {
-    if (!$("stock-dialog").open) timeframe = preferences.timeframe || 5;
+    if (!$("stock-dialog").open) timeframe = getChartPrefs().tf || preferences.timeframe || 10;
     $("risk-form").elements.capital.value = preferences.capital || 100000;
     $("risk-form").elements.riskPercent.value = preferences.risk || 1;
     for (const b of $("timeframe-controls").querySelectorAll("button"))
@@ -1506,6 +1532,7 @@ function openStock(symbol, context = {}) {
     "detail-expanded",
     read("detailExpanded", true),
   );
+  renderDetailPopupControls();
   renderStock(true);
   if (!$("stock-dialog").open) $("stock-dialog").showModal();
   $("stock-dialog").scrollTop = 0;
@@ -1616,7 +1643,7 @@ function renderStock(fillRisk) {
       ? "Synthetic sample session."
       : source === "yahoo"
         ? "Yahoo Finance · " +
-          s.sessionDate +
+          formatDisplayDate(s.sessionDate) +
           " · latest available minute candles; data freshness is not guaranteed."
         : "Imported session.") +
     " Zones use completed 5-minute candles. Levels and conviction are independent estimates." +
@@ -1643,6 +1670,49 @@ function updateRisk() {
     ? `<span>Quantity<b>${fmt(r.quantity, 0)}</b></span><span>Risk<b>₹${fmt(r.risk)}</b></span><span>Reward<b>₹${fmt(r.reward)}</b></span><span>R:R<b>1:${fmt(r.rr, 1)}</b></span>${r.quantity === 0 ? '<span class="risk-error">Capital or risk budget is too small for one share.</span>' : ""}`
     : `<span class="risk-error">${escape(r.error)}</span>`;
 }
+let detailIndMenuOpen = false;
+const detailSummaryCache = new Map();
+
+function renderDetailPopupControls() {
+  const host = document.getElementById("detail-popup-controls");
+  if (!host) return;
+  const prefs = getChartPrefs();
+  const prevReadout = document.getElementById("detail-ohlc-readout")?.textContent || "Hover chart for OHLC";
+  host.innerHTML = `
+    <div class="rl-group">
+      ${[1, 5, 10, 15, 30]
+        .map(
+          (tf) =>
+            `<button type="button" class="rl-btn ${prefs.tf === tf ? "active" : ""}" data-detail-tf="${tf}">${tf}M</button>`,
+        )
+        .join("")}
+      ${renderIndicatorMenuHtml(prefs, { open: detailIndMenuOpen })}
+    </div>
+    <div class="rl-group">
+      <span id="detail-ohlc-readout" class="rl-muted" style="font-size:12px">${escape(prevReadout)}</span>
+    </div>
+  `;
+  host.querySelectorAll("[data-detail-tf]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const nextTf = Number(btn.dataset.detailTf) || 10;
+      timeframe = nextTf;
+      setChartPrefs({ tf: nextTf });
+      renderDetailPopupControls();
+      drawDetailChart();
+    }),
+  );
+  host.querySelectorAll(".rl-ind-menu").forEach((menu) => {
+    menu.addEventListener("toggle", () => {
+      detailIndMenuOpen = menu.open;
+    });
+    bindIndicatorMenu(menu, () => {
+      detailIndMenuOpen = true;
+      renderDetailPopupControls();
+      drawDetailChart();
+    });
+  });
+}
+
 function drawDetailChart() {
   const s =
     boardPresentation.latest.find((s) => s.symbol === selected) ||
@@ -1651,17 +1721,38 @@ function drawDetailChart() {
   if (!stockChart)
     stockChart = createStockChart($("detail-chart"), {
       onHover: (b) => {
+        const readout = document.getElementById("detail-ohlc-readout");
+        if (readout) readout.textContent = formatHoverOhlc(b);
         $("candle-tooltip").hidden = !b;
         if (b)
           $("candle-tooltip").textContent =
             `${b.displayTime} IST  O ${price(b.open)}  H ${price(b.high)}  L ${price(b.low)}  C ${price(b.close)}`;
       },
     });
-  stockChart.update(s, {
-    timeframe,
-    showVWAP: $("show-vwap").checked,
-    showZones: $("show-zones").checked,
-    showVolume: $("show-volume").checked,
+  const prefs = getChartPrefs();
+  timeframe = prefs.tf;
+  const cacheKey = `${s.sessionDate || ""}|${s.symbol}`;
+  const cachedSum = detailSummaryCache.get(cacheKey);
+  const chartStock = cachedSum
+    ? {
+        ...s,
+        pdh: cachedSum.pdh ?? s.pdh ?? null,
+        pdl: cachedSum.pdl ?? s.pdl ?? null,
+        previousClose: s.previousClose ?? cachedSum.previousClose,
+      }
+    : s;
+
+  stockChart.update(chartStock, {
+    timeframe: prefs.tf,
+    showVWAP: true,
+    showZones: prefs.showOB,
+    obMode: prefs.obMode,
+    filterObBySide: prefs.filterObBySide,
+    showLevels: prefs.showSR,
+    showOrb: prefs.showORB,
+    showPivots: prefs.showPivots,
+    showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
+    volMode: prefs.volMode,
     annotations: window.OrderbookExperience?.annotationsFor(s) || [],
     indicators: window.OrderbookExperience?.indicators() || {},
     asOf: Math.min(
@@ -1671,6 +1762,24 @@ function drawDetailChart() {
     showOptionOI: $("show-option-oi").checked && !$("show-option-oi").disabled,
     oiExpiry: $("option-oi-expiry").value,
   });
+
+  if (
+    !cachedSum &&
+    (chartStock.pdh == null || chartStock.pdl == null) &&
+    window.OrderbookStockPopup?.fetchSummary
+  ) {
+    window.OrderbookStockPopup
+      .fetchSummary(s.symbol, s.sessionDate || null)
+      .then((sum) => {
+        if (sum?.available) {
+          detailSummaryCache.set(cacheKey, sum);
+          if (selected === s.symbol && $("stock-dialog").open) {
+            drawDetailChart();
+          }
+        }
+      })
+      .catch(() => {});
+  }
 }
 function toggleWatch(symbol) {
   if (watches.has(symbol)) {
@@ -1840,7 +1949,9 @@ document.addEventListener("click", (event) => {
   }
   const symbol = event.target.closest("[data-symbol]");
   if (symbol && !event.target.closest("#stock-dialog")) {
-    openStock(symbol.dataset.symbol);
+    openStock(symbol.dataset.symbol, {
+      date: symbol.dataset.date || undefined,
+    });
     return;
   }
   const sec = event.target.closest("[data-sector]");
@@ -1922,7 +2033,9 @@ document.addEventListener("keydown", (event) => {
     event.target.matches("[data-symbol]")
   ) {
     event.preventDefault();
-    openStock(event.target.dataset.symbol);
+    openStock(event.target.dataset.symbol, {
+      date: event.target.dataset.date || undefined,
+    });
   }
   if (
     $("stock-dialog").open &&

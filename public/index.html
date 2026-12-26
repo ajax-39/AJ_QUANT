@@ -42,6 +42,7 @@
     <link rel="stylesheet" href="/assets/chart-inspection.css" />
     <link rel="stylesheet" href="/assets/focus-layout.css" />
     <link rel="stylesheet" href="/assets/replay-lab.css" />
+    <link rel="stylesheet" href="/assets/sector-flow.css" />
   </head>
   <body>
     <a class="skip" href="#workspace">Skip to terminal</a>
@@ -73,6 +74,14 @@
           ><svg class="nav-icon" aria-hidden="true">
             <use href="/assets/source-icons.svg#home"></use></svg
           ><span class="nav-label">Home</span></a
+        ><a
+          href="#sector"
+          data-view="sector"
+          aria-label="Sector"
+          title="Sector"
+          ><svg class="nav-icon" aria-hidden="true">
+            <use href="/assets/source-icons.svg#layers"></use></svg
+          ><span class="nav-label">Sector</span></a
         ><a
           href="#alerts"
           data-view="alerts"
@@ -337,6 +346,7 @@
           </div>
         </div>
       </section>
+      <section id="sector-view" class="view" hidden></section>
       <section
         id="feedback-view"
         class="view"
@@ -798,15 +808,8 @@
             ></button>
           </div>
         </header>
-        <div class="detail-price-row">
-          <div>
-            <span class="detail-price" id="detail-price"></span
-            ><span id="detail-change"></span>
-          </div>
-          <div id="detail-rule"></div>
-        </div>
-        <div class="detail-metrics" id="detail-metrics"></div>
         <div class="chart-toolbar">
+          <div id="detail-popup-controls" class="detail-popup-controls"></div>
           <div
             class="segmented"
             id="timeframe-controls"
@@ -844,6 +847,14 @@
           ></div>
           <div id="candle-tooltip" class="candle-tooltip" hidden></div>
         </div>
+        <div class="detail-price-row">
+          <div>
+            <span class="detail-price" id="detail-price"></span
+            ><span id="detail-change"></span>
+          </div>
+          <div id="detail-rule"></div>
+        </div>
+        <div class="detail-metrics" id="detail-metrics"></div>
         <div class="detail-bottom">
           <section class="risk-panel">
             <header>
@@ -1172,6 +1183,8 @@
       </div>
     </dialog>
     <div id="toast" class="toast" role="status" hidden></div>
+    <script type="module" src="/assets/stock-popup.js"></script>
     <script type="module" src="/assets/replay-lab.js"></script>
+    <script type="module" src="/assets/sector-flow.js"></script>
   </body>
 </html>

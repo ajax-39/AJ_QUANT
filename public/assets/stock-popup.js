@@ -1,0 +1,340 @@
+import { createStockChart } from "./chart-loader.js";
+import { formatDisplayDate } from "./format.js";
+import {
+  getChartPrefs,
+  setChartPrefs,
+  renderIndicatorMenuHtml,
+  bindIndicatorMenu,
+  formatHoverOhlc,
+} from "./chart-prefs.js";
+
+const BACKDROP_ID = "sp-chart-modal-backdrop";
+const summaryCache = new Map();
+
+const popupState = {
+  symbol: null,
+  stock: null,
+  date: null,
+  summary: null,
+  queue: [],
+  index: 0,
+  indMenuOpen: false,
+  onOpenDetail: null,
+  loading: false,
+  error: null,
+};
+
+function esc(v) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function getMount() {
+  let el = document.getElementById(BACKDROP_ID);
+  if (!el) {
+    el = document.createElement("div");
+    el.id = BACKDROP_ID;
+    el.className = "rl-modal-backdrop";
+    el.hidden = true;
+    document.body.appendChild(el);
+    el.addEventListener("click", (e) => {
+      if (e.target === el) closePopup();
+    });
+  }
+  return el;
+}
+
+function closePopup() {
+  const el = document.getElementById(BACKDROP_ID);
+  if (el) {
+    el.hidden = true;
+    el.innerHTML = "";
+  }
+  popupState.symbol = null;
+  popupState.summary = null;
+  popupState.stock = null;
+  popupState.indMenuOpen = false;
+  popupState.error = null;
+}
+
+export async function fetchStockSummaryWithPdhl(symbol, date = null) {
+  if (!symbol) return null;
+  let targetDate = date;
+  if (!targetDate) {
+    try {
+      const r = await fetch("/api/replay/dates");
+      if (r.ok) {
+        const d = await r.json();
+        targetDate = d.dates?.[0] || null;
+      }
+    } catch {}
+  }
+  if (!targetDate) return null;
+  const cacheKey = `${targetDate}|${symbol}`;
+  if (summaryCache.has(cacheKey)) {
+    return summaryCache.get(cacheKey);
+  }
+  const res = await fetch(
+    `/api/replay/summary?date=${encodeURIComponent(targetDate)}&symbol=${encodeURIComponent(symbol)}`,
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const summary = await res.json();
+  if (summary?.available) {
+    summaryCache.set(cacheKey, summary);
+  }
+  return summary;
+}
+
+async function fetchSummaryIfNeeded() {
+  const sym = popupState.symbol;
+  if (!sym) return;
+
+  const liveDate = popupState.stock?.sessionDate || null;
+  const targetDate = popupState.date || liveDate;
+  const needHistorical =
+    Boolean(popupState.date) && (!liveDate || popupState.date !== liveDate);
+  const hasFullBars =
+    Array.isArray(popupState.stock?.bars) && popupState.stock.bars.length > 2;
+  const hasPdhl =
+    popupState.stock?.pdh != null && popupState.stock?.pdl != null;
+
+  const cacheKey = targetDate ? `${targetDate}|${sym}` : null;
+  const cached = cacheKey ? summaryCache.get(cacheKey) : null;
+
+  if (cached?.available && (needHistorical || !hasFullBars || cached.pdh != null)) {
+    popupState.summary = cached;
+    popupState.loading = false;
+    popupState.error = null;
+    renderPopup();
+    return;
+  }
+
+  if (!needHistorical && hasFullBars) {
+    popupState.summary = {
+      available: true,
+      symbol: sym,
+      date: liveDate,
+      bars: popupState.stock.bars,
+      previousClose: popupState.stock.previousClose,
+      direction: popupState.stock.direction,
+      pdh: popupState.stock.pdh ?? null,
+      pdl: popupState.stock.pdl ?? null,
+      orderblockStock: popupState.stock,
+    };
+    popupState.loading = false;
+    popupState.error = null;
+    renderPopup();
+    if (hasPdhl) return;
+  } else {
+    popupState.loading = true;
+    popupState.error = null;
+    renderPopup();
+  }
+
+  try {
+    const summary = await fetchStockSummaryWithPdhl(sym, targetDate);
+    if (popupState.symbol !== sym) return;
+    if (summary?.available) {
+      // Preserve fresher live bars if we already had them and summary is for the same date
+      if (!needHistorical && hasFullBars && (!summary.bars || summary.bars.length < popupState.stock.bars.length)) {
+        summary.bars = popupState.stock.bars;
+      }
+      popupState.summary = summary;
+      popupState.error = null;
+    } else if (!popupState.summary) {
+      popupState.error = "No chart bars available.";
+    }
+    popupState.loading = false;
+  } catch (err) {
+    if (popupState.symbol !== sym) return;
+    popupState.loading = false;
+    if (!popupState.summary) {
+      popupState.error = err.message || "Failed to load chart";
+    }
+  }
+  renderPopup();
+}
+
+function renderPopup() {
+  const backdrop = getMount();
+  if (!popupState.symbol) {
+    backdrop.hidden = true;
+    return;
+  }
+  backdrop.hidden = false;
+
+  const prefs = getChartPrefs();
+  const sym = popupState.symbol;
+  const qLen = popupState.queue.length;
+  const idx = popupState.index;
+  const sum = popupState.summary;
+
+  backdrop.innerHTML = `
+    <div class="rl-modal" role="dialog" aria-modal="true" aria-label="${esc(sym)} chart popup">
+      <div class="rl-card-head">
+        <div class="rl-group">
+          ${
+            qLen > 1
+              ? `<button type="button" id="sp-popup-prev" class="rl-btn" ${idx <= 0 ? "disabled" : ""} title="Previous stock">‹</button>
+                 <span class="rl-muted" style="font-size:11px">${idx + 1}/${qLen}</span>
+                 <button type="button" id="sp-popup-next" class="rl-btn" ${idx >= qLen - 1 ? "disabled" : ""} title="Next stock">›</button>`
+              : ""
+          }
+          <span><b>${esc(sym)}</b></span>
+          ${sum?.date ? `<span class="rl-muted" style="font-size:11px">${esc(formatDisplayDate(sum.date))}</span>` : ""}
+          ${[1, 5, 10, 15, 30]
+            .map(
+              (tf) =>
+                `<button type="button" class="rl-btn ${prefs.tf === tf ? "active" : ""}" data-sp-tf="${tf}">${tf}M</button>`,
+            )
+            .join("")}
+          ${renderIndicatorMenuHtml(prefs, { open: popupState.indMenuOpen })}
+        </div>
+        <div class="rl-group">
+          <span id="sp-popup-tooltip" class="rl-muted" style="font-size:12px">Hover chart for OHLC</span>
+          <button type="button" id="sp-open-detail" class="rl-btn primary" title="Open full detailed chart & analytics">Full Detailed Chart</button>
+          <button type="button" id="sp-popup-close" class="rl-btn">✕ Close</button>
+        </div>
+      </div>
+      <div id="sp-popup-chart" class="tradingview-chart" style="width:100%;height:500px">
+        ${
+          popupState.loading
+            ? `<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#e2e8f0;font-size:13px">Loading ${esc(sym)} chart…</div>`
+            : popupState.error
+              ? `<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#e2e8f0;font-size:13px">${esc(popupState.error)}</div>`
+              : ""
+        }
+      </div>
+    </div>
+  `;
+
+  const chartEl = backdrop.querySelector("#sp-popup-chart");
+  if (chartEl && sum?.available && Array.isArray(sum.bars) && sum.bars.length) {
+    const tipEl = backdrop.querySelector("#sp-popup-tooltip");
+    const chart = createStockChart(chartEl, {
+      onHover: (b) => {
+        if (tipEl) tipEl.textContent = formatHoverOhlc(b);
+      },
+    });
+    const chartStock = {
+      ...(sum.orderblockStock || {
+        symbol: sum.symbol,
+        sessionDate: sum.date,
+        bars: sum.bars,
+        zones: [],
+        ladder: [],
+        previousClose: sum.previousClose || sum.overview?.firstPrice || sum.bars[0].open,
+        direction: sum.direction || "both",
+        historyState: "full",
+      }),
+      bars: sum.bars,
+      previousClose: sum.previousClose ?? sum.orderblockStock?.previousClose ?? sum.bars[0].open,
+      pdh: sum.pdh ?? sum.orderblockStock?.pdh ?? null,
+      pdl: sum.pdl ?? sum.orderblockStock?.pdl ?? null,
+      confluenceMarkers: sum.confluence4Events || [],
+      allFourMarker: sum.allFourMarker || null,
+    };
+    chart.update(chartStock, {
+      timeframe: prefs.tf,
+      showVWAP: true,
+      showZones: prefs.showOB,
+      obMode: prefs.obMode,
+      filterObBySide: prefs.filterObBySide,
+      showLevels: prefs.showSR,
+      showOrb: prefs.showORB,
+      showPivots: prefs.showPivots,
+      showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
+      volMode: prefs.volMode,
+    });
+  }
+
+  backdrop.querySelectorAll("[data-sp-tf]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      setChartPrefs({ tf: Number(btn.dataset.spTf) || 10 });
+      renderPopup();
+    }),
+  );
+
+  backdrop.querySelectorAll(".rl-ind-menu").forEach((menu) => {
+    menu.addEventListener("toggle", () => {
+      popupState.indMenuOpen = menu.open;
+    });
+    bindIndicatorMenu(menu, () => {
+      popupState.indMenuOpen = true;
+      renderPopup();
+    });
+  });
+
+  backdrop.querySelector("#sp-popup-close")?.addEventListener("click", closePopup);
+
+  backdrop.querySelector("#sp-open-detail")?.addEventListener("click", () => {
+    const activeSym = popupState.symbol;
+    const cb = popupState.onOpenDetail;
+    closePopup();
+    if (typeof cb === "function" && activeSym) {
+      cb(activeSym);
+    }
+  });
+
+  backdrop.querySelector("#sp-popup-prev")?.addEventListener("click", () => {
+    if (popupState.index <= 0) return;
+    popupState.index -= 1;
+    const nextSym = popupState.queue[popupState.index];
+    if (nextSym) switchSymbol(nextSym);
+  });
+
+  backdrop.querySelector("#sp-popup-next")?.addEventListener("click", () => {
+    if (popupState.index >= popupState.queue.length - 1) return;
+    popupState.index += 1;
+    const nextSym = popupState.queue[popupState.index];
+    if (nextSym) switchSymbol(nextSym);
+  });
+}
+
+function switchSymbol(sym) {
+  const state = window.OrderbookApp?.getState?.();
+  const stock = state?.snapshot?.find((s) => s.symbol === sym) || null;
+  popupState.symbol = sym;
+  popupState.stock = stock;
+  popupState.summary = null;
+  fetchSummaryIfNeeded();
+}
+
+if (!window.__spPopupKeyBound) {
+  window.__spPopupKeyBound = true;
+  window.addEventListener("keydown", (e) => {
+    if (!popupState.symbol) return;
+    const tag = e.target?.tagName;
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closePopup();
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      document.getElementById("sp-popup-prev")?.click();
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      document.getElementById("sp-popup-next")?.click();
+    }
+  });
+}
+
+window.OrderbookStockPopup = {
+  open({ symbol, stock = null, date = null, queue = [], index = 0, onOpenDetail = null } = {}) {
+    if (!symbol) return;
+    popupState.symbol = symbol;
+    popupState.stock = stock;
+    popupState.date = date;
+    popupState.queue = Array.isArray(queue) && queue.length ? queue : [symbol];
+    popupState.index = Math.max(0, Math.min(popupState.queue.length - 1, index));
+    popupState.onOpenDetail = onOpenDetail;
+    popupState.summary = null;
+    fetchSummaryIfNeeded();
+  },
+  close: closePopup,
+  isOpen: () => Boolean(popupState.symbol),
+  fetchSummary: fetchStockSummaryWithPdhl,
+};

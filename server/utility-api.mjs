@@ -18,6 +18,7 @@ import { YahooProvider } from "./provider-contract.mjs";
 import { fetchYahooChart, normalizeYahooStock } from "./yahoo.mjs";
 import { UpstoxAuth } from "./upstox-auth.mjs";
 import { UpstoxInstrumentMapper } from "./upstox-instruments.mjs";
+import { getSectorStripsForDate } from "./sector-chart-cache.mjs";
 import { UpstoxProvider } from "./upstox.mjs";
 import { UpstoxLiveFeed } from "./upstox-ws.mjs";
 import { MarketHub } from "./market-hub.mjs";
@@ -31,6 +32,7 @@ import { SnapshotRecorder } from "./replay/snapshot-recorder.mjs";
 import { SnapshotAnalyzer } from "./replay/snapshot-analyzer.mjs";
 import { EngineFilterScanner } from "./alerts/engine-filter-scanner.mjs";
 import { HomeConfluenceTracker } from "./replay/home-confluence-tracker.mjs";
+import { SectorFlowService } from "./sector-flow-service.mjs";
 import { sendJson, sendBytes } from "./http-response.mjs";
 import path from "node:path";
 const fail = (message, status = 400) =>
@@ -127,6 +129,7 @@ export function createUtilityApi(
   const homeTracker = new HomeConfluenceTracker({ snapshotRecorder });
   const homeAnalyzer = new SnapshotAnalyzer(snapshotRecorder);
   const replayApi = createReplayApi({ market, engines, snapshotRecorder });
+  const sectorFlow = new SectorFlowService({ market, snapshotRecorder });
   if (market.providerId === "upstox") {
     benchmark.setProvider(upstoxProvider);
     market.liveFeed = upstoxLiveFeed;
@@ -216,6 +219,7 @@ export function createUtilityApi(
     if (
       !p.startsWith("/api/market/") &&
       !p.startsWith("/api/engines") &&
+      !p.startsWith("/api/sector-flow") &&
       !p.startsWith("/api/replay/") &&
       !p.startsWith("/api/sessions") &&
       !p.startsWith("/api/derivatives/") &&
@@ -422,6 +426,19 @@ export function createUtilityApi(
         await sendJson(req, res, { engines: engines.list() });
         return true;
       }
+      if (p === "/api/sector-flow") {
+        const date = q.get("date") || null;
+        const at = q.get("at") || null;
+        const data = await sectorFlow.getFlow({ date, at });
+        await sendJson(req, res, data);
+        return true;
+      }
+      if (p === "/api/sector-flow/timeline") {
+        const date = q.get("date") || null;
+        const data = await sectorFlow.getTimeline({ date });
+        await sendJson(req, res, data);
+        return true;
+      }
       if (p === "/api/alerts/engine-filter") {
         const date = q.get("date") || market.status()?.sessionDate || istDate(Date.now());
         let summary = alertScanner.getSummary(date);
@@ -613,11 +630,16 @@ export function createUtilityApi(
             sector: sectorBySymbol.get(r.symbol) || "—",
           }));
 
+        const sectorStrips = sessionDate
+          ? await getSectorStripsForDate({ date: sessionDate, market, cacheBase: market?.cacheDir })
+          : {};
+
         await sendJson(req, res, {
           revision: obBoard.revision ?? status?.revision ?? 0,
           asOf,
           sessionDate,
           marketHours: !!status?.marketHours,
+          sectorStrips,
           confluence4: {
             bullish: enrichConf4(tracked.confluence4?.bullish, "BULL"),
             bearish: enrichConf4(tracked.confluence4?.bearish, "BEAR"),

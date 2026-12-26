@@ -1,7 +1,8 @@
 import {distributionBands} from './analysis-options.js';
-import {formatNumber as num} from './format.js';
+import {formatISTTimestamp} from './exchange-calendar.js';
+import {formatDisplayDate} from './format.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const at=value=>new Date(value).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'});
+const at=value=>formatISTTimestamp(value);
 async function api(url,options){const response=await fetch(url,options),data=await response.json();if(!response.ok)throw Error(data.error||'Request failed');return data;}
 export function mountMarketTools(app){
  const root=document.getElementById('market-tools');let logoMessage='',logos=[];

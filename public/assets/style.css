@@ -2812,35 +2812,38 @@ body {
   --amber: #d98a06;
 }
 body {
-  padding-left: 224px;
+  padding-left: 166px;
 }
 .topbar {
   position: fixed;
   left: 0;
   top: 0;
-  width: 224px;
+  width: 166px;
   height: 100dvh;
   flex-direction: column;
   align-items: stretch;
-  gap: 28px;
-  padding: 22px 14px;
+  gap: 20px;
+  padding: 18px 10px;
   background: var(--bg);
   border-right: 1px solid var(--line);
   border-bottom: 0;
 }
 .brand {
-  padding: 0 8px;
+  padding: 0 6px;
 }
 .main-nav {
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   align-self: stretch;
 }
 .main-nav > a {
-  min-height: 40px;
+  min-height: 38px;
+  padding: 0 10px;
+  gap: 9px;
   border-radius: 10px;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
   transition:
     background 0.15s,
     color 0.15s;
@@ -2861,9 +2864,35 @@ body {
   flex-wrap: wrap;
   justify-content: center;
 }
-.header-actions #import-button {
-  width: 100%;
-  margin-top: 10px;
+.topbar > .header-actions,
+.topbar > .account-trigger,
+.topbar > #workspace-sync {
+  display: none !important;
+}
+.settings-tools-slot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.settings-tools-slot .header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+.settings-tools-slot .header-actions #import-button {
+  width: auto;
+  margin-top: 0;
+}
+.settings-tools-slot .account-trigger {
+  margin: 0 !important;
+  max-width: none !important;
+}
+.settings-tools-slot .workspace-sync {
+  padding: 0 6px;
+  font-size: 12px;
 }
 .session-bar {
   font-size: 11px;
@@ -3123,4 +3152,43 @@ body[data-view="marketlab"] .workspace-toolbar {
     width: 16px;
     height: 16px;
   }
+}
+
+/* Detail View: Chart First + Popup-style Controlled Timeframe & Indicator Dropdown */
+#stock-dialog #timeframe-controls,
+#stock-dialog .chart-switches,
+#stock-dialog .detail-context-tools,
+#stock-dialog .detail-indicator-controls {
+  display: none !important;
+}
+#stock-dialog .chart-toolbar {
+  margin: 10px 0 8px;
+  padding: 0;
+  display: block;
+}
+.detail-popup-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.detail-popup-controls .rl-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+#stock-dialog.detail-expanded .detail-chart-wrap {
+  height: clamp(380px, 58dvh, 660px);
+}
+#stock-dialog .detail-price-row {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+#stock-dialog .detail-bottom,
+#stock-dialog #chart-notes,
+#stock-dialog #detail-analysis {
+  display: none !important;
 }

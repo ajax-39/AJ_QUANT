@@ -226,4 +226,51 @@ export class UpstoxProvider {
     if (!bars.length) throw new UpstoxError('Requested Nifty 50 session is not available from Upstox.', 404);
     return { date, bars, fetchedAt: now, source: 'Upstox API', symbol: instrumentKey };
   }
+
+  async fetchIndexSession(instrumentKey, date, { now = Date.now() } = {}) {
+    await this.ensureReady();
+    const targetMs = Date.parse(`${date}T12:00:00+05:30`);
+    const refNow = Number.isFinite(targetMs) ? targetMs : now;
+    const toDate = date;
+    const fromDate = formatIstOffsetDate(refNow, -7);
+    const fromDailyDate = formatIstOffsetDate(refNow, -14);
+
+    let intradayToday = [];
+    if (sessionDate(now) === date) {
+      try {
+        intradayToday = await this._fetchIntraday(instrumentKey, 'minutes', 1);
+      } catch (error) {
+        if (error.status === 401 || error.status === 429) throw error;
+      }
+    }
+
+    let historical = [];
+    try {
+      historical = await this._fetchHistorical(instrumentKey, 'minutes', 1, toDate, fromDate);
+    } catch (error) {
+      if (error.status === 401 || error.status === 429) throw error;
+      if (!intradayToday.length) throw error;
+    }
+
+    let pdh = null;
+    let pdl = null;
+    let previousClose = null;
+    try {
+      const dailyBars = await this._fetchHistorical(instrumentKey, 'days', 1, toDate, fromDailyDate);
+      const priorDaily = dailyBars.filter((b) => sessionDate(b.time) < date);
+      const prev = priorDaily.at(-1) || null;
+      if (prev) {
+        pdh = prev.high ?? null;
+        pdl = prev.low ?? null;
+        previousClose = prev.close ?? null;
+      }
+    } catch {
+      // Daily levels optional
+    }
+
+    const all = mergeUpstoxCandleLists(historical, intradayToday);
+    const bars = all.filter((b) => candleInSession(b.time) && sessionDate(b.time) === date);
+    if (previousClose == null && bars.length) previousClose = bars[0].open;
+    return { date, instrumentKey, bars, pdh, pdl, previousClose, fetchedAt: now };
+  }
 }

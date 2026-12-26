@@ -26,7 +26,18 @@ export const istDate = (time=Date.now()) => new Date(time+IST_OFFSET_MS).toISOSt
 export const minuteOfDay = (time=Date.now()) => {const d=new Date(time+IST_OFFSET_MS);return d.getUTCHours()*60+d.getUTCMinutes();};
 export const sessionTimestamp=(date,minute=0)=>Date.parse(date+'T00:00:00+05:30')+minute*60000;
 const stamp=new Intl.DateTimeFormat('en-GB',{timeZone:MARKET_TIME_ZONE,day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-export const formatISTTimestamp=value=>stamp.format(new Date(value))+' IST';
+const MONTHS=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+export const formatISTTimestamp=value=>{
+ const ms=value instanceof Date?value.getTime():Number(value);
+ if(!Number.isFinite(ms))return stamp.format(new Date(value))+' IST';
+ const ist=new Date(ms+IST_OFFSET_MS);
+ const d=String(ist.getUTCDate()).padStart(2,'0');
+ const m=MONTHS[ist.getUTCMonth()];
+ const y=ist.getUTCFullYear();
+ const hh=String(ist.getUTCHours()).padStart(2,'0');
+ const mm=String(ist.getUTCMinutes()).padStart(2,'0');
+ return `${d}-${m}-${y}, ${hh}:${mm} IST`;
+};
 export const istGreeting=(time=Date.now())=>minuteOfDay(time)<720?'morning':minuteOfDay(time)<1080?'afternoon':'evening';
 export function latestTradingSession(now=Date.now()){
  let date=istDate(now),session=exchangeSession(date);if(!session.trading||now<sessionTimestamp(date,session.open))do{date=new Date(sessionTimestamp(date)-86400000+43200000).toISOString().slice(0,10);session=exchangeSession(date);}while(!session.trading);

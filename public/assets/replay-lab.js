@@ -1,4 +1,6 @@
 import { createStockChart } from "./chart-loader.js";
+import { getChartPrefs, setChartPrefs, renderIndicatorMenuHtml, bindIndicatorMenu, formatHoverOhlc } from "./chart-prefs.js";
+import { renderSectorStripHtml, compareBySectorStrip } from "./sector-strip.js";
 
 const ENGINE_LABELS = {
   orderblock: "OrderBlock",
@@ -17,7 +19,7 @@ const state = {
   metricsCatalog: {},
   sectorBySymbol: {},
   selectedDate: "",
-  activeTab: "timeline", // "timeline" | "board" | "cross" | "backtest"
+  activeTab: "daytop", // "daytop" | "gainers" | "timeline" | "board"
   engine: "orderblock",
   mode: "simplified", // "simplified" | "detailed"
   stepMinutes: 5, // 1 | 5
@@ -37,13 +39,7 @@ const state = {
   timelineData: null,
   summaryData: null,
   summaryTopN: 5,
-  summaryChartTf: 10,
-  chartShowOB: true,
-  chartObMode: "smc",
-  chartFilterObBySide: true,
-  chartShowSR: false,
-  chartShowORB: true,
-  chartShowPivots: true,
+  indMenuOpen: false,
   popupSummary: null,
   popupQueue: [],
   popupIndex: -1,
@@ -54,17 +50,38 @@ const state = {
   confluence4Data: null,
   dayTopN: 5,
   dayTopEngine: "all",
-  dayTopFilter: "all4-only",
-  dayTopObMode: "smc",
-  dayTopEmaFilter: "yes",
   dayTopSort: "all4",
+  dayTopSortBull: "all4",
+  dayTopSortBear: "all4",
   dayTopData: null,
-  backtestData: null,
-  backtestSubTab: "signals",
-  backtestConfluence: 1,
-  backtestSide: "BOTH",
-  backtestMinJump: 5,
-  backtestSurgeMaxRank: 20,
+  gainersData: null,
+  sectorStrips: {},
+  gainersSort: "change",
+  gainersSortBull: "change",
+  gainersSortBear: "change",
+  filterMenuOpen: false,
+  dayTopFilters: {
+    pdhl: true,
+    pdhlPending: false,
+    ob: true,
+    obMode: "smc",
+    orb: true,
+    ema: true,
+    emaAlign: "yes",
+    sector: "all",
+    search: "",
+  },
+  gainersFilters: {
+    pdhl: false,
+    pdhlPending: false,
+    ob: false,
+    obMode: "smc",
+    orb: false,
+    ema: false,
+    emaAlign: "yes",
+    sector: "all",
+    search: "",
+  },
   notice: "",
 };
 
@@ -192,6 +209,8 @@ async function loadSession(date) {
   state.summaryData = null;
   state.confluence4Data = null;
   state.popupSummary = null;
+  state.gainersData = null;
+  state.sectorStrips = {};
   const meta = await apiJson(`/api/replay/session?date=${encodeURIComponent(date)}`);
   state.symbols = meta.symbols || [];
   if (!state.timelineSymbol && state.symbols.length) {
@@ -217,14 +236,9 @@ async function loadCurrentViewData() {
       `/api/replay/checkpoint?date=${encodeURIComponent(state.selectedDate)}&engine=${encodeURIComponent(state.engine)}&index=${state.checkpointIdx}&step=${state.stepMinutes}&topN=${state.topN}&search=${encodeURIComponent(state.search)}`,
     );
     state.boardData = res;
+    if (res.sectorStrips) state.sectorStrips = res.sectorStrips;
     state.checkpoints = res.checkpoints || [];
     state.checkpointIdx = res.index || 0;
-  } else if (state.activeTab === "cross") {
-    const hhmm = state.checkpoints[state.checkpointIdx]?.hhmm || "";
-    const res = await apiJson(
-      `/api/replay/cross-engine?date=${encodeURIComponent(state.selectedDate)}&hhmm=${encodeURIComponent(hhmm)}&topN=${state.topN}`,
-    );
-    state.crossData = res;
   } else if (state.activeTab === "timeline" && state.timelineSymbol) {
     const res = await apiJson(
       `/api/replay/timeline?date=${encodeURIComponent(state.selectedDate)}&symbol=${encodeURIComponent(state.timelineSymbol)}&engines=${encodeURIComponent(state.timelineEngines.join(","))}&step=${state.stepMinutes}`,
@@ -235,6 +249,13 @@ async function loadCurrentViewData() {
       `/api/replay/day-top-entries?date=${encodeURIComponent(state.selectedDate)}&engine=${encodeURIComponent(state.dayTopEngine)}&topN=${state.dayTopN}`,
     );
     state.dayTopData = res;
+    if (res.sectorStrips) state.sectorStrips = res.sectorStrips;
+  } else if (state.activeTab === "gainers") {
+    const res = await apiJson(
+      `/api/replay/gainers-losers?date=${encodeURIComponent(state.selectedDate)}`,
+    );
+    state.gainersData = res;
+    if (res.sectorStrips) state.sectorStrips = res.sectorStrips;
   }
 }
 
@@ -263,7 +284,10 @@ async function runBacktest() {
 
 function sectorCell(sym) {
   const sec = state.sectorBySymbol?.[sym] || "—";
-  return `<td class="rl-muted" style="font-size:11px;white-space:nowrap">${sec}</td>`;
+  if (sec === "—") {
+    return `<td class="rl-muted" style="font-size:11px;white-space:nowrap">—</td>`;
+  }
+  return `<td style="font-size:11px;white-space:nowrap"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><button type="button" class="rl-sym-link" data-open-sector="${sec}" style="color:#fff;font-weight:500" title="Open ${sec} index chart">${sec}</button>${renderSectorStripHtml(state.sectorStrips?.[sec], sec)}</div></td>`;
 }
 
 function renderBoardColumn(rows, side, total) {
@@ -562,37 +586,20 @@ function renderStockSummaryCard() {
         <div style="border-top:1px solid var(--border,#232c3b);padding-top:10px">
           <div class="rl-group" style="justify-content:space-between;margin-bottom:6px">
             <div class="rl-group">
-              <span class="rl-label">${sum.symbol} Chart (${sum.date})</span>
-              ${[1, 5, 10, 15, 30]
-                .map(
-                  (tf) =>
-                    `<button class="rl-btn ${state.summaryChartTf === tf ? "active" : ""}" data-sum-tf="${tf}">${tf}M</button>`,
-                )
-                .join("")}
-              <label class="rl-chip ${state.chartShowOB ? "active" : ""}" style="margin-left:6px">
-                <input type="checkbox" class="rl-toggle-ob" ${state.chartShowOB ? "checked" : ""} /> OB
-              </label>
-              <select class="rl-select rl-toggle-ob-mode" style="padding:2px 6px;font-size:11px" title="OB Detection Mode (SMC OB works on 10M/15M)">
-                <option value="smc" ${state.chartObMode === "smc" ? "selected" : ""}>SMC OB</option>
-                <option value="engine" ${state.chartObMode === "engine" ? "selected" : ""}>Engine OB</option>
-              </select>
-              ${state.chartShowOB && state.chartObMode === "smc" && state.summaryChartTf !== 10 && state.summaryChartTf !== 15 ? '<span class="rl-muted" style="font-size:11px">(10M/15M only)</span>' : ""}
-              <label class="rl-chip ${state.chartFilterObBySide ? "active" : ""}" title="Show only OBs matching chart direction">
-                <input type="checkbox" class="rl-toggle-ob-side" ${state.chartFilterObBySide ? "checked" : ""} /> Side OB
-              </label>
-              <label class="rl-chip ${state.chartShowSR ? "active" : ""}">
-                <input type="checkbox" class="rl-toggle-sr" ${state.chartShowSR ? "checked" : ""} /> S/R
-              </label>
-              <label class="rl-chip ${state.chartShowORB ? "active" : ""}">
-                <input type="checkbox" class="rl-toggle-orb" ${state.chartShowORB ? "checked" : ""} /> ORB
-              </label>
-              <label class="rl-chip ${state.chartShowPivots ? "active" : ""}" title="Show Traditional Pivot Points (Bias-filtered)">
-                <input type="checkbox" class="rl-toggle-pivots" ${state.chartShowPivots ? "checked" : ""} /> Pivots
-              </label>
+              <span class="rl-label">${sum.symbol} Chart</span>
+              ${(() => {
+                const prefs = getChartPrefs();
+                return `${[1, 5, 10, 15, 30]
+                  .map(
+                    (tf) =>
+                      `<button class="rl-btn ${prefs.tf === tf ? "active" : ""}" data-sum-tf="${tf}">${tf}M</button>`,
+                  )
+                  .join("")}${renderIndicatorMenuHtml(prefs, { open: state.indMenuOpen })}`;
+              })()}
             </div>
             <span id="rl-summary-tooltip" class="rl-muted" style="font-size:12px">Hover chart for OHLC</span>
           </div>
-          <div id="rl-summary-chart" class="tradingview-chart" style="width:100%;height:360px"></div>
+          <div id="rl-summary-chart" class="tradingview-chart" style="width:100%;height:420px"></div>
         </div>
       </div>
     </div>
@@ -890,74 +897,193 @@ function renderTimelineView() {
   `;
 }
 
-function getDayTopOb(r, obMode = state.dayTopObMode) {
+function activeFilters() {
+  return state.activeTab === "gainers" ? state.gainersFilters : state.dayTopFilters;
+}
+
+function getDayTopOb(r, obMode = activeFilters().obMode) {
   return obMode === "smc"
     ? { ts: r.smcObTs ?? null, timeIst: r.smcObTimeIst ?? null }
     : { ts: r.firstObTs ?? null, timeIst: r.firstObTimeIst ?? null };
 }
 
-function getDayTopAll4(r, obMode = state.dayTopObMode) {
+function getDayTopAll4(r, obMode = activeFilters().obMode) {
   return obMode === "smc"
     ? { ts: r.allFourSmcTs ?? null, timeIst: r.allFourSmcTimeIst ?? null }
     : { ts: r.allFourTs ?? null, timeIst: r.allFourTimeIst ?? null };
 }
 
-function filterAndSortDayTopRows(rows) {
-  const filterMode = state.dayTopFilter || "all4-only";
-  const emaFilter = state.dayTopEmaFilter || "all";
-  const sortMode = state.dayTopSort || "all4";
+function applyUniversalFilters(rows, sortMode, defaultSideOrder = 1, f = activeFilters()) {
   let list = Array.isArray(rows) ? [...rows] : [];
-  if (filterMode === "pdhl-only") {
+  if (f.pdhl && !f.pdhlPending) {
     list = list.filter((r) => r.pdhlBreakoutTs != null);
-  } else if (filterMode === "ob-only") {
-    list = list.filter((r) => getDayTopOb(r).ts != null);
-  } else if (filterMode === "orb-only") {
+  }
+  if (f.ob) {
+    list = list.filter((r) => getDayTopOb(r, f.obMode).ts != null);
+  }
+  if (f.orb) {
     list = list.filter((r) => r.orbBreakoutTs != null);
-  } else if (filterMode === "all4-only") {
-    list = list.filter((r) => getDayTopAll4(r).ts != null);
   }
-  if (emaFilter === "yes") {
-    list = list.filter((r) => r.dailyEmaAligned === true);
-  } else if (emaFilter === "no") {
-    list = list.filter((r) => r.dailyEmaAligned === false);
+  if (f.ema) {
+    const want = f.emaAlign === "yes";
+    list = list.filter((r) => r.dailyEmaAligned === want);
   }
-  if (sortMode === "pdhl") {
+  if (f.sector && f.sector !== "all") {
+    list = list.filter((r) => (r.sector || sectorOf(r.symbol) || "") === f.sector);
+  }
+  const q = String(f.search || "").trim().toUpperCase();
+  if (q) {
+    list = list.filter((r) => r.symbol.includes(q));
+  }
+
+  if (sortMode === "change") {
+    list.sort((a, b) =>
+      defaultSideOrder >= 0
+        ? (b.changePct ?? 0) - (a.changePct ?? 0) || a.symbol.localeCompare(b.symbol)
+        : (a.changePct ?? 0) - (b.changePct ?? 0) || a.symbol.localeCompare(b.symbol),
+    );
+  } else if (sortMode === "pdhl") {
     list.sort(
       (a, b) =>
         (a.pdhlBreakoutTs ?? Number.POSITIVE_INFINITY) - (b.pdhlBreakoutTs ?? Number.POSITIVE_INFINITY) ||
-        a.firstTs - b.firstTs ||
+        (a.firstTs ?? 0) - (b.firstTs ?? 0) ||
         a.symbol.localeCompare(b.symbol),
     );
   } else if (sortMode === "ob") {
     list.sort(
       (a, b) =>
-        (getDayTopOb(a).ts ?? Number.POSITIVE_INFINITY) - (getDayTopOb(b).ts ?? Number.POSITIVE_INFINITY) ||
-        a.firstTs - b.firstTs ||
+        (getDayTopOb(a, f.obMode).ts ?? Number.POSITIVE_INFINITY) -
+          (getDayTopOb(b, f.obMode).ts ?? Number.POSITIVE_INFINITY) ||
+        (a.firstTs ?? 0) - (b.firstTs ?? 0) ||
         a.symbol.localeCompare(b.symbol),
     );
   } else if (sortMode === "orb") {
     list.sort(
       (a, b) =>
         (a.orbBreakoutTs ?? Number.POSITIVE_INFINITY) - (b.orbBreakoutTs ?? Number.POSITIVE_INFINITY) ||
-        a.firstTs - b.firstTs ||
+        (a.firstTs ?? 0) - (b.firstTs ?? 0) ||
         a.symbol.localeCompare(b.symbol),
     );
   } else if (sortMode === "all4") {
     list.sort(
       (a, b) =>
-        (getDayTopAll4(a).ts ?? Number.POSITIVE_INFINITY) - (getDayTopAll4(b).ts ?? Number.POSITIVE_INFINITY) ||
-        a.firstTs - b.firstTs ||
+        (getDayTopAll4(a, f.obMode).ts ?? Number.POSITIVE_INFINITY) -
+          (getDayTopAll4(b, f.obMode).ts ?? Number.POSITIVE_INFINITY) ||
+        (a.firstTs ?? 0) - (b.firstTs ?? 0) ||
         a.symbol.localeCompare(b.symbol),
     );
+  } else if (sortMode === "sector-pdhl") {
+    const dirSide = defaultSideOrder >= 0 ? "BULL" : "BEAR";
+    list.sort(
+      (a, b) =>
+        compareBySectorStrip(
+          a.sector || sectorOf(a.symbol),
+          b.sector || sectorOf(b.symbol),
+          dirSide,
+          state.sectorStrips,
+        ) ||
+        (defaultSideOrder >= 0
+          ? (b.changePct ?? 0) - (a.changePct ?? 0)
+          : (a.changePct ?? 0) - (b.changePct ?? 0)) ||
+        a.symbol.localeCompare(b.symbol),
+    );
+  } else if (sortMode === "symbol") {
+    list.sort((a, b) => a.symbol.localeCompare(b.symbol));
   } else {
     list.sort(
       (a, b) =>
-        a.firstTs - b.firstTs ||
-        a.entryRank - b.entryRank ||
+        (a.firstTs ?? 0) - (b.firstTs ?? 0) ||
+        (a.entryRank ?? 0) - (b.entryRank ?? 0) ||
         a.symbol.localeCompare(b.symbol),
     );
   }
   return list;
+}
+
+function renderUniversalFilterMenuHtml({ sectors = [], sortMode, sortOptions = [], sortKey = "dayTopSort", f = activeFilters() }) {
+  const activeCount =
+    (f.pdhl ? 1 : 0) +
+    (f.ob ? 1 : 0) +
+    (f.orb ? 1 : 0) +
+    (f.ema ? 1 : 0) +
+    (f.sector !== "all" ? 1 : 0) +
+    (String(f.search || "").trim() ? 1 : 0);
+  return `
+    <details class="rl-ind-menu rl-filter-menu" ${state.filterMenuOpen ? "open" : ""}>
+      <summary class="rl-btn ${activeCount ? "active" : ""}">Filters${activeCount ? ` (${activeCount})` : ""} ▾</summary>
+      <div class="rl-ind-panel" style="min-width:270px">
+        <div class="rl-ind-group" style="flex-direction:row;justify-content:space-between;padding-bottom:6px">
+          <button type="button" class="rl-btn" data-filter-preset="all4" style="padding:3px 8px;font-size:11px">All 4 Ready</button>
+          <button type="button" class="rl-btn" data-filter-preset="clear" style="padding:3px 8px;font-size:11px">Clear All</button>
+        </div>
+        <div class="rl-ind-group">
+          <label class="rl-ind-row">
+            <input type="checkbox" data-uf-key="pdhl" ${f.pdhl ? "checked" : ""} />
+            <span>PDHL Breakout (≤ 1PM)</span>
+          </label>
+          <div class="rl-ind-sub ${f.pdhl ? "" : "disabled"}">
+            <label class="rl-ind-subrow">
+              <input type="checkbox" data-uf-key="pdhlPending" ${f.pdhlPending ? "checked" : ""} ${f.pdhl ? "" : "disabled"} />
+              <span>Include Pending</span>
+            </label>
+          </div>
+        </div>
+        <div class="rl-ind-group">
+          <label class="rl-ind-row">
+            <input type="checkbox" data-uf-key="ob" ${f.ob ? "checked" : ""} />
+            <span>OB Confirmed (≤ 1PM)</span>
+          </label>
+          <div class="rl-ind-sub">
+            <label class="rl-ind-subrow">
+              <span>Type</span>
+              <select class="rl-select rl-ind-sel" data-uf-key="obMode">
+                <option value="smc" ${f.obMode === "smc" ? "selected" : ""}>SMC OB (10M)</option>
+                <option value="engine" ${f.obMode === "engine" ? "selected" : ""}>Engine OB</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <label class="rl-ind-row">
+          <input type="checkbox" data-uf-key="orb" ${f.orb ? "checked" : ""} />
+          <span>30M / 1H ORB (≤ 1PM)</span>
+        </label>
+        <div class="rl-ind-group">
+          <label class="rl-ind-row">
+            <input type="checkbox" data-uf-key="ema" ${f.ema ? "checked" : ""} />
+            <span>Daily EMA (9 vs 20)</span>
+          </label>
+          <div class="rl-ind-sub ${f.ema ? "" : "disabled"}">
+            <label class="rl-ind-subrow">
+              <span>Bias</span>
+              <select class="rl-select rl-ind-sel" data-uf-key="emaAlign" ${f.ema ? "" : "disabled"}>
+                <option value="yes" ${f.emaAlign === "yes" ? "selected" : ""}>Yes (Aligned)</option>
+                <option value="no" ${f.emaAlign === "no" ? "selected" : ""}>No (Against)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="rl-ind-group">
+          <label class="rl-ind-subrow">
+            <span>Sector</span>
+            <select class="rl-select rl-ind-sel" data-uf-key="sector" style="max-width:155px">
+              <option value="all" ${f.sector === "all" ? "selected" : ""}>All Sectors</option>
+              ${sectors.map((s) => `<option value="${s}" ${f.sector === s ? "selected" : ""}>${s}</option>`).join("")}
+            </select>
+          </label>
+          <label class="rl-ind-subrow">
+            <span>Search</span>
+            <input type="text" class="rl-input" data-uf-search value="${f.search || ""}" placeholder="Symbol..." style="padding:3px 6px;font-size:11px;width:130px" />
+          </label>
+        </div>
+        <label class="rl-ind-subrow">
+          <span>Sort By</span>
+          <select class="rl-select rl-ind-sel" data-uf-sort="${sortKey}">
+            ${sortOptions.map(([val, lbl]) => `<option value="${val}" ${sortMode === val ? "selected" : ""}>${lbl}</option>`).join("")}
+          </select>
+        </label>
+      </div>
+    </details>
+  `;
 }
 
 function fmtDisplayDate(iso) {
@@ -1023,25 +1149,28 @@ function renderDayTopView() {
   const d = state.dayTopData;
   const n = state.dayTopN || 5;
   const eng = state.dayTopEngine || "all";
-  const filterMode = state.dayTopFilter || "all4-only";
-  const obMode = state.dayTopObMode || "smc";
-  const emaFilter = state.dayTopEmaFilter || "all";
+  const f = state.dayTopFilters;
+  const obMode = f.obMode || "smc";
   const sortMode = state.dayTopSort || "all4";
-  const enginesToShow = eng === "all" ? ENGINES : [eng];
 
   const isSimp = state.mode === "simplified";
-  const showArrival = !isSimp || (filterMode === "none" && sortMode === "arrival");
+  const all3 = f.pdhl && f.ob && f.orb;
+  const showArrival = !isSimp || (!f.pdhl && !f.ob && !f.orb && sortMode === "arrival");
   const showExit = !isSimp;
-  const showPdhl = !isSimp || filterMode === "pdhl-only" || filterMode === "pdhl-all" || (filterMode === "none" && sortMode === "pdhl");
-  const showOb = !isSimp || filterMode === "ob-only" || (filterMode === "none" && sortMode === "ob");
-  const showOrb = !isSimp || filterMode === "orb-only" || (filterMode === "none" && sortMode === "orb");
-  const showAll4 = !isSimp || filterMode === "all4-only" || (filterMode === "none" && sortMode === "all4");
+  const showPdhl = !isSimp || (f.pdhl && !all3) || f.pdhlPending || sortMode === "pdhl";
+  const showOb = !isSimp || (f.ob && !all3) || sortMode === "ob";
+  const showOrb = !isSimp || (f.orb && !all3) || sortMode === "orb";
+  const showAll4 = !isSimp || all3 || sortMode === "all4";
   const visibleTimeCols = [showArrival, showExit, showPdhl, showOb, showOrb, showAll4].filter(Boolean).length;
+
+  const allSectors = [...new Set(Object.values(state.sectorBySymbol || {}).filter(Boolean))].sort();
 
   const renderCol = (engId, rawRows, side) => {
     const isBull = side === "BULL";
     const engLabel = engId === "all" ? "All 4 Engines" : ENGINE_LABELS[engId] || engId;
-    const rows = filterAndSortDayTopRows(rawRows);
+    const sideSortKey = isBull ? "dayTopSortBull" : "dayTopSortBear";
+    const sideSort = state[sideSortKey] || sortMode;
+    const rows = applyUniversalFilters(rawRows, sideSort, isBull ? 1 : -1);
     return `
       <div class="rl-card">
         <div class="rl-card-head ${isBull ? "bull" : "bear"}">
@@ -1062,7 +1191,7 @@ function renderDayTopView() {
                 ${showOrb ? "<th>30M/1H ORB</th>" : ""}
                 ${showAll4 ? "<th>All 4 Time</th>" : ""}
                 <th>Symbol</th>
-                <th>Sector</th>
+                <th><button type="button" class="rl-sym-link" data-col-sort="${sideSortKey}:sector-pdhl:all4" style="color:#fff" title="Sort by Sector 15M PDHL">Sector ${sideSort === "sector-pdhl" ? "▼" : "⇅"}</button></th>
                 <th>Daily EMA</th>
                 <th>Engines</th>
               </tr>
@@ -1080,7 +1209,7 @@ function renderDayTopView() {
                         const lvlTitle = lvlVal != null ? `${lvlLabel}: ${Number(lvlVal).toFixed(2)}` : `${lvlLabel} unavailable`;
                         const pdhlCell = r.pdhlBreakoutTimeIst
                           ? `<span title="${lvlTitle} · 5m close ≤ 1:00 PM"><b>${r.pdhlBreakoutTimeIst}</b></span>`
-                          : filterMode === "pdhl-all"
+                          : f.pdhlPending
                             ? `<span class="rl-muted" title="${lvlTitle}">⏳ Pending</span>`
                             : `<span class="rl-muted" title="${lvlTitle}">—</span>`;
                         const obInfo = getDayTopOb(r, obMode);
@@ -1119,7 +1248,7 @@ function renderDayTopView() {
                   </tr>`;
                       })
                       .join("")
-                  : `<tr><td colspan="${visibleTimeCols + 4}" class="rl-empty">No ${isBull ? "bullish" : "bearish"} stocks ${filterMode !== "none" || emaFilter !== "all" ? "matching filter " : ""}entered Top ${n} in ${engLabel} on ${d?.date || state.selectedDate || "—"}.</td></tr>`
+                  : `<tr><td colspan="${visibleTimeCols + 4}" class="rl-empty">No ${isBull ? "bullish" : "bearish"} stocks matching filters entered Top ${n} in ${engLabel} on ${d?.date || state.selectedDate || "—"}.</td></tr>`
               }
             </tbody>
           </table>
@@ -1143,35 +1272,20 @@ function renderDayTopView() {
           <option value="all" ${eng === "all" ? "selected" : ""}>All 4 Engines</option>
           ${ENGINES.map((e) => `<option value="${e}" ${eng === e ? "selected" : ""}>${ENGINE_LABELS[e]}</option>`).join("")}
         </select>
-        <span class="rl-label">Filter:</span>
-        <select id="rl-daytop-filter" class="rl-select" title="Filter stocks by condition">
-          <option value="none" ${filterMode === "none" ? "selected" : ""}>No Filter</option>
-          <option value="pdhl-only" ${filterMode === "pdhl-only" ? "selected" : ""}>PDHL Filter (Breakout ≤ 1PM)</option>
-          <option value="pdhl-all" ${filterMode === "pdhl-all" ? "selected" : ""}>PDHL Filter (Breakout ≤ 1PM + Pending)</option>
-          <option value="ob-only" ${filterMode === "ob-only" ? "selected" : ""}>OB Filter (Confirmed ≤ 1PM)</option>
-          <option value="orb-only" ${filterMode === "orb-only" ? "selected" : ""}>30M/1H ORB Filter (≤ 1PM)</option>
-          <option value="all4-only" ${filterMode === "all4-only" ? "selected" : ""}>All 4 Ready (≤ 1PM)</option>
-        </select>
-        <span class="rl-label">OB:</span>
-        <select id="rl-daytop-obmode" class="rl-select" title="Select OB detection method for 1st OB, OB Filter, and All 4 Ready">
-          <option value="smc" ${obMode === "smc" ? "selected" : ""}>SMC OB (10M)</option>
-          <option value="engine" ${obMode === "engine" ? "selected" : ""}>Engine OB</option>
-        </select>
-        <span class="rl-label">Daily EMA:</span>
-        <select id="rl-daytop-ema" class="rl-select" title="Filter by Daily 9 EMA vs 20 EMA alignment with side">
-          <option value="all" ${emaFilter === "all" ? "selected" : ""}>All</option>
-          <option value="yes" ${emaFilter === "yes" ? "selected" : ""}>Yes (9/20 Aligned)</option>
-          <option value="no" ${emaFilter === "no" ? "selected" : ""}>No (Against)</option>
-        </select>
-        <span class="rl-label">Sort:</span>
-        <select id="rl-daytop-sort" class="rl-select">
-          <option value="arrival" ${sortMode === "arrival" ? "selected" : ""}>1st Arrival Time</option>
-          <option value="pdhl" ${sortMode === "pdhl" ? "selected" : ""}>PDHL Breakout Time</option>
-          <option value="ob" ${sortMode === "ob" ? "selected" : ""}>1st OB Time</option>
-          <option value="orb" ${sortMode === "orb" ? "selected" : ""}>30M/1H ORB Time</option>
-          <option value="all4" ${sortMode === "all4" ? "selected" : ""}>All 4 Ready Time</option>
-        </select>
-        ${d ? `<span class="rl-muted" style="font-size:12px">Scanned ${d.totalMinutes} 1m snapshots on ${d.date}</span>` : ""}
+        ${renderUniversalFilterMenuHtml({
+          sectors: allSectors,
+          sortMode,
+          sortKey: "dayTopSort",
+          sortOptions: [
+            ["all4", "All 4 Ready Time"],
+            ["arrival", "1st Arrival Time"],
+            ["pdhl", "PDHL Breakout Time"],
+            ["ob", "1st OB Time"],
+            ["orb", "30M/1H ORB Time"],
+            ["sector-pdhl", "Sector (15M PDHL)"],
+          ],
+        })}
+        ${d ? `<span class="rl-muted" style="font-size:12px">Scanned ${d.totalMinutes} 1m snapshots on ${fmtDisplayDate(d.date)}</span>` : ""}
       </div>
     </div>
     ${
@@ -1181,8 +1295,8 @@ function renderDayTopView() {
             const bullRaw = eng === "all" ? mergeDayTopRows(d.byEngine, ENGINES, "bullish") : d.byEngine?.[eng]?.bullish || [];
             const bearRaw = eng === "all" ? mergeDayTopRows(d.byEngine, ENGINES, "bearish") : d.byEngine?.[eng]?.bearish || [];
             const snapCount = eng === "all" ? d.totalMinutes || 0 : d.byEngine?.[eng]?.totalMinutes || 0;
-            const bullShown = filterAndSortDayTopRows(bullRaw);
-            const bearShown = filterAndSortDayTopRows(bearRaw);
+            const bullShown = applyUniversalFilters(bullRaw, sortMode, 1);
+            const bearShown = applyUniversalFilters(bearRaw, sortMode, -1);
             return `
               <div style="margin-bottom:14px">
                 <div class="rl-bar" style="margin-bottom:6px;padding:6px 10px">
@@ -1201,6 +1315,113 @@ function renderDayTopView() {
             `;
           })()
         : `<div class="rl-empty">Loading Day Top-${n} arrivals…</div>`
+    }
+  `;
+}
+
+function renderGainersLosersView() {
+  const d = state.gainersData;
+  const f = state.gainersFilters;
+  const obMode = f.obMode || "smc";
+  const sortMode = state.gainersSort || "change";
+  const isDet = state.mode === "detailed";
+  const allSectors = [...new Set(Object.values(state.sectorBySymbol || {}).filter(Boolean))].sort();
+
+  const renderSide = (rawRows, side) => {
+    const isBull = side === "BULL";
+    const sideSortKey = isBull ? "gainersSortBull" : "gainersSortBear";
+    const sideSort = state[sideSortKey] || sortMode;
+    const rows = applyUniversalFilters(rawRows, sideSort, isBull ? 1 : -1);
+    return `
+      <div class="rl-card">
+        <div class="rl-card-head ${isBull ? "bull" : "bear"}">
+          <span>${isBull ? "▲ Bullish Gainers" : "▼ Bearish Losers"} (${rows.length})</span>
+          <div class="rl-group">
+            <span class="rl-badge">${rows.length} stocks</span>
+            <button type="button" class="rl-btn" data-copy-table="gainers-${side}" style="padding:2px 7px;font-size:11px" title="Copy ${isBull ? "Gainers" : "Losers"} symbols for TradingView">📋</button>
+          </div>
+        </div>
+        <div class="rl-table-wrap">
+          <table class="rl-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Symbol</th>
+                <th><button type="button" class="rl-sym-link" data-col-sort="${sideSortKey}:sector-pdhl:change" style="color:#fff" title="Sort by Sector 15M PDHL">Sector ${sideSort === "sector-pdhl" ? "▼" : "⇅"}</button></th>
+                <th><button type="button" class="rl-sym-link" data-col-sort="${sideSortKey}:change:change" style="color:#fff" title="Sort by % Change">% Chg ${sideSort === "change" ? "▼" : "⇅"}</button></th>
+                ${isDet ? "<th>PDHL</th><th>OB</th><th>ORB</th><th>All 4</th>" : ""}
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                rows.length
+                  ? rows
+                      .map((r, i) => {
+                        const obInfo = getDayTopOb(r, obMode);
+                        const all4Info = getDayTopAll4(r, obMode);
+                        const chgCls = r.changePct >= 0 ? "rl-pos" : "rl-neg";
+                        return `
+                  <tr>
+                    <td class="rl-muted">${i + 1}</td>
+                    <td><button class="rl-sym-link" data-sym="${r.symbol}" data-all4-ts="${all4Info.ts ?? ""}" data-side="${r.side}">${r.symbol}</button></td>
+                    ${sectorCell(r.symbol)}
+                    <td class="${chgCls}"><b>${r.changePct >= 0 ? "+" : ""}${r.changePct.toFixed(2)}%</b></td>
+                    ${
+                      isDet
+                        ? `<td>${r.pdhlBreakoutTimeIst ? `<b>${r.pdhlBreakoutTimeIst}</b>` : '<span class="rl-muted">—</span>'}</td>
+                           <td>${obInfo.timeIst ? `<b>${obInfo.timeIst}</b>` : '<span class="rl-muted">—</span>'}</td>
+                           <td>${r.orbBreakoutTimeIst ? `<b>${r.orbBreakoutTimeIst}</b>` : '<span class="rl-muted">—</span>'}</td>
+                           <td>${all4Info.timeIst ? `<span class="${chgCls}"><b>${all4Info.timeIst}</b></span>` : '<span class="rl-muted">—</span>'}</td>`
+                        : ""
+                    }
+                  </tr>`;
+                      })
+                      .join("")
+                  : `<tr><td colspan="${isDet ? 8 : 4}" class="rl-empty">No ${isBull ? "gainers" : "losers"} matching filters on ${d?.date ? fmtDisplayDate(d.date) : "—"}.</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  };
+
+  const gFiltered = d ? applyUniversalFilters(d.gainers || [], sortMode, 1) : [];
+  const lFiltered = d ? applyUniversalFilters(d.losers || [], sortMode, -1) : [];
+
+  return `
+    <div class="rl-bar">
+      <div class="rl-group">
+        ${renderUniversalFilterMenuHtml({
+          sectors: allSectors,
+          sortMode,
+          sortKey: "gainersSort",
+          sortOptions: [
+            ["change", "% Change"],
+            ["sector-pdhl", "Sector (15M PDHL)"],
+            ["all4", "All 4 Time"],
+            ["pdhl", "PDHL Breakout Time"],
+            ["ob", "OB Time"],
+            ["orb", "30M/1H ORB Time"],
+            ["symbol", "Symbol (A-Z)"],
+          ],
+        })}
+        ${
+          d
+            ? `<span class="rl-badge good">${gFiltered.length} Gainers</span>
+               <span class="rl-badge bad">${lFiltered.length} Losers</span>
+               <span class="rl-muted" style="font-size:12px">${d.total || 0} F&amp;O stocks on ${fmtDisplayDate(d.date)}</span>`
+            : ""
+        }
+      </div>
+    </div>
+    ${
+      d
+        ? `<div class="rl-grid-2">
+             ${renderSide(d.gainers || [], "BULL")}
+             ${renderSide(d.losers || [], "BEAR")}
+           </div>`
+        : `<div class="rl-empty">Loading F&amp;O Gainers &amp; Losers…</div>`
     }
   `;
 }
@@ -1420,11 +1641,10 @@ function render() {
 
       <div class="rl-bar">
         <div class="rl-tabs">
+          <button class="rl-btn ${state.activeTab === "daytop" ? "active" : ""}" data-tab="daytop">Day Top-N</button>
+          <button class="rl-btn ${state.activeTab === "gainers" ? "active" : ""}" data-tab="gainers">Gainers / Losers</button>
           <button class="rl-btn ${state.activeTab === "timeline" ? "active" : ""}" data-tab="timeline">Stock Timeline</button>
           <button class="rl-btn ${state.activeTab === "board" ? "active" : ""}" data-tab="board">Replay Board</button>
-          <button class="rl-btn ${state.activeTab === "cross" ? "active" : ""}" data-tab="cross">Cross-Engine Matrix</button>
-          <button class="rl-btn ${state.activeTab === "daytop" ? "active" : ""}" data-tab="daytop">Day Top-N</button>
-          <button class="rl-btn ${state.activeTab === "backtest" ? "active" : ""}" data-tab="backtest">Backtest Audit</button>
         </div>
         <div class="rl-group">
           ${
@@ -1432,18 +1652,14 @@ function render() {
               ? `<input id="rl-search" class="rl-input" placeholder="Filter symbol..." value="${state.search}" />`
               : ""
           }
-          ${
-            state.activeTab !== "backtest"
-              ? `<button id="rl-mode-simp" class="rl-btn ${state.mode === "simplified" ? "active" : ""}">Simplified</button>
-                 <button id="rl-mode-det" class="rl-btn ${state.mode === "detailed" ? "active" : ""}">Detailed</button>`
-              : ""
-          }
+          <button id="rl-mode-simp" class="rl-btn ${state.mode === "simplified" ? "active" : ""}">Simplified</button>
+          <button id="rl-mode-det" class="rl-btn ${state.mode === "detailed" ? "active" : ""}">Detailed</button>
           ${state.notice ? `<span class="rl-badge good">${state.notice}</span>` : ""}
         </div>
       </div>
 
       ${
-        (state.activeTab === "board" || state.activeTab === "cross") && state.checkpoints.length
+        state.activeTab === "board" && state.checkpoints.length
           ? `
         <div class="rl-scrubber">
           <button id="rl-first" class="rl-btn">⏮</button>
@@ -1481,13 +1697,11 @@ function render() {
                   ${renderBoardColumn(state.boardData.bearish || [], "BEAR", state.boardData.totalBearish || 0)}
                 </div>`
             : `<div class="rl-empty">No snapshots loaded. Click <b>Capture Snapshot Now</b> during or after market load, or select a recorded date.</div>`
-          : state.activeTab === "cross"
-            ? renderCrossEngineView()
-            : state.activeTab === "timeline"
-              ? renderTimelineView()
-              : state.activeTab === "daytop"
-                ? renderDayTopView()
-                : renderBacktestView()
+          : state.activeTab === "timeline"
+            ? renderTimelineView()
+            : state.activeTab === "daytop"
+              ? renderDayTopView()
+              : renderGainersLosersView()
       }
       ${
         state.popupSummary
@@ -1502,40 +1716,24 @@ function render() {
                            <button type="button" id="rl-popup-next" class="rl-btn" ${state.popupIndex >= state.popupQueue.length - 1 ? "disabled" : ""} title="Next stock">›</button>`
                         : ""
                     }
-                    <span><b>${state.popupSummary.symbol}</b> (${state.popupSummary.date})</span>
-                    ${[1, 5, 10, 15, 30]
-                      .map(
-                        (tf) =>
-                          `<button class="rl-btn ${state.summaryChartTf === tf ? "active" : ""}" data-sum-tf="${tf}">${tf}M</button>`,
-                      )
-                      .join("")}
-                    <label class="rl-chip ${state.chartShowOB ? "active" : ""}">
-                      <input type="checkbox" class="rl-toggle-ob" ${state.chartShowOB ? "checked" : ""} /> OB
-                    </label>
-                    <select class="rl-select rl-toggle-ob-mode" style="padding:2px 6px;font-size:11px" title="OB Detection Mode (SMC OB works on 10M/15M)">
-                      <option value="smc" ${state.chartObMode === "smc" ? "selected" : ""}>SMC OB</option>
-                      <option value="engine" ${state.chartObMode === "engine" ? "selected" : ""}>Engine OB</option>
-                    </select>
-                    ${state.chartShowOB && state.chartObMode === "smc" && state.summaryChartTf !== 10 && state.summaryChartTf !== 15 ? '<span class="rl-muted" style="font-size:11px">(10M/15M only)</span>' : ""}
-                    <label class="rl-chip ${state.chartFilterObBySide ? "active" : ""}" title="Show only OBs matching chart direction">
-                      <input type="checkbox" class="rl-toggle-ob-side" ${state.chartFilterObBySide ? "checked" : ""} /> Side OB
-                    </label>
-                    <label class="rl-chip ${state.chartShowSR ? "active" : ""}">
-                      <input type="checkbox" class="rl-toggle-sr" ${state.chartShowSR ? "checked" : ""} /> S/R
-                    </label>
-                    <label class="rl-chip ${state.chartShowORB ? "active" : ""}">
-                      <input type="checkbox" class="rl-toggle-orb" ${state.chartShowORB ? "checked" : ""} /> ORB
-                    </label>
-                    <label class="rl-chip ${state.chartShowPivots ? "active" : ""}" title="Show Traditional Pivot Points (Bias-filtered)">
-                      <input type="checkbox" class="rl-toggle-pivots" ${state.chartShowPivots ? "checked" : ""} /> Pivots
-                    </label>
+                    <span><b>${state.popupSummary.symbol}</b></span>
+                    ${(() => {
+                      const prefs = getChartPrefs();
+                      return `${[1, 5, 10, 15, 30]
+                        .map(
+                          (tf) =>
+                            `<button class="rl-btn ${prefs.tf === tf ? "active" : ""}" data-sum-tf="${tf}">${tf}M</button>`,
+                        )
+                        .join("")}${renderIndicatorMenuHtml(prefs, { open: state.indMenuOpen })}`;
+                    })()}
                   </div>
                   <div class="rl-group">
                     <span id="rl-popup-tooltip" class="rl-muted" style="font-size:12px">Hover chart for OHLC</span>
+                    <button type="button" id="rl-popup-detail" class="rl-btn primary" title="Open full detailed chart & analytics">Full Detailed Chart</button>
                     <button id="rl-popup-close" class="rl-btn">✕ Close</button>
                   </div>
                 </div>
-                <div id="rl-popup-chart" class="tradingview-chart" style="width:100%;height:460px"></div>
+                <div id="rl-popup-chart" class="tradingview-chart" style="width:100%;height:500px"></div>
               </div>
             </div>`
           : ""
@@ -1772,6 +1970,32 @@ function bindEvents(root) {
     return { queue, idx };
   };
 
+  const openSectorPopup = async (sector) => {
+    if (!state.selectedDate || !sector) return;
+    try {
+      state.notice = `Loading ${sector} index chart...`;
+      render();
+      const summary = await apiJson(
+        `/api/replay/sector-chart?date=${encodeURIComponent(state.selectedDate)}&sector=${encodeURIComponent(sector)}`,
+      );
+      state.popupSummary = summary;
+      state.popupQueue = [{ sym: sector, sector, kind: "sector" }];
+      state.popupIndex = 0;
+      state.notice = "";
+    } catch (err) {
+      state.notice = err.message;
+    }
+    render();
+  };
+
+  root.querySelectorAll("[data-open-sector]").forEach((btn) =>
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const sec = btn.dataset.openSector;
+      if (sec) openSectorPopup(sec);
+    }),
+  );
+
   // Open stock chart popup modal when clicking any symbol across all replay tabs
   root.querySelectorAll("[data-sym]").forEach((btn) =>
     btn.addEventListener("click", () => {
@@ -1811,22 +2035,69 @@ function bindEvents(root) {
     await loadCurrentViewData();
     render();
   });
-  root.querySelector("#rl-daytop-filter")?.addEventListener("change", (e) => {
-    state.dayTopFilter = e.target.value || "none";
-    render();
+  const filterMenu = root.querySelector(".rl-filter-menu");
+  filterMenu?.addEventListener("toggle", () => {
+    state.filterMenuOpen = filterMenu.open;
   });
-  root.querySelector("#rl-daytop-obmode")?.addEventListener("change", (e) => {
-    state.dayTopObMode = e.target.value || "smc";
+  filterMenu?.querySelectorAll("[data-filter-preset]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const targetKey = state.activeTab === "gainers" ? "gainersFilters" : "dayTopFilters";
+      const preset = btn.dataset.filterPreset;
+      if (preset === "all4") {
+        state[targetKey] = { ...state[targetKey], pdhl: true, pdhlPending: false, ob: true, orb: true };
+      } else {
+        state[targetKey] = { ...state[targetKey], pdhl: false, pdhlPending: false, ob: false, orb: false, ema: false, sector: "all", search: "" };
+      }
+      state.filterMenuOpen = true;
+      render();
+    }),
+  );
+  filterMenu?.querySelectorAll("[data-uf-key]").forEach((el) =>
+    el.addEventListener("change", () => {
+      const target = activeFilters();
+      const key = el.dataset.ufKey;
+      target[key] = el.type === "checkbox" ? Boolean(el.checked) : el.value;
+      state.filterMenuOpen = true;
+      render();
+    }),
+  );
+  filterMenu?.querySelector("[data-uf-search]")?.addEventListener("input", (e) => {
+    activeFilters().search = e.target.value || "";
+    state.filterMenuOpen = true;
     render();
+    const nextInput = root.querySelector("[data-uf-search]");
+    if (nextInput) {
+      nextInput.focus();
+      nextInput.setSelectionRange(nextInput.value.length, nextInput.value.length);
+    }
   });
-  root.querySelector("#rl-daytop-ema")?.addEventListener("change", (e) => {
-    state.dayTopEmaFilter = e.target.value || "all";
-    render();
-  });
-  root.querySelector("#rl-daytop-sort")?.addEventListener("change", (e) => {
-    state.dayTopSort = e.target.value || "arrival";
-    render();
-  });
+  filterMenu?.querySelectorAll("[data-uf-sort]").forEach((sel) =>
+    sel.addEventListener("change", () => {
+      const k = sel.dataset.ufSort;
+      state[k] = sel.value;
+      if (k === "dayTopSort") {
+        state.dayTopSortBull = sel.value;
+        state.dayTopSortBear = sel.value;
+      } else if (k === "gainersSort") {
+        state.gainersSortBull = sel.value;
+        state.gainersSortBear = sel.value;
+      }
+      state.filterMenuOpen = true;
+      render();
+    }),
+  );
+  root.querySelectorAll("[data-col-sort]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const [sortKey, targetMode, fallbackMode] = btn.dataset.colSort.split(":");
+      state[sortKey] =
+        targetMode === fallbackMode
+          ? targetMode
+          : state[sortKey] === targetMode
+            ? fallbackMode
+            : targetMode;
+      render();
+    }),
+  );
   root.querySelectorAll("[data-daytop-n]").forEach((btn) =>
     btn.addEventListener("click", async () => {
       state.dayTopN = Number(btn.dataset.daytopN) || 5;
@@ -1849,14 +2120,15 @@ function bindEvents(root) {
             engId === "all"
               ? mergeDayTopRows(state.dayTopData?.byEngine, ENGINES, sideKey)
               : state.dayTopData?.byEngine?.[engId]?.[sideKey] || [];
-          syms = filterAndSortDayTopRows(raw).map((r) => r.symbol);
+          const sideSort = side === "BULL" ? state.dayTopSortBull : state.dayTopSortBear;
+          syms = applyUniversalFilters(raw, sideSort || state.dayTopSort || "all4", side === "BULL" ? 1 : -1).map((r) => r.symbol);
         }
-      }
-      else if (kind === "cross") syms = (state.crossData?.confluence || []).map((c) => c.symbol);
-      else if (kind === "summary-entries") syms = state.summaryData?.symbol ? [state.summaryData.symbol] : [];
+      } else if (kind === "gainers-BULL") {
+        syms = applyUniversalFilters(state.gainersData?.gainers || [], state.gainersSortBull || state.gainersSort || "change", 1).map((r) => r.symbol);
+      } else if (kind === "gainers-BEAR") {
+        syms = applyUniversalFilters(state.gainersData?.losers || [], state.gainersSortBear || state.gainersSort || "change", -1).map((r) => r.symbol);
+      } else if (kind === "summary-entries") syms = state.summaryData?.symbol ? [state.summaryData.symbol] : [];
       else if (kind === "timeline") syms = state.timelineSymbol ? [state.timelineSymbol] : [];
-      else if (kind === "bt-signals") syms = (state.backtestData?.signals || []).map((x) => x.symbol);
-      else if (kind === "bt-persistence") syms = (state.backtestData?.persistence || []).map((p) => p.symbol);
       else if (kind === "bt-surge") syms = (state.backtestData?.rapidMovers || []).map((m) => m.symbol);
       const unique = [...new Set(syms.filter(Boolean))];
       if (!unique.length) {
@@ -1993,11 +2265,7 @@ function bindEvents(root) {
     const chart = createStockChart(sumChartEl, {
       onHover: (b) => {
         if (!tipEl) return;
-        if (!b) {
-          tipEl.textContent = "Hover chart for OHLC";
-          return;
-        }
-        tipEl.textContent = `${b.displayTime} IST  O ${Number(b.open).toFixed(2)}  H ${Number(b.high).toFixed(2)}  L ${Number(b.low).toFixed(2)}  C ${Number(b.close).toFixed(2)}`;
+        tipEl.textContent = formatHoverOhlc(b);
       },
     });
     const chartStock = {
@@ -2017,16 +2285,18 @@ function bindEvents(root) {
       confluenceMarkers: sum.confluence4Events || [],
       allFourMarker: sum.allFourMarker || null,
     };
+    const prefs = getChartPrefs();
     chart.update(chartStock, {
-      timeframe: state.summaryChartTf,
+      timeframe: prefs.tf,
       showVWAP: true,
-      showZones: state.chartShowOB,
-      obMode: state.chartObMode,
-      filterObBySide: state.chartFilterObBySide,
-      showLevels: state.chartShowSR,
-      showOrb: state.chartShowORB,
-      showPivots: state.chartShowPivots,
-      showVolume: chartStock.bars.some((b) => b.volume > 0),
+      showZones: prefs.showOB,
+      obMode: prefs.obMode,
+      filterObBySide: prefs.filterObBySide,
+      showLevels: prefs.showSR,
+      showOrb: prefs.showORB,
+      showPivots: prefs.showPivots,
+      showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
+      volMode: prefs.volMode,
     });
   }
 
@@ -2038,11 +2308,7 @@ function bindEvents(root) {
     const chart = createStockChart(popChartEl, {
       onHover: (b) => {
         if (!tipEl) return;
-        if (!b) {
-          tipEl.textContent = "Hover chart for OHLC";
-          return;
-        }
-        tipEl.textContent = `${b.displayTime} IST  O ${Number(b.open).toFixed(2)}  H ${Number(b.high).toFixed(2)}  L ${Number(b.low).toFixed(2)}  C ${Number(b.close).toFixed(2)}`;
+        tipEl.textContent = formatHoverOhlc(b);
       },
     });
     const chartStock = {
@@ -2062,61 +2328,44 @@ function bindEvents(root) {
       confluenceMarkers: sum.confluence4Events || [],
       allFourMarker: sum.allFourMarker || null,
     };
+    const prefs = getChartPrefs();
     chart.update(chartStock, {
-      timeframe: state.summaryChartTf,
+      timeframe: prefs.tf,
       showVWAP: true,
-      showZones: state.chartShowOB,
-      obMode: state.chartObMode,
-      filterObBySide: state.chartFilterObBySide,
-      showLevels: state.chartShowSR,
-      showOrb: state.chartShowORB,
-      showPivots: state.chartShowPivots,
-      showVolume: chartStock.bars.some((b) => b.volume > 0),
+      showZones: prefs.showOB,
+      obMode: prefs.obMode,
+      filterObBySide: prefs.filterObBySide,
+      showLevels: prefs.showSR,
+      showOrb: prefs.showORB,
+      showPivots: prefs.showPivots,
+      showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
+      volMode: prefs.volMode,
     });
   }
 
   root.querySelectorAll("[data-sum-tf]").forEach((btn) =>
     btn.addEventListener("click", () => {
-      state.summaryChartTf = Number(btn.dataset.sumTf) || 5;
+      setChartPrefs({ tf: Number(btn.dataset.sumTf) || 10 });
       render();
     }),
   );
-  root.querySelectorAll(".rl-toggle-ob").forEach((chk) =>
-    chk.addEventListener("change", (e) => {
-      state.chartShowOB = e.target.checked;
+  root.querySelectorAll(".rl-ind-menu").forEach((menu) => {
+    menu.addEventListener("toggle", () => {
+      state.indMenuOpen = menu.open;
+    });
+    bindIndicatorMenu(menu, () => {
+      state.indMenuOpen = true;
       render();
-    }),
-  );
-  root.querySelectorAll(".rl-toggle-ob-mode").forEach((sel) =>
-    sel.addEventListener("change", (e) => {
-      state.chartObMode = e.target.value || "smc";
-      render();
-    }),
-  );
-  root.querySelectorAll(".rl-toggle-ob-side").forEach((chk) =>
-    chk.addEventListener("change", (e) => {
-      state.chartFilterObBySide = e.target.checked;
-      render();
-    }),
-  );
-  root.querySelectorAll(".rl-toggle-sr").forEach((chk) =>
-    chk.addEventListener("change", (e) => {
-      state.chartShowSR = e.target.checked;
-      render();
-    }),
-  );
-  root.querySelectorAll(".rl-toggle-orb").forEach((chk) =>
-    chk.addEventListener("change", (e) => {
-      state.chartShowORB = e.target.checked;
-      render();
-    }),
-  );
-  root.querySelectorAll(".rl-toggle-pivots").forEach((chk) =>
-    chk.addEventListener("change", (e) => {
-      state.chartShowPivots = e.target.checked;
-      render();
-    }),
-  );
+    });
+  });
+  root.querySelector("#rl-popup-detail")?.addEventListener("click", () => {
+    const sym = state.popupSummary?.symbol;
+    state.popupSummary = null;
+    state.popupQueue = [];
+    state.popupIndex = -1;
+    render();
+    if (sym) window.OrderbookApp?.actions?.openStock?.(sym, { detailed: true });
+  });
   root.querySelector("#rl-popup-close")?.addEventListener("click", () => {
     state.popupSummary = null;
     state.popupQueue = [];

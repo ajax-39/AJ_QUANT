@@ -1,6 +1,7 @@
 import { inspectionAttributes } from "./chart-inspection.js";
 import { rankPositions, rankPositionNote } from "./rank-position.js";
 import { istDate, istGreeting } from "./exchange-calendar.js";
+import { formatDisplayDate } from "./format.js";
 import { patchMarkup } from "./render-utils.js";
 import { derivativePanel } from "./derivative-panel.js";
 import { explainRanking } from "./conviction.js";
@@ -10,6 +11,7 @@ import { rankSectors } from "./sector-summary.js";
 import { rankMovementText } from "./rank-movement.js";
 import { summarizeSectors, visibleSectors } from "./sector-summary.js";
 import { aggregateBars, vwapSeries, parseCSV } from "./engine.js";
+import { renderSectorStripHtml, compareBySectorStrip } from "./sector-strip.js";
 import {
   journalStats,
   netTradePnL,
@@ -81,7 +83,7 @@ function svgCurve(rows) {
     rows.map((d, i) => [
       x(i),
       y(d.equity),
-      d.date +
+      formatDisplayDate(d.date) +
         " · equity " +
         cash(d.equity) +
         " · drawdown " +
@@ -90,7 +92,7 @@ function svgCurve(rows) {
         cash(d.pnl),
     ]),
     "Cumulative net P&L and drawdown",
-  )}><line x1="35" y1="${y(0)}" x2="780" y2="${y(0)}" class="chart-grid"/><path d="${points("drawdown")}" class="drawdown-line"/><path d="${points("equity")}" class="equity-line"/>${rows.map((d, i) => `<circle class="equity-point" cx="${x(i)}" cy="${y(d.equity)}" r="4"><title>${esc(d.date)} · ${cash(d.equity)} cumulative · ${cash(d.pnl)} net</title></circle>`).join("")}<text x="8" y="20">${esc(cash(hi))}</text><text x="8" y="186">${esc(cash(lo))}</text><text x="35" y="198">${esc(rows[0].date)}</text><text x="660" y="198">${esc(rows.at(-1).date)}</text></svg><div class="chart-key"><span class="positive">━ Cumulative net P&L</span><span class="negative">━ Drawdown</span></div>`;
+  )}><line x1="35" y1="${y(0)}" x2="780" y2="${y(0)}" class="chart-grid"/><path d="${points("drawdown")}" class="drawdown-line"/><path d="${points("equity")}" class="equity-line"/>${rows.map((d, i) => `<circle class="equity-point" cx="${x(i)}" cy="${y(d.equity)}" r="4"><title>${esc(formatDisplayDate(d.date))} · ${cash(d.equity)} cumulative · ${cash(d.pnl)} net</title></circle>`).join("")}<text x="8" y="20">${esc(cash(hi))}</text><text x="8" y="186">${esc(cash(lo))}</text><text x="35" y="198">${esc(formatDisplayDate(rows[0].date))}</text><text x="660" y="198">${esc(formatDisplayDate(rows.at(-1).date))}</text></svg><div class="chart-key"><span class="positive">━ Cumulative net P&L</span><span class="negative">━ Drawdown</span></div>`;
 }
 export function createWorkspace({ getState, actions: A }) {
   let active = "home",
@@ -102,14 +104,30 @@ export function createWorkspace({ getState, actions: A }) {
     month = today().slice(0, 7),
     sectorsExpanded = false,
     sectorMetric = "change",
+    homeSectorSortConf4 = false,
+    homeSectorSortFirst10 = false,
     journalPage = 1,
     journalSort = "date",
     homeSummaryData = null,
     homeSummaryFetching = false,
+    homeSectorFlowData = null,
+    homeSectorFlowRev = null,
+    homeSectorFlowFetching = false,
+    homeSelectedFlowSector = null,
     alertsData = null,
     alertsDate = "",
     alertsFetching = false;
   const homeRankState = new Map();
+  const conf4BucketOpen = new Map([
+    ["bullish:all4", true],
+    ["bullish:orb", true],
+    ["bullish:pdhl", false],
+    ["bullish:all", false],
+    ["bearish:all4", true],
+    ["bearish:orb", true],
+    ["bearish:pdhl", false],
+    ["bearish:all", false],
+  ]);
   const formatRankTime = (ms) =>
     ms
       ? new Date(ms).toLocaleTimeString("en-IN", {
@@ -159,6 +177,235 @@ export function createWorkspace({ getState, actions: A }) {
     } finally {
       homeSummaryFetching = false;
     }
+  }
+
+  async function loadHomeSectorFlow(rev) {
+    if (homeSectorFlowFetching) return;
+    homeSectorFlowFetching = true;
+    try {
+      const res = await fetch("/api/sector-flow", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && Array.isArray(data.sectors)) {
+        homeSectorFlowData = data;
+        homeSectorFlowRev = rev;
+        if (active === "home") renderHome();
+      }
+    } catch {
+      // Fallback gracefully if sector flow unavailable
+    } finally {
+      homeSectorFlowFetching = false;
+    }
+  }
+
+  function fmtFlowCr(v, signed = false) {
+    const n = Number(v || 0);
+    const abs = Math.abs(n);
+    const body = abs > 0 && abs < 10 ? abs.toFixed(1) : Math.round(abs).toLocaleString("en-IN");
+    const sign = n < 0 ? "-" : signed && n > 0 ? "+" : "";
+    return `${sign}\u20B9${body} cr`;
+  }
+
+  function fmtFlowTick(v) {
+    const n = Number(v || 0);
+    if (Math.abs(n) < 0.5) return "0";
+    const sign = n > 0 ? "+" : "-";
+    const abs = Math.abs(n);
+    const label = abs >= 1000 ? `${(abs / 1000).toFixed(1)}k` : `${Math.round(abs)}`;
+    return `${sign}${label}`;
+  }
+
+  function buildHomeSectorFlowSvg(sectors, activeSectorKey) {
+    if (!sectors.length) {
+      return '<div class="hsf-empty muted">No sector cash flow bars available yet.</div>';
+    }
+    const W = 1080,
+      H = 310,
+      padL = 56,
+      padR = 16,
+      padT = 18,
+      padB = 110;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const maxPos = Math.max(0, ...sectors.map((s) => Number(s.netFlowCr) || 0));
+    const minNeg = Math.min(0, ...sectors.map((s) => Number(s.netFlowCr) || 0));
+    const maxAbs = Math.max(maxPos, Math.abs(minNeg), 10);
+    const topVal = Math.max(maxPos, maxAbs * 0.14);
+    const botVal = Math.min(minNeg, -maxAbs * 0.14);
+    const span = topVal - botVal || 1;
+    const zeroY = padT + (topVal / span) * plotH;
+    const toY = (val) => padT + ((topVal - val) / span) * plotH;
+
+    const tickVals = [topVal, topVal * 0.5, 0, botVal * 0.5, botVal];
+    const gridLines = tickVals
+      .map((tv) => {
+        const y = toY(tv);
+        const isZero = Math.abs(tv) < 1e-6;
+        return `
+          <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="${isZero ? "hsf-zero-line" : "hsf-grid-line"}" />
+          <text x="${padL - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" class="hsf-y-tick">${esc(fmtFlowTick(tv))}</text>`;
+      })
+      .join("");
+
+    const axisY = padT + plotH + 8;
+    const colW = plotW / sectors.length;
+    const barW = Math.min(26, Math.max(10, colW * 0.52));
+
+    const bars = sectors
+      .map((sec, idx) => {
+        const net = Number(sec.netFlowCr) || 0;
+        const cx = padL + idx * colW + colW / 2;
+        const bx = cx - barW / 2;
+        const valY = toY(net);
+        let topY = Math.min(zeroY, valY);
+        let barH = Math.abs(valY - zeroY);
+        if (barH < 3) {
+          barH = 3;
+          topY = net >= 0 ? zeroY - barH : zeroY;
+        }
+        const isPos = net >= 0;
+        const isSelected = sec.sector === activeSectorKey;
+        const labelY = axisY + 12;
+        return `
+          <g class="hsf-bar-col${isSelected ? " is-selected" : ""}"
+             role="button"
+             tabindex="0"
+             data-home-flow-sector="${esc(sec.sector)}"
+             data-inflow="${Number(sec.inflowCr || 0).toFixed(1)}"
+             data-outflow="${Number(sec.outflowCr || 0).toFixed(1)}"
+             data-net="${net.toFixed(1)}"
+             data-adv="${sec.advancers || 0}"
+             data-dec="${sec.decliners || 0}"
+             data-count="${sec.stockCount || (sec.stocks || []).length}">
+            <rect x="${(padL + idx * colW).toFixed(1)}" y="${padT}" width="${colW.toFixed(1)}" height="${(plotH + padB - 6).toFixed(1)}" fill="transparent" />
+            <rect x="${bx.toFixed(1)}" y="${topY.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="4" ry="4" class="hsf-bar ${isPos ? "pos" : "neg"}${isSelected ? " is-selected" : ""}" />
+            <line x1="${cx.toFixed(1)}" y1="${axisY}" x2="${cx.toFixed(1)}" y2="${axisY + 4}" class="hsf-x-tick" />
+            <text x="0" y="0" transform="translate(${(cx + 3).toFixed(1)}, ${labelY.toFixed(1)}) rotate(-90)" text-anchor="end" class="hsf-x-label${isSelected ? " is-selected" : ""}">${esc(sec.sector)}</text>
+          </g>`;
+      })
+      .join("");
+
+    return `
+      <div class="hsf-chart-wrap" data-hsf-chart>
+        <svg class="hsf-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Sector Net Cash Flow Bar Chart">
+          ${gridLines}
+          <line x1="${padL}" y1="${axisY}" x2="${W - padR}" y2="${axisY}" class="hsf-x-axis" />
+          ${bars}
+        </svg>
+        <div class="hsf-tooltip" hidden></div>
+      </div>`;
+  }
+
+  function buildHomeSectorFlowStocksHtml(sectorObj) {
+    if (!sectorObj) return "";
+    const stocks = [...(sectorObj.stocks || [])].sort(
+      (a, b) => Math.abs(Number(b.netFlowCr) || 0) - Math.abs(Number(a.netFlowCr) || 0),
+    );
+    const secNet = Number(sectorObj.netFlowCr || 0);
+    const rows = stocks.length
+      ? stocks
+          .map((st) => {
+            const chg = Number(st.changePct || 0);
+            const infl = Number(st.inflowCr || 0);
+            const outf = Number(st.outflowCr || 0);
+            const net = Number(st.netFlowCr || 0);
+            const inten = Number(st.volumeIntensity || 0);
+            return `
+              <tr class="hsf-row" data-hsf-row="${esc(st.symbol)}">
+                <td><button type="button" class="hsf-stock-btn" data-open-stock="${esc(st.symbol)}">${esc(st.symbol)}</button></td>
+                <td class="num">\u20B9${Number(st.price || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                <td class="num ${chg > 0 ? "positive" : chg < 0 ? "negative" : "muted"}">${chg > 0 ? "+" : ""}${chg.toFixed(2)}%</td>
+                <td class="num ${infl > 0 ? "positive" : "muted"}">${infl > 0 ? fmtFlowCr(infl, true) : "\u2014"}</td>
+                <td class="num ${outf > 0 ? "negative" : "muted"}">${outf > 0 ? fmtFlowCr(-outf, false) : "\u2014"}</td>
+                <td class="num ${net >= 0 ? "positive" : "negative"}">${fmtFlowCr(net, true)}</td>
+                <td class="num muted">${inten.toFixed(2)}\u00D7</td>
+                <td class="center">${st.surge ? '<span class="hsf-surge-badge">\u26A1 SURGE</span>' : '<span class="muted">\u2014</span>'}</td>
+              </tr>`;
+          })
+          .join("")
+      : '<tr><td colspan="8" class="hsf-empty muted">No stocks in this sector.</td></tr>';
+
+    return `
+      <div class="hsf-stocks-panel">
+        <div class="hsf-stocks-head">
+          <div class="hsf-stocks-title">
+            <strong>${esc(sectorObj.sector)}</strong>
+            <span class="muted">${esc(sectorObj.name || "")} \u00B7 ${stocks.length} stocks</span>
+            <span class="hsf-pill positive">Inflow ${esc(fmtFlowCr(sectorObj.inflowCr, true))}</span>
+            <span class="hsf-pill negative">Outflow ${esc(fmtFlowCr(-Math.abs(sectorObj.outflowCr || 0), false))}</span>
+            <span class="hsf-pill ${secNet >= 0 ? "positive" : "negative"}">Net ${esc(fmtFlowCr(secNet, true))}</span>
+            <span class="hsf-pill muted">${sectorObj.advancers || 0} Adv : ${sectorObj.decliners || 0} Dec</span>
+          </div>
+          <button type="button" class="home-copy-btn" data-open-sector="${esc(sectorObj.sector)}" title="Open ${esc(sectorObj.sector)} index chart">Index Chart \u{1F4C8}</button>
+        </div>
+        <div class="hsf-table-wrap">
+          <table class="hsf-table">
+            <thead>
+              <tr>
+                <th>Stock</th>
+                <th class="num">LTP</th>
+                <th class="num">Chg %</th>
+                <th class="num">Inflow</th>
+                <th class="num">Outflow</th>
+                <th class="num">Net Flow</th>
+                <th class="num">Intensity</th>
+                <th class="center">SURGE</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  function buildHomeSectorFlowSection() {
+    if (!homeSectorFlowData || !Array.isArray(homeSectorFlowData.sectors)) {
+      return `
+        <section class="workspace-card home-sector-flow-card" aria-label="Sector Cash Flow">
+          <div class="section-head">
+            <div><h3>Sector Cash Flow</h3><p class="muted">Loading NSE F&amp;O sector cash flow...</p></div>
+          </div>
+        </section>`;
+    }
+    const sectors = [...homeSectorFlowData.sectors].sort(
+      (a, b) => (Number(b.netFlowCr) || 0) - (Number(a.netFlowCr) || 0),
+    );
+    const activeSecObj =
+      sectors.find((s) => s.sector === homeSelectedFlowSector) || sectors[0] || null;
+    if (activeSecObj) homeSelectedFlowSector = activeSecObj.sector;
+
+    const sum = homeSectorFlowData.summary || {};
+    const netCr = Number(sum.netFlowCr || 0);
+    const dateLabel = homeSectorFlowData.sessionDate
+      ? formatDisplayDate(homeSectorFlowData.sessionDate)
+      : "\u2014";
+    const selectOpts = sectors
+      .map(
+        (s) =>
+          `<option value="${esc(s.sector)}"${activeSecObj && s.sector === activeSecObj.sector ? " selected" : ""}>${esc(s.sector)} (${esc(fmtFlowCr(s.netFlowCr, true))})</option>`,
+      )
+      .join("");
+
+    return `
+      <section class="workspace-card home-sector-flow-card" aria-label="Sector Cash Flow">
+        <div class="hsf-header">
+          <div class="hsf-title-group">
+            <h3>Sector Cash Flow</h3>
+            <span class="hsf-live-dot" aria-hidden="true"></span>
+            <span class="hsf-date-pill">${esc(dateLabel)}</span>
+            <span class="hsf-summary-chip positive">Inflow ${esc(fmtFlowCr(sum.inflowCr, true))}</span>
+            <span class="hsf-summary-chip negative">Outflow ${esc(fmtFlowCr(-Math.abs(sum.outflowCr || 0), false))}</span>
+            <span class="hsf-summary-chip ${netCr >= 0 ? "positive" : "negative"}">Net ${esc(fmtFlowCr(netCr, true))}</span>
+            <span class="hsf-summary-chip muted">${sum.advancers ?? 0} : ${sum.decliners ?? 0}</span>
+          </div>
+          <label class="hsf-sector-picker">
+            <span class="muted">Inspect Sector</span>
+            <select data-home-flow-select aria-label="Select sector stock list">${selectOpts}</select>
+          </label>
+        </div>
+        ${buildHomeSectorFlowSvg(sectors, activeSecObj?.sector)}
+        ${buildHomeSectorFlowStocksHtml(activeSecObj)}
+      </section>`;
   }
 
   const preferences = () =>
@@ -518,14 +765,28 @@ export function createWorkspace({ getState, actions: A }) {
     const buy = picks("bullish"),
       sell = picks("bearish");
     ctx.scale = homeMarket.pickScale(buy, sell);
-    const sectors = rankSectors(summarizeSectors(snapshot), sectorMetric),
-      shown = visibleSectors(sectors, sectorsExpanded);
+    const sectorsBase = rankSectors(summarizeSectors(snapshot), sectorMetric === "pdhl_bull" || sectorMetric === "pdhl_bear" ? "change" : sectorMetric);
+    const sectors =
+      sectorMetric === "pdhl_bull" || sectorMetric === "pdhl_bear"
+        ? [...sectorsBase].sort((a, b) =>
+            compareBySectorStrip(
+              a.name,
+              b.name,
+              sectorMetric === "pdhl_bear" ? "BEAR" : "BULL",
+              homeSummaryData?.sectorStrips || {},
+            ),
+          )
+        : sectorsBase;
+    const shown = visibleSectors(sectors, sectorsExpanded);
     const rev = getState().status?.revision ?? snapshot[0]?.lastCandleAt ?? 0;
     if (
       A.getHomeSummary &&
       (!homeSummaryData || homeSummaryData.revision !== rev)
     ) {
       loadHomeSummary(false);
+    }
+    if (!homeSectorFlowData || homeSectorFlowRev !== rev) {
+      loadHomeSectorFlow(rev);
     }
     const engineOrder = ["orderblock", "tredye", "blockradar", "market-lab"];
     const fallbackOb = {
@@ -591,26 +852,37 @@ export function createWorkspace({ getState, actions: A }) {
     };
     const conf4 = homeSummaryData?.confluence4 || { bullish: [], bearish: [] };
     const first10 = homeSummaryData?.firstTop10 || { bullish: [], bearish: [] };
+    const sectorStrips = homeSummaryData?.sectorStrips || {};
     const renderConf4Rows = (list, side, timeField, emptyMsg) =>
       list.length
         ? list
             .map(
               (r) =>
-                `<button type="button" class="home-conf4-row ${side}" data-open-stock="${esc(r.symbol)}" data-all4-ts="${r.allFourTs ?? ""}" data-side="${side === "bullish" ? "BULL" : "BEAR"}"><span class="hr-time">${esc(r[timeField] || "—")}</span><b class="hr-sym">${esc(r.symbol)}</b><span class="home-sec-col">${esc(r.sector || "—")}</span><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`,
+                `<button type="button" class="home-conf4-row ${side}" data-open-stock="${esc(r.symbol)}" data-all4-ts="${r.allFourTs ?? ""}" data-side="${side === "bullish" ? "BULL" : "BEAR"}"><span class="hr-time">${esc(r[timeField] || "—")}</span><b class="hr-sym">${esc(r.symbol)}</b><span class="home-sec-col" data-open-sector="${esc(r.sector || "")}" title="Open ${esc(r.sector || "")} index chart"><span>${esc(r.sector || "—")}</span>${r.sector && r.sector !== "—" ? renderSectorStripHtml(sectorStrips[r.sector], r.sector) : ""}</span><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`,
             )
             .join("")
         : `<p class="muted pick-none">${emptyMsg}</p>`;
     const renderConf4Buckets = (list, side) => {
-      const all4Rows = list
-        .filter((r) => r.allFourTs != null)
-        .sort((a, b) => b.allFourTs - a.allFourTs || a.symbol.localeCompare(b.symbol));
-      const orbRows = list
-        .filter((r) => r.orbBreakoutTs != null)
-        .sort((a, b) => b.orbBreakoutTs - a.orbBreakoutTs || a.symbol.localeCompare(b.symbol));
-      const pdhlRows = list
-        .filter((r) => r.pdhlBreakoutTs != null)
-        .sort((a, b) => b.pdhlBreakoutTs - a.pdhlBreakoutTs || a.symbol.localeCompare(b.symbol));
-      const allRows = list;
+      const applyConf4Sort = (arr) =>
+        homeSectorSortConf4
+          ? [...arr].sort((a, b) => compareBySectorStrip(a.sector, b.sector, side, sectorStrips))
+          : arr;
+      const all4Rows = applyConf4Sort(
+        list
+          .filter((r) => r.allFourTs != null)
+          .sort((a, b) => b.allFourTs - a.allFourTs || a.symbol.localeCompare(b.symbol)),
+      );
+      const orbRows = applyConf4Sort(
+        list
+          .filter((r) => r.orbBreakoutTs != null)
+          .sort((a, b) => b.orbBreakoutTs - a.orbBreakoutTs || a.symbol.localeCompare(b.symbol)),
+      );
+      const pdhlRows = applyConf4Sort(
+        list
+          .filter((r) => r.pdhlBreakoutTs != null)
+          .sort((a, b) => b.pdhlBreakoutTs - a.pdhlBreakoutTs || a.symbol.localeCompare(b.symbol)),
+      );
+      const allRows = applyConf4Sort(list);
       const buckets = [
         { key: "all4", title: "All 4 Ready (≤ 1PM)", rows: all4Rows, timeField: "allFourTimeIst", empty: "No All 4 Ready stocks yet…" },
         { key: "orb", title: "30M / 1H ORB Breakout (≤ 1PM)", rows: orbRows, timeField: "orbBreakoutTimeIst", empty: "No ORB breakouts yet…" },
@@ -618,19 +890,21 @@ export function createWorkspace({ getState, actions: A }) {
         { key: "all", title: "All 4/4 Stocks", rows: allRows, timeField: "firstTimeIst", empty: "No 4/4 Confluence yet…" },
       ];
       return buckets
-        .map(
-          (b) => `
-            <div class="home-conf4-sub">
-              <div class="home-conf4-subhead">
-                <span>${b.title}</span>
+        .map((b) => {
+          const bucketId = `${side}:${b.key}`;
+          const isOpen = conf4BucketOpen.get(bucketId) ?? (b.key === "all4" || b.key === "orb");
+          return `
+            <details class="home-conf4-sub" data-conf4-bucket="${esc(bucketId)}"${isOpen ? " open" : ""}>
+              <summary class="home-conf4-subhead">
+                <span class="home-conf4-title"><span class="home-conf4-caret" aria-hidden="true">\u25B8</span>${b.title}</span>
                 <span class="home-conf4-submeta">
                   <span>${b.rows.length}</span>
                   <button type="button" class="home-copy-btn" data-home-copy="conf4:${side}:${b.key}" title="Copy ${esc(b.title)} symbols for TradingView">📋</button>
                 </span>
-              </div>
+              </summary>
               <div class="home-rank-list home-scroll-5">${renderConf4Rows(b.rows, side, b.timeField, b.empty)}</div>
-            </div>`,
-        )
+            </details>`;
+        })
         .join("");
     };
     const renderFirst10Rows = (list, side) =>
@@ -638,7 +912,7 @@ export function createWorkspace({ getState, actions: A }) {
         ? list
             .map(
               (r) =>
-                `<button type="button" class="home-first10-row with-sector ${side}" data-open-stock="${esc(r.symbol)}"><span class="hr-time">${esc(r.firstTimeIst)}</span><span class="hf-eng">${esc(r.spotterName)}</span><b class="hr-sym">${esc(r.symbol)}</b><span class="home-sec-col">${esc(r.sector || "—")}</span><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`,
+                `<button type="button" class="home-first10-row with-sector ${side}" data-open-stock="${esc(r.symbol)}"><span class="hr-time">${esc(r.firstTimeIst)}</span><span class="hf-eng">${esc(r.spotterName)}</span><b class="hr-sym">${esc(r.symbol)}</b><span class="home-sec-col" data-open-sector="${esc(r.sector || "")}" title="Open ${esc(r.sector || "")} index chart"><span>${esc(r.sector || "—")}</span>${r.sector && r.sector !== "—" ? renderSectorStripHtml(sectorStrips[r.sector], r.sector) : ""}</span><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`,
             )
             .join("")
         : '<p class="muted pick-none">Waiting for Top 10 entries…</p>';
@@ -647,6 +921,7 @@ export function createWorkspace({ getState, actions: A }) {
       <section class="workspace-card home-tracker-panel" aria-label="4/4 Confluence Leaders">
         <header class="home-engine-head">
           <h3>4/4 Confluence Leaders <small class="muted">(Top 10 in All 4 Engines · 1m)</small></h3>
+          <button type="button" class="home-copy-btn" data-home-sector-sort="conf4" title="Sort by Sector 15M PDHL">${homeSectorSortConf4 ? "Sector ▼" : "Sector ⇅"}</button>
         </header>
         <div class="home-engine-cols">
           <div class="home-engine-col bull">
@@ -664,30 +939,8 @@ export function createWorkspace({ getState, actions: A }) {
         </div>
       </section>`;
 
-    const first10Section = `
-      <section class="workspace-card home-tracker-panel" aria-label="Top 10 First Entry Log">
-        <header class="home-engine-head">
-          <h3>Top-10 First Entry Log <small class="muted">(First Engine Appearance)</small></h3>
-        </header>
-        <div class="home-engine-cols">
-          <div class="home-engine-col bull">
-            <div class="home-col-head">
-              <h4>Bullish (${first10.bullish.length})</h4>
-              <button type="button" class="home-copy-btn" data-home-copy="first10:bullish" title="Copy Bullish symbols for TradingView">📋</button>
-            </div>
-            <div class="home-rank-list home-scroll-5">${renderFirst10Rows(first10.bullish, "bullish")}</div>
-          </div>
-          <div class="home-engine-col bear">
-            <div class="home-col-head">
-              <h4>Bearish (${first10.bearish.length})</h4>
-              <button type="button" class="home-copy-btn" data-home-copy="first10:bearish" title="Copy Bearish symbols for TradingView">📋</button>
-            </div>
-            <div class="home-rank-list home-scroll-5">${renderFirst10Rows(first10.bearish, "bearish")}</div>
-          </div>
-        </div>
-      </section>`;
-
-    const markup = `<div class="home-heading"></div><div class="home home-v2">${conf4Section}${first10Section}<section class="home-engines-grid" id="home-engines-grid" aria-label="4-Engine Live Top 5 Summary">${engineOrder.map(renderEngineCard).join("")}</section><section class="workspace-card home-sectors"><div class="section-head"><div><h3>Sectors now</h3><label class="sector-ranking-label">Rank by <select data-sector-metric aria-label="Sector ranking metric"><option value="change" ${sectorMetric === "change" ? "selected" : ""}>Mean return</option><option value="median" ${sectorMetric === "median" ? "selected" : ""}>Median return</option><option value="strength" ${sectorMetric === "strength" ? "selected" : ""}>Normalized strength</option></select></label><p>${sectors.length} sectors · F&O stock breadth${getState().status?.coverage ? ` · ${getState().status.coverage.available}/${getState().status.coverage.eligible} stocks${getState().status.coverage.complete ? " · complete" : " · PARTIAL COVERAGE"}` : ""}</p></div><button class="text-button" data-expand-sectors>${sectorsExpanded ? "Show strongest and weakest" : "View all sectors"}</button></div><p class="sector-method" data-sector-method>${sectorMetric === "strength" ? "Mean signed move from open ÷ average daily range; missing baselines excluded." : sectorMetric === "median" ? "Median member return vs previous close; less affected by an outlier." : "Equal-weight mean member return vs previous close."} Sorted highest first. UP/DOWN follows the majority of advancing/declining stocks; unchanged stocks do not vote.</p><div class="sector-summary"><span class="positive">${sectors.filter((s) => s.direction === "UP").length} UP</span><span class="negative">${sectors.filter((s) => s.direction === "DOWN").length} DOWN</span></div>${shown.map((s) => `<details class="home-sector" data-sector-name="${esc(s.name)}" data-change="${s.change}" data-metric-value="${sectorMetricValue(s, sectorMetric) ?? ""}" data-breadth-direction="${s.direction}"><summary><b class="sector-name">${esc(s.name)}<small>${s.count} stocks${s.unknown ? " · " + s.unknown + " unmeasured" : ""}</small></b><span class="sector-meter ${s.direction.toLowerCase()}"><i style="width:${(Math.max(s.up, s.down) / s.count) * 100}%"></i></span><strong class="sector-direction ${s.direction === "UP" ? "positive" : s.direction === "DOWN" ? "negative" : "muted"}" title="${s.up} UP · ${s.down} DOWN · ${s.flat} unchanged">${s.direction}</strong><span class="sector-breadth">${s.up} UP / ${s.down} DOWN</span><strong class="${sectorMetricValue(s, sectorMetric) == null ? "muted" : cls(sectorMetricValue(s, sectorMetric))}">${sectorMetricValue(s, sectorMetric) == null ? "—" : sectorMetric === "strength" ? num(s.strength, 2) + "×" : pct(sectorMetricValue(s, sectorMetric))}</strong></summary><div class="sector-members">${s.members.map((s) => `<button class="text-button" ${rankingPending ? 'disabled title="Full chart candles are loading"' : ""} data-open-stock="${esc(s.symbol)}">${esc(s.symbol)} <span class="${cls(s.change)}">${pct(s.change)}</span></button>`).join("")}</div></details>`).join("")}</section></div>`;
+    const sectorFlowSection = buildHomeSectorFlowSection();
+    const markup = `<div class="home-heading"></div><div class="home home-v2">${conf4Section}<section class="home-engines-grid" id="home-engines-grid" aria-label="4-Engine Live Top 5 Summary">${engineOrder.map(renderEngineCard).join("")}</section>${sectorFlowSection}</div>`;
     const heading = homeRoot.querySelector(":scope > .home-heading"),
       current = homeRoot.querySelector(":scope > .home");
     if (heading && current) {
@@ -700,6 +953,82 @@ export function createWorkspace({ getState, actions: A }) {
     } else homeRoot.innerHTML = markup;
     for (const detail of homeRoot.querySelectorAll("details.home-sector"))
       detail.open = expanded.has(detail.dataset.sectorName);
+    for (const detail of homeRoot.querySelectorAll("details.home-conf4-sub")) {
+      const id = detail.dataset.conf4Bucket;
+      if (id && conf4BucketOpen.has(id)) detail.open = conf4BucketOpen.get(id);
+      if (!detail.dataset.toggleBound) {
+        detail.dataset.toggleBound = "1";
+        detail.addEventListener("toggle", () => {
+          if (detail.dataset.conf4Bucket) conf4BucketOpen.set(detail.dataset.conf4Bucket, detail.open);
+        });
+      }
+    }
+    if (!homeRoot.dataset.hsfBound) {
+      homeRoot.dataset.hsfBound = "1";
+      homeRoot.addEventListener("click", (e) => {
+        if (e.target.closest("details.home-conf4-sub > summary [data-home-copy]")) {
+          e.preventDefault();
+          return;
+        }
+        const barCol = e.target.closest("[data-home-flow-sector]");
+        if (barCol) {
+          homeSelectedFlowSector = barCol.dataset.homeFlowSector;
+          renderHome();
+          return;
+        }
+        const row = e.target.closest(".hsf-table tbody tr[data-hsf-row]");
+        if (row && !e.target.closest("[data-open-stock]")) {
+          row.querySelector("[data-open-stock]")?.click();
+        }
+      });
+      homeRoot.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        const barCol = e.target.closest("[data-home-flow-sector]");
+        if (barCol) {
+          e.preventDefault();
+          homeSelectedFlowSector = barCol.dataset.homeFlowSector;
+          renderHome();
+        }
+      });
+      homeRoot.addEventListener("change", (e) => {
+        const sel = e.target.closest("[data-home-flow-select]");
+        if (sel) {
+          homeSelectedFlowSector = sel.value;
+          renderHome();
+        }
+      });
+      homeRoot.addEventListener("mousemove", (e) => {
+        const wrap = e.target.closest("[data-hsf-chart]");
+        const tip = wrap?.querySelector(".hsf-tooltip");
+        const col = e.target.closest("[data-home-flow-sector]");
+        if (!wrap || !tip) return;
+        if (!col) {
+          tip.hidden = true;
+          return;
+        }
+        const net = Number(col.dataset.net || 0);
+        const infl = Number(col.dataset.inflow || 0);
+        const outf = Number(col.dataset.outflow || 0);
+        tip.innerHTML = `
+          <div class="hsf-tip-title">${esc(col.dataset.homeFlowSector)}</div>
+          <div class="hsf-tip-row"><span>Net Flow</span><strong class="${net >= 0 ? "positive" : "negative"}">${esc(fmtFlowCr(net, true))}</strong></div>
+          <div class="hsf-tip-row"><span>Inflow</span><span class="positive">${esc(fmtFlowCr(infl, true))}</span></div>
+          <div class="hsf-tip-row"><span>Outflow</span><span class="negative">${esc(fmtFlowCr(-Math.abs(outf), false))}</span></div>
+          <div class="hsf-tip-row"><span>Breadth</span><span>${esc(col.dataset.adv)} : ${esc(col.dataset.dec)} (${esc(col.dataset.count)})</span></div>`;
+        const rect = wrap.getBoundingClientRect();
+        const x = Math.min(Math.max(e.clientX - rect.left + 12, 8), Math.max(8, rect.width - 196));
+        const y = Math.max(e.clientY - rect.top - 104, 8);
+        tip.style.left = `${x}px`;
+        tip.style.top = `${y}px`;
+        tip.hidden = false;
+      });
+      homeRoot.addEventListener("mouseleave", (e) => {
+        if (e.target.closest("[data-hsf-chart]")) {
+          const tip = homeRoot.querySelector("[data-hsf-chart] .hsf-tooltip");
+          if (tip) tip.hidden = true;
+        }
+      }, true);
+    }
     if (preview && !preview.hidden) {
       const row = [...homeRoot.querySelectorAll("a.pick[data-sym]")].find(
         (r) => r.dataset.sym === previewSymbol,
@@ -758,12 +1087,21 @@ export function createWorkspace({ getState, actions: A }) {
       )
       .join(
         "",
-      )}</div><div class="journal-analysis-grid"><section class="workspace-card"><h3>Equity & drawdown</h3>${svgCurve(stats.curve)}<div class="side-summary"><span>Long <b class="${cls(stats.long)}">${cash(stats.long)}</b></span><span>Short <b class="${cls(stats.short)}">${cash(stats.short)}</b></span></div></section><section class="workspace-card">${calendar(stats)}</section><section class="workspace-card"><h3>By setup</h3>${stats.setups.length ? stats.setups.map((s) => `<div class="breakdown-row"><span>${esc(s.name)} <small>${s.count} trades</small></span><strong class="${cls(s.pnl)}">${cash(s.pnl)}</strong></div>`).join("") : '<p class="muted">Closed trades build this breakdown.</p>'}</section><section class="workspace-card"><h3>Best & worst day</h3><div class="breakdown-row"><span>Best day <small>${stats.best?.date || "—"}</small></span><strong class="positive">${stats.best ? cash(stats.best.pnl) : "—"}</strong></div><div class="breakdown-row"><span>Worst day <small>${stats.worst?.date || "—"}</small></span><strong class="negative">${stats.worst ? cash(stats.worst.pnl) : "—"}</strong></div><p class="muted">Net results after recorded fees. No broker synchronization.</p></section></div>`;
+      )}</div><div class="journal-analysis-grid"><section class="workspace-card"><h3>Equity & drawdown</h3>${svgCurve(stats.curve)}<div class="side-summary"><span>Long <b class="${cls(stats.long)}">${cash(stats.long)}</b></span><span>Short <b class="${cls(stats.short)}">${cash(stats.short)}</b></span></div></section><section class="workspace-card">${calendar(stats)}</section><section class="workspace-card"><h3>By setup</h3>${stats.setups.length ? stats.setups.map((s) => `<div class="breakdown-row"><span>${esc(s.name)} <small>${s.count} trades</small></span><strong class="${cls(s.pnl)}">${cash(s.pnl)}</strong></div>`).join("") : '<p class="muted">Closed trades build this breakdown.</p>'}</section><section class="workspace-card"><h3>Best & worst day</h3><div class="breakdown-row"><span>Best day <small>${stats.best?.date ? formatDisplayDate(stats.best.date) : "—"}</small></span><strong class="positive">${stats.best ? cash(stats.best.pnl) : "—"}</strong></div><div class="breakdown-row"><span>Worst day <small>${stats.worst?.date ? formatDisplayDate(stats.worst.date) : "—"}</small></span><strong class="negative">${stats.worst ? cash(stats.worst.pnl) : "—"}</strong></div><p class="muted">Net results after recorded fees. No broker synchronization.</p></section></div>`;
   }
   function renderSettings() {
     const p = preferences();
+    const headerActions = document.querySelector(".header-actions");
+    const accountTrigger = document.querySelector(".account-trigger");
+    const workspaceSync = document.getElementById("workspace-sync");
     $("settings-view").innerHTML =
-      `<div class="section-head"><div><h2>Settings</h2><p>Preferences sync privately with your account.</p></div></div><form id="preferences-form" class="workspace-card settings-form"><header class="settings-section-heading"><h3>Workspace preferences</h3><p>Choose how your workspace and risk defaults behave.</p></header><div class="form-grid"><label>Display name<input name="name" value="${esc(p.name || "Trader")}" maxlength="60"></label><label>Chart timeframe<select name="timeframe">${[1, 5, 15, 30].map((t) => `<option value="${t}" ${Number(p.timeframe) === t ? "selected" : ""}>${t} minutes</option>`).join("")}</select></label><label>Default capital ₹<input name="capital" type="number" min="1" value="${Number(p.capital) || 100000}" required></label><label>Risk per trade %<input name="risk" type="number" min=".01" max="100" step="any" value="${Number(p.risk) || 1}" required></label><label>Colour theme<select name="theme"><option value="dark" ${document.documentElement.dataset.theme === "dark" ? "selected" : ""}>Dark</option><option value="light" ${document.documentElement.dataset.theme === "light" ? "selected" : ""}>Light</option></select></label></div><button class="button primary" type="submit">Save preferences</button></form>`;
+      `<div class="section-head"><div><h2>Settings</h2><p>Preferences sync privately with your account.</p></div></div><section class="workspace-card settings-tools-card"><header class="settings-section-heading"><h3>Workspace tools &amp; account</h3><p>Search, activity feed, help, theme, data source, and account sync.</p></header><div id="settings-tools-slot" class="settings-tools-slot"></div></section><form id="preferences-form" class="workspace-card settings-form"><header class="settings-section-heading"><h3>Workspace preferences</h3><p>Choose how your workspace and risk defaults behave.</p></header><div class="form-grid"><label>Display name<input name="name" value="${esc(p.name || "Trader")}" maxlength="60"></label><label>Chart timeframe<select name="timeframe">${[1, 5, 15, 30].map((t) => `<option value="${t}" ${Number(p.timeframe) === t ? "selected" : ""}>${t} minutes</option>`).join("")}</select></label><label>Default capital ₹<input name="capital" type="number" min="1" value="${Number(p.capital) || 100000}" required></label><label>Risk per trade %<input name="risk" type="number" min=".01" max="100" step="any" value="${Number(p.risk) || 1}" required></label><label>Colour theme<select name="theme"><option value="dark" ${document.documentElement.dataset.theme === "dark" ? "selected" : ""}>Dark</option><option value="light" ${document.documentElement.dataset.theme === "light" ? "selected" : ""}>Light</option></select></label></div><button class="button primary" type="submit">Save preferences</button></form>`;
+    const slot = document.getElementById("settings-tools-slot");
+    if (slot) {
+      if (headerActions) slot.append(headerActions);
+      if (accountTrigger) slot.append(accountTrigger);
+      if (workspaceSync) slot.append(workspaceSync);
+    }
   }
   function renderFeedback() {
     $("feedback-view").innerHTML =
@@ -917,7 +1255,7 @@ export function createWorkspace({ getState, actions: A }) {
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
             <label for="alerts-date-select" class="muted" style="font-size:13px">Session Date:</label>
             <select id="alerts-date-select" class="select" style="min-width:140px">
-              ${dates.map((dt) => `<option value="${esc(dt)}" ${dt === d.date ? "selected" : ""}>${esc(dt)}</option>`).join("")}
+              ${dates.map((dt) => `<option value="${esc(dt)}" ${dt === d.date ? "selected" : ""}>${esc(formatDisplayDate(dt))}</option>`).join("")}
             </select>
             <button type="button" id="alerts-scan-btn" class="button primary" ${alertsFetching ? "disabled" : ""}>${alertsFetching ? "Scanning..." : "Scan / Refresh"}</button>
           </div>
@@ -1097,6 +1435,22 @@ export function createWorkspace({ getState, actions: A }) {
       A.toast?.(`Copied ${symbols.length} symbols`);
       return;
     }
+    const secEl = e.target.closest("[data-open-sector]");
+    if (secEl) {
+      const sec = secEl.dataset.openSector;
+      if (sec && sec !== "—") {
+        e.preventDefault();
+        e.stopPropagation();
+        hidePreview();
+        const sessionDate = homeSummaryData?.sessionDate || getState().sessionDate || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+        openStockChartModal({
+          date: sessionDate,
+          queue: [{ sym: sec, sector: sec, kind: "sector" }],
+          index: 0,
+        });
+        return;
+      }
+    }
     const stock = e.target.closest("[data-open-stock]");
     if (stock) {
       hidePreview();
@@ -1114,6 +1468,16 @@ export function createWorkspace({ getState, actions: A }) {
       const idx = Math.max(0, buttons.indexOf(stock));
       const sessionDate = homeSummaryData?.sessionDate || getState().sessionDate || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
       openStockChartModal({ date: sessionDate, queue, index: idx });
+      return;
+    }
+    const secSortBtn = e.target.closest("[data-home-sector-sort]");
+    if (secSortBtn) {
+      if (secSortBtn.dataset.homeSectorSort === "conf4") {
+        homeSectorSortConf4 = !homeSectorSortConf4;
+      } else {
+        homeSectorSortFirst10 = !homeSectorSortFirst10;
+      }
+      renderHome();
       return;
     }
     if (e.target.closest("[data-expand-sectors]")) {

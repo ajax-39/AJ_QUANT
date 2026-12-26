@@ -8,6 +8,8 @@ import {
 import { SnapshotAnalyzer } from "./snapshot-analyzer.mjs";
 import { findBarGaps, expectedSessionBounds, mergeCandleBars } from "../candle-gaps.mjs";
 import { marketSession } from "../../public/assets/exchange-calendar.js";
+import { getOrFetchSectorSession, getSectorStripsForDate } from "../sector-chart-cache.mjs";
+import path from "node:path";
 
 const chartGapRepairCooldown = new Map();
 
@@ -129,6 +131,9 @@ export function createReplayApi({
         return true;
       }
 
+      const resolveCacheBase = () =>
+        market?.cacheDir || (snapshotRecorder?.dir ? path.dirname(snapshotRecorder.dir) : null);
+
       if (req.method === "GET" && p === "/api/replay/checkpoint") {
         const date = assertValidDate(url.searchParams.get("date"));
         const engine = url.searchParams.get("engine") || "all";
@@ -137,11 +142,12 @@ export function createReplayApi({
         const stepMinutes = Number(url.searchParams.get("step") || 1);
         const topN = Number(url.searchParams.get("topN") || 10);
         const search = url.searchParams.get("search") || "";
-        await sendJson(
-          req,
-          res,
-          analyzer.getCheckpoint({ date, engine, hhmm, index, stepMinutes, topN, search }),
-        );
+        const cacheBase = resolveCacheBase();
+        const [cpData, sectorStrips] = await Promise.all([
+          Promise.resolve(analyzer.getCheckpoint({ date, engine, hhmm, index, stepMinutes, topN, search })),
+          getSectorStripsForDate({ date, market, cacheBase }),
+        ]);
+        await sendJson(req, res, { ...cpData, sectorStrips });
         return true;
       }
 
@@ -385,11 +391,13 @@ export function createReplayApi({
         const date = assertValidDate(url.searchParams.get("date"));
         const engine = url.searchParams.get("engine") || "all";
         const topN = Number(url.searchParams.get("topN") || 5);
-        const { marketBarsBySymbol, dailyLevelsBySymbol, obTimesBySymbol } = await loadDatePdhlContext(date);
-        await sendJson(
-          req,
-          res,
-          analyzer.getDayTopEntries({
+        const cacheBase = resolveCacheBase();
+        const [{ marketBarsBySymbol, dailyLevelsBySymbol, obTimesBySymbol }, sectorStrips] = await Promise.all([
+          loadDatePdhlContext(date),
+          getSectorStripsForDate({ date, market, cacheBase }),
+        ]);
+        await sendJson(req, res, {
+          ...analyzer.getDayTopEntries({
             date,
             engine,
             topN,
@@ -397,7 +405,60 @@ export function createReplayApi({
             marketBarsBySymbol,
             obTimesBySymbol,
           }),
-        );
+          sectorStrips,
+        });
+        return true;
+      }
+
+      if (req.method === "GET" && p === "/api/replay/gainers-losers") {
+        const date = assertValidDate(url.searchParams.get("date"));
+        const cacheBase = resolveCacheBase();
+        const [targetSnap, { marketBarsBySymbol, dailyLevelsBySymbol, obTimesBySymbol }, sectorStrips] = await Promise.all([
+          loadReplaySessionSnapshot(market, date),
+          loadDatePdhlContext(date),
+          getSectorStripsForDate({ date, market, cacheBase }),
+        ]);
+        await sendJson(req, res, {
+          ...analyzer.getGainersLosers({
+            date,
+            targetSnap,
+            dailyLevelsBySymbol,
+            marketBarsBySymbol,
+            obTimesBySymbol,
+          }),
+          sectorStrips,
+        });
+        return true;
+      }
+
+      if (req.method === "GET" && p === "/api/replay/sector-chart") {
+        const date = assertValidDate(url.searchParams.get("date"));
+        const sector = String(url.searchParams.get("sector") || "").trim();
+        const cacheBase = resolveCacheBase();
+        const cached = await getOrFetchSectorSession({ date, sector, market, cacheBase });
+        if (!cached) {
+          throw Object.assign(new Error(`No Upstox sector index mapped for "${sector}".`), { status: 404 });
+        }
+        const bars = cached.bars || [];
+        const firstPrice = bars[0]?.open ?? null;
+        const lastPrice = bars.at(-1)?.close ?? null;
+        const prevClose = cached.previousClose ?? firstPrice;
+        const eodPct = firstPrice > 0 && lastPrice > 0 ? Number((((lastPrice - firstPrice) / firstPrice) * 100).toFixed(2)) : 0;
+        const direction = prevClose > 0 && lastPrice > 0 ? (lastPrice >= prevClose ? "bullish" : "bearish") : "bullish";
+
+        await sendJson(req, res, {
+          date,
+          symbol: cached.symbol,
+          sector: cached.sector,
+          name: cached.name,
+          available: bars.length > 0,
+          bars,
+          pdh: cached.pdh ?? null,
+          pdl: cached.pdl ?? null,
+          previousClose: prevClose,
+          direction,
+          overview: { firstPrice, eodPctFromFirst: eodPct },
+        });
         return true;
       }
 
