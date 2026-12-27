@@ -221,7 +221,12 @@ export function createWorkspace({ getState, actions: A }) {
   function updateHomeBarRankDeltas(snap, sectors, { trackDelta = true } = {}) {
     if (!snap || !sectors?.length) return;
     const fs = homeFlowStore.getState();
-    const snapKey = `${fs.selectedDate || snap.sessionDate || ""}|${snap.mode || ""}|${snap.replayTime || snap.asOfAt || ""}`;
+    const dateKey = fs.selectedDate || snap.sessionDate || "";
+    const prevDateKey = homeLastBarSnapKey ? homeLastBarSnapKey.split("|")[0] : "";
+    if (prevDateKey && dateKey !== prevDateKey) {
+      homeBarRankState.clear();
+    }
+    const snapKey = `${dateKey}|${snap.mode || ""}|${snap.replayTime || snap.asOfAt || ""}`;
     const isNewStep = trackDelta && snapKey !== homeLastBarSnapKey;
     if (!isNewStep && homeBarRankState.size > 0) return;
 
@@ -232,10 +237,11 @@ export function createWorkspace({ getState, actions: A }) {
       if (!prev || prev.polarity !== info.polarity) {
         homeBarRankState.set(secName, { rank: info.rank, polarity: info.polarity, delta: 0 });
       } else if (isNewStep) {
+        const diff = prev.rank - info.rank;
         homeBarRankState.set(secName, {
           rank: info.rank,
           polarity: info.polarity,
-          delta: prev.rank - info.rank,
+          delta: diff !== 0 ? diff : prev.delta,
         });
       }
     }
@@ -706,6 +712,7 @@ export function createWorkspace({ getState, actions: A }) {
       preview.setAttribute("role", "link");
       preview.addEventListener("click", (e) => {
         e.stopPropagation();
+        if (e.target.closest(".preview-chart")) return;
         if (e.target.closest("[data-preview-close]")) {
           hidePreview();
           return;

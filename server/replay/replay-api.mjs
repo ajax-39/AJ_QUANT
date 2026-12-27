@@ -7,7 +7,14 @@ import {
 } from "./snapshot-recorder.mjs";
 import { SnapshotAnalyzer, computeDailyEmaPair } from "./snapshot-analyzer.mjs";
 import { getOrFetchSectorSession } from "../sector-chart-cache.mjs";
-import { ensureStockSessionCached, loadCachedSessionSnapshot } from "../chart-session-cache.mjs";
+import {
+  ensureStockSessionCached,
+  ensureFullSessionCached,
+  getFullSessionBackfillProgress,
+  loadCachedSessionSnapshot,
+} from "../chart-session-cache.mjs";
+import { YahooProvider } from "../provider-contract.mjs";
+import { fetchYahooChart, normalizeYahooStock } from "../yahoo.mjs";
 import path from "node:path";
 
 function readJsonBody(req, limit = 65536) {
@@ -56,6 +63,10 @@ export function createReplayApi({
   snapshotRecorder = new SnapshotRecorder({ market, engines }),
 } = {}) {
   const analyzer = new SnapshotAnalyzer(snapshotRecorder);
+  const yahooFallbackProvider = new YahooProvider({
+    fetchChart: fetchYahooChart,
+    normalize: normalizeYahooStock,
+  });
 
   return async (req, res, url) => {
     const p = url.pathname;
@@ -69,8 +80,10 @@ export function createReplayApi({
             sectorBySymbol[def[0]] = def[2];
           }
         }
+        const cachedHistoricalDates = (await market?.historical?.list?.().catch(() => [])) || [];
         await sendJson(req, res, {
           dates: snapshotRecorder.listDates(),
+          cachedHistoricalDates,
           config: snapshotRecorder.getConfig(),
           storage: snapshotRecorder.getStorageStats(),
           engines: ENGINES,
@@ -449,11 +462,32 @@ export function createReplayApi({
         return true;
       }
 
+      if (req.method === "GET" && p === "/api/replay/gainers-losers/status") {
+        const date = assertValidDate(url.searchParams.get("date"));
+        const snap = await loadCachedSessionSnapshot(market, date);
+        const minThreshold = Math.min(50, Math.max(1, Math.floor((market?.universe?.length || 200) * 0.5)));
+        const cached = Boolean(snap && Array.isArray(snap.stocks) && snap.stocks.length >= minThreshold);
+        const progress = getFullSessionBackfillProgress(date);
+        await sendJson(req, res, { date, cached, ...progress });
+        return true;
+      }
+
       if (req.method === "GET" && p === "/api/replay/gainers-losers") {
         const date = assertValidDate(url.searchParams.get("date"));
         const smcObTf = Math.max(1, Math.min(60, Number(url.searchParams.get("smcObTf") || 10) || 10));
-        const [targetSnap, { marketBarsBySymbol, dailyLevelsBySymbol, obTimesBySymbol, getSmcObBySymbol }] =
-          await Promise.all([loadCachedSessionSnapshot(market, date), loadDatePdhlContext(date)]);
+        let targetSnap = await loadCachedSessionSnapshot(market, date);
+        const minThreshold = Math.min(50, Math.max(1, Math.floor((market?.universe?.length || 200) * 0.5)));
+        if (!targetSnap || !Array.isArray(targetSnap.stocks) || targetSnap.stocks.length < minThreshold) {
+          const backfill = await ensureFullSessionCached({
+            date,
+            market,
+            fallbackProvider: yahooFallbackProvider,
+          });
+          targetSnap = backfill.snapshot;
+          dateContextCache.delete(date);
+        }
+        const { marketBarsBySymbol, dailyLevelsBySymbol, obTimesBySymbol, getSmcObBySymbol } =
+          await loadDatePdhlContext(date);
         await sendJson(
           req,
           res,

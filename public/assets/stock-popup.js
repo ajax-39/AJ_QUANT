@@ -214,7 +214,8 @@ function renderPopup() {
         </div>
         <div class="rl-group">
           <span id="sp-popup-tooltip" class="rl-muted" style="font-size:12px">Hover chart for OHLC</span>
-          <button type="button" id="sp-open-detail" class="rl-btn primary" title="Open full detailed chart & analytics">Full Detailed Chart</button>
+          ${!popupState.niftyReturn ? `<button type="button" id="sp-open-detail" class="rl-btn primary" style="padding:4px 9px;font-weight:800" title="Open Full Detailed Chart">F</button>` : ""}
+          <button type="button" id="sp-popup-nifty" class="rl-btn rl-nifty-btn ${popupState.niftyReturn ? "active" : ""}" title="${popupState.niftyReturn ? "Back to stock chart" : "Switch to NIFTY 50 chart"}">N</button>
           <button type="button" id="sp-popup-close" class="rl-btn">✕ Close</button>
         </div>
       </div>
@@ -279,7 +280,8 @@ function renderPopup() {
       showOrb: prefs.showORB,
       showPivots: prefs.showPivots,
       showEma: prefs.showEma,
-      showRulesTable: true,
+      showObScore: prefs.showObScore,
+      showRulesTable: !popupState.niftyReturn && sum.symbol !== "NIFTY 50",
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
       volMode: prefs.volMode,
     });
@@ -307,14 +309,46 @@ function renderPopup() {
   backdrop.querySelector("#sp-open-detail")?.addEventListener("click", () => {
     const activeSym = popupState.symbol;
     const cb = popupState.onOpenDetail;
+    popupState.niftyReturn = null;
     closePopup();
     if (typeof cb === "function" && activeSym) {
       cb(activeSym);
     }
   });
 
+  backdrop.querySelector("#sp-popup-nifty")?.addEventListener("click", async () => {
+    if (popupState.niftyReturn) {
+      popupState.symbol = popupState.niftyReturn.symbol;
+      popupState.summary = popupState.niftyReturn.summary;
+      popupState.niftyReturn = null;
+      popupState.error = null;
+      renderPopup();
+      return;
+    }
+    const prevSym = popupState.symbol;
+    const prevSum = popupState.summary;
+    const d = prevSum?.date || popupState.stock?.sessionDate || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    try {
+      popupState.loading = true;
+      popupState.error = null;
+      renderPopup();
+      const res = await fetch(`/api/replay/sector-chart?date=${encodeURIComponent(d)}&sector=${encodeURIComponent("NIFTY 50")}`);
+      const sum = await res.json();
+      if (!res.ok) throw new Error(sum.error || `HTTP ${res.status}`);
+      popupState.niftyReturn = { symbol: prevSym, summary: prevSum };
+      popupState.symbol = "NIFTY 50";
+      popupState.summary = sum;
+    } catch (err) {
+      popupState.error = err.message || "NIFTY 50 chart unavailable";
+    } finally {
+      popupState.loading = false;
+      renderPopup();
+    }
+  });
+
   backdrop.querySelector("#sp-popup-prev")?.addEventListener("click", () => {
     if (popupState.index <= 0) return;
+    popupState.niftyReturn = null;
     popupState.index -= 1;
     const nextSym = popupState.queue[popupState.index];
     if (nextSym) switchSymbol(nextSym);

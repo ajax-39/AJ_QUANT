@@ -6,6 +6,8 @@ const signalsCache = new Map();
 const signalsInflight = new Map();
 const flowMapCache = new Map();
 const flowMapInflight = new Map();
+const timelineCache = new Map();
+const timelineInflight = new Map();
 
 function esc(v) {
   return String(v ?? "")
@@ -204,8 +206,10 @@ export function ensureSectorFlowBySymbol(date = "", { onReady, force = false } =
           map,
           sectorMetaMap: computeSectorRankings(json.sectors),
         };
-        flowMapCache.set(key, entry);
-        if (entry.sessionDate) flowMapCache.set(entry.sessionDate, entry);
+        if (entry.map.size > 0) {
+          flowMapCache.set(key, entry);
+          if (entry.sessionDate) flowMapCache.set(entry.sessionDate, entry);
+        }
         if (onReady) onReady(entry.map, entry.sessionDate, entry);
         return entry;
       })
@@ -221,6 +225,105 @@ export function ensureSectorFlowBySymbol(date = "", { onReady, force = false } =
   }
 
   return cached || null;
+}
+
+/**
+ * Fetch and cache 5-minute sector money-flow timeline frames for a session date.
+ */
+export function ensureSectorTimeline(date = "", { onReady, force = false } = {}) {
+  const key = String(date || "").trim() || "__latest__";
+  const cached = timelineCache.get(key);
+  const now = Date.now();
+  const stale =
+    force ||
+    !cached ||
+    ((key === "__latest__" || key === istDate(now)) && now - cached.fetchedAt > LIVE_TTL_MS);
+
+  if (stale && !timelineInflight.has(key)) {
+    const qs = /^\d{4}-\d{2}-\d{2}$/.test(key) ? `?date=${encodeURIComponent(key)}` : "";
+    const req = fetch(`/api/sector-flow/timeline${qs}`, {
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (!json || !Array.isArray(json.frames)) return null;
+        const symbolSectorMap = new Map();
+        const frames = json.frames
+          .map((f) => {
+            const sectors = Array.isArray(f?.sectors) ? f.sectors : [];
+            for (const sec of sectors) {
+              for (const st of sec.stocks || []) {
+                if (st?.symbol && !symbolSectorMap.has(st.symbol)) {
+                  symbolSectorMap.set(st.symbol, st.sector || sec.sector);
+                }
+              }
+            }
+            return {
+              ts: Number(f.ts),
+              time: f.time || "",
+              rankMap: computeSectorRankings(sectors),
+            };
+          })
+          .filter((f) => Number.isFinite(f.ts))
+          .sort((a, b) => a.ts - b.ts);
+        const entry = {
+          sessionDate: json.sessionDate || "",
+          fetchedAt: Date.now(),
+          symbolSectorMap,
+          frames,
+        };
+        if (entry.frames.length > 0) {
+          timelineCache.set(key, entry);
+          if (entry.sessionDate) timelineCache.set(entry.sessionDate, entry);
+        }
+        if (onReady) onReady(entry);
+        return entry;
+      })
+      .catch(() => null)
+      .finally(() => {
+        timelineInflight.delete(key);
+      });
+    timelineInflight.set(key, req);
+  } else if (stale && timelineInflight.has(key) && onReady) {
+    timelineInflight.get(key).then((e) => {
+      if (e) onReady(e);
+    });
+  }
+
+  return cached || null;
+}
+
+/**
+ * Clear cached sector flow and timeline entries for a date after a fresh backfill completes.
+ */
+export function invalidateSectorCaches(date = "") {
+  const key = String(date || "").trim();
+  if (key) {
+    flowMapCache.delete(key);
+    timelineCache.delete(key);
+  }
+  flowMapCache.delete("__latest__");
+  timelineCache.delete("__latest__");
+}
+
+/**
+ * Look up a stock's directional sector rank at the latest 5-minute snapshot <= closeTime.
+ */
+export function lookupSectorRankAtTime(timelineEntry, { symbol = "", sector = "", closeTime = null } = {}) {
+  const frames = timelineEntry?.frames;
+  if (!Array.isArray(frames) || !frames.length || !Number.isFinite(Number(closeTime))) return null;
+  const sym = String(symbol || "").trim().toUpperCase();
+  const resolvedSector = String(sector || (sym ? timelineEntry?.symbolSectorMap?.get(sym) : "") || "").trim();
+  if (!resolvedSector) return null;
+  const targetMs = Number(closeTime);
+  let matched = null;
+  for (const f of frames) {
+    if (f.ts <= targetMs) matched = f;
+    else break;
+  }
+  if (!matched) return null;
+  return matched.rankMap?.get(resolvedSector) || null;
 }
 
 /**
@@ -450,120 +553,81 @@ export function countActiveUniversalFilters(f) {
     (isSmc && f.obEmaTouch ? 1 : 0) +
     (f.orb ? 1 : 0) +
     (f.ema ? 1 : 0) +
-    (f.sector && f.sector !== "all" ? 1 : 0) +
-    (String(f.search || "").trim() ? 1 : 0)
+    (f.sector && f.sector !== "all" ? 1 : 0)
   );
 }
 
 /**
- * Render the universal Filters dropdown matching the app's design system.
+ * Render the compact universal Filters dropdown matching the app's design system.
  */
 export function renderUniversalFilterMenuHtml({
   f,
   sectors = [],
   showSector = true,
-  sortOptions = [],
-  sortMode = "",
-  sortSelectAttr = "data-utf-sort-select",
   alignRight = false,
 } = {}) {
   const activeCount = countActiveUniversalFilters(f);
-  const sortVal = sortMode || f?.sortKey || "";
+  const isSmc = (f?.obMode || "smc") === "smc";
   return `
     <details class="rl-ind-menu utf-filter-menu"${f?.menuOpen ? " open" : ""}>
       <summary class="rl-btn ${activeCount ? "active" : ""}">Filters${activeCount ? ` (${activeCount})` : ""} ▾</summary>
-      <div class="rl-ind-panel utf-filter-panel${alignRight ? " is-right" : ""}" style="min-width:270px">
+      <div class="rl-ind-panel utf-filter-panel${alignRight ? " is-right" : ""}" style="min-width:215px">
         <div class="rl-ind-group" style="flex-direction:row;justify-content:space-between;padding-bottom:6px">
           <button type="button" class="rl-btn" data-utf-preset="all4" style="padding:3px 8px;font-size:11px">All 4 Ready</button>
           <button type="button" class="rl-btn" data-utf-preset="clear" style="padding:3px 8px;font-size:11px">Clear All</button>
         </div>
+        <label class="rl-ind-row" title="PDHL Breakout (≤ 1:00 PM IST)">
+          <input type="checkbox" data-utf-key="pdhl" ${f?.pdhl ? "checked" : ""} />
+          <span>PDHL</span>
+        </label>
         <div class="rl-ind-group">
-          <label class="rl-ind-row">
-            <input type="checkbox" data-utf-key="pdhl" ${f?.pdhl ? "checked" : ""} />
-            <span>PDHL Breakout (≤ 1PM)</span>
-          </label>
-          <div class="rl-ind-sub ${f?.pdhl ? "" : "disabled"}">
-            <label class="rl-ind-subrow">
-              <input type="checkbox" data-utf-key="pdhlPending" ${f?.pdhlPending ? "checked" : ""} ${f?.pdhl ? "" : "disabled"} />
-              <span>Include Pending</span>
-            </label>
-          </div>
-        </div>
-        <div class="rl-ind-group">
-          <label class="rl-ind-row">
+          <label class="rl-ind-row" title="Order Block Confirmed (≤ 1:00 PM IST)">
             <input type="checkbox" data-utf-key="ob" ${f?.ob ? "checked" : ""} />
-            <span>OB Confirmed (≤ 1PM)</span>
+            <span>OB</span>
           </label>
           <div class="rl-ind-sub">
-            <label class="rl-ind-subrow">
+            <label class="rl-ind-subrow" title="Order Block detection mode">
               <span>Type</span>
               <select class="rl-select rl-ind-sel" data-utf-key="obMode">
-                <option value="smc" ${(f?.obMode || "smc") === "smc" ? "selected" : ""}>SMC OB</option>
+                <option value="smc" ${isSmc ? "selected" : ""}>SMC OB</option>
                 <option value="engine" ${f?.obMode === "engine" ? "selected" : ""}>Engine OB</option>
               </select>
             </label>
-            <label class="rl-ind-subrow">
+            <label class="rl-ind-subrow" title="Timeframe for SMC Order Block evaluation">
               <span>TF</span>
-              <select class="rl-select rl-ind-sel" data-utf-key="smcObTf" ${(f?.obMode || "smc") === "smc" ? "" : "disabled"}>
+              <select class="rl-select rl-ind-sel" data-utf-key="smcObTf" ${isSmc ? "" : "disabled"}>
                 ${[1, 5, 10, 15, 30].map((tf) => `<option value="${tf}" ${Number(f?.smcObTf || 10) === tf ? "selected" : ""}>${tf}M</option>`).join("")}
               </select>
             </label>
             <label class="rl-ind-subrow" title="Keep stocks where after an OB candle closes, the next level (PDHL, 30M/1H ORB, Pivot) ahead is at least 1% away">
-              <input type="checkbox" data-utf-key="obClearance" ${f?.obClearance ? "checked" : ""} ${(f?.obMode || "smc") === "smc" ? "" : "disabled"} />
+              <input type="checkbox" data-utf-key="obClearance" ${f?.obClearance ? "checked" : ""} ${isSmc ? "" : "disabled"} />
               <span>Next Level ≥ 1%</span>
             </label>
             <label class="rl-ind-subrow" title="Keep only OB candles whose candle % change is ≤ 1% (avoids oversized >1% OB candles)">
-              <input type="checkbox" data-utf-key="obMax1Pct" ${f?.obMax1Pct ? "checked" : ""} ${(f?.obMode || "smc") === "smc" ? "" : "disabled"} />
+              <input type="checkbox" data-utf-key="obMax1Pct" ${f?.obMax1Pct ? "checked" : ""} ${isSmc ? "" : "disabled"} />
               <span>OB Candle ≤ 1%</span>
             </label>
             <label class="rl-ind-subrow" title="Require any candle in the OB pattern to touch 9 EMA or 20 EMA (body or wick)">
-              <input type="checkbox" data-utf-key="obEmaTouch" ${f?.obEmaTouch ? "checked" : ""} ${(f?.obMode || "smc") === "smc" ? "" : "disabled"} />
+              <input type="checkbox" data-utf-key="obEmaTouch" ${f?.obEmaTouch ? "checked" : ""} ${isSmc ? "" : "disabled"} />
               <span>EMA (9/20) Touch</span>
             </label>
           </div>
         </div>
-        <label class="rl-ind-row">
+        <label class="rl-ind-row" title="30M / 1H ORB Breakout (≤ 1:00 PM IST)">
           <input type="checkbox" data-utf-key="orb" ${f?.orb ? "checked" : ""} />
-          <span>30M / 1H ORB (≤ 1PM)</span>
+          <span>ORB</span>
         </label>
-        <div class="rl-ind-group">
-          <label class="rl-ind-row">
-            <input type="checkbox" data-utf-key="ema" ${f?.ema ? "checked" : ""} />
-            <span>Daily EMA (9 vs 20)</span>
-          </label>
-          <div class="rl-ind-sub ${f?.ema ? "" : "disabled"}">
-            <label class="rl-ind-subrow">
-              <span>Bias</span>
-              <select class="rl-select rl-ind-sel" data-utf-key="emaAlign" ${f?.ema ? "" : "disabled"}>
-                <option value="yes" ${(f?.emaAlign || "yes") === "yes" ? "selected" : ""}>Yes (Aligned)</option>
-                <option value="no" ${f?.emaAlign === "no" ? "selected" : ""}>No (Against)</option>
-              </select>
-            </label>
-          </div>
-        </div>
-        <div class="rl-ind-group">
-          ${
-            showSector
-              ? `<label class="rl-ind-subrow">
-                  <span>Sector</span>
-                  <select class="rl-select rl-ind-sel" data-utf-key="sector" style="max-width:155px">
-                    <option value="all" ${(f?.sector || "all") === "all" ? "selected" : ""}>All Sectors</option>
-                    ${sectors.map((s) => `<option value="${esc(s)}" ${f?.sector === s ? "selected" : ""}>${esc(s)}</option>`).join("")}
-                  </select>
-                </label>`
-              : ""
-          }
-          <label class="rl-ind-subrow">
-            <span>Search</span>
-            <input type="text" class="rl-input" data-utf-search value="${esc(f?.search || "")}" placeholder="Symbol..." style="padding:3px 6px;font-size:11px;width:130px" />
-          </label>
-        </div>
+        <label class="rl-ind-row" title="Daily EMA (9 vs 20) aligned with trade direction">
+          <input type="checkbox" data-utf-key="ema" ${f?.ema ? "checked" : ""} />
+          <span>EMA</span>
+        </label>
         ${
-          sortOptions.length
-            ? `<label class="rl-ind-subrow">
-                <span>Sort By</span>
-                <select class="rl-select rl-ind-sel" ${sortSelectAttr}>
-                  ${sortOptions.map(([val, lbl]) => `<option value="${esc(val)}" ${sortVal === val ? "selected" : ""}>${esc(lbl)}</option>`).join("")}
+          showSector
+            ? `<label class="rl-ind-subrow" style="padding-top:4px;border-top:1px solid rgba(255,255,255,0.06)">
+                <span>Sector</span>
+                <select class="rl-select rl-ind-sel" data-utf-key="sector" style="max-width:135px">
+                  <option value="all" ${(f?.sector || "all") === "all" ? "selected" : ""}>All Sectors</option>
+                  ${sectors.map((s) => `<option value="${esc(s)}" ${f?.sector === s ? "selected" : ""}>${esc(s)}</option>`).join("")}
                 </select>
               </label>`
             : ""

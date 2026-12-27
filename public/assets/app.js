@@ -1898,6 +1898,7 @@ function drawDetailChart() {
     showOrb: prefs.showORB,
     showPivots: prefs.showPivots,
     showEma: prefs.showEma,
+    showObScore: prefs.showObScore,
     showRulesTable: true,
     showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
     volMode: prefs.volMode,

@@ -3,11 +3,9 @@ const STORAGE_KEY = "ajax_chart_prefs_v1";
 const DEFAULT_PREFS = {
   tf: 10,
   showOB: true,
+  showObScore: false,
   obMode: "smc", // "smc" | "engine"
   filterObBySide: true,
-  obClearance: false,
-  obMax1Pct: false,
-  obEmaTouch: false,
   showSR: false,
   showORB: true,
   showPivots: true,
@@ -16,28 +14,49 @@ const DEFAULT_PREFS = {
   volMode: "delta", // "delta" | "normal"
 };
 
+// Active OB sub-filters from Filters menu stay in-memory only (always OFF by default on page load)
+const activeObSubFilters = {
+  obClearance: false,
+  obMax1Pct: false,
+  obEmaTouch: false,
+};
+
 let cachedPrefs = null;
 
 export function getChartPrefs() {
-  if (cachedPrefs) return { ...cachedPrefs };
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    cachedPrefs = raw ? { ...DEFAULT_PREFS, ...JSON.parse(raw) } : { ...DEFAULT_PREFS };
-  } catch {
-    cachedPrefs = { ...DEFAULT_PREFS };
+  if (!cachedPrefs) {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      delete parsed.obClearance;
+      delete parsed.obMax1Pct;
+      delete parsed.obEmaTouch;
+      cachedPrefs = { ...DEFAULT_PREFS, ...parsed };
+    } catch {
+      cachedPrefs = { ...DEFAULT_PREFS };
+    }
   }
-  return { ...cachedPrefs };
+  return { ...cachedPrefs, ...activeObSubFilters };
 }
 
 export function setChartPrefs(patch) {
-  const next = { ...getChartPrefs(), ...patch };
-  cachedPrefs = next;
+  const { obClearance, obMax1Pct, obEmaTouch, ...persistedPatch } = patch || {};
+  if (obClearance !== undefined) activeObSubFilters.obClearance = Boolean(obClearance);
+  if (obMax1Pct !== undefined) activeObSubFilters.obMax1Pct = Boolean(obMax1Pct);
+  if (obEmaTouch !== undefined) activeObSubFilters.obEmaTouch = Boolean(obEmaTouch);
+
+  const cur = getChartPrefs();
+  const nextPersisted = { ...DEFAULT_PREFS };
+  for (const k of Object.keys(DEFAULT_PREFS)) {
+    nextPersisted[k] = k in persistedPatch ? persistedPatch[k] : cur[k];
+  }
+  cachedPrefs = nextPersisted;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(nextPersisted));
   } catch {
     // Ignore storage errors
   }
-  return { ...next };
+  return { ...nextPersisted, ...activeObSubFilters };
 }
 
 export function formatCompactVol(v) {
@@ -63,6 +82,7 @@ export function formatHoverOhlc(bar) {
 
 export function renderIndicatorMenuHtml(prefs = getChartPrefs(), { open = false } = {}) {
   const p = { ...DEFAULT_PREFS, ...prefs };
+  const smcDisabled = !(p.showOB && (p.obMode || "smc") === "smc");
   return `
     <details class="rl-ind-menu" ${open ? "open" : ""}>
       <summary class="rl-btn">Indicators ▾</summary>
@@ -83,6 +103,22 @@ export function renderIndicatorMenuHtml(prefs = getChartPrefs(), { open = false 
             <label class="rl-ind-subrow">
               <input type="checkbox" data-ind-key="filterObBySide" ${p.filterObBySide ? "checked" : ""} ${p.showOB ? "" : "disabled"} />
               <span>Side OB only</span>
+            </label>
+            <label class="rl-ind-subrow" title="Highlight OB candles where next active level (PDHL, ORB, Pivot) is at least 1% away">
+              <input type="checkbox" data-ind-key="obClearance" ${p.obClearance ? "checked" : ""} ${smcDisabled ? "disabled" : ""} />
+              <span>Next Level ≥ 1%</span>
+            </label>
+            <label class="rl-ind-subrow" title="Highlight only OB candles with candle % change ≤ 1%">
+              <input type="checkbox" data-ind-key="obMax1Pct" ${p.obMax1Pct ? "checked" : ""} ${smcDisabled ? "disabled" : ""} />
+              <span>OB Candle ≤ 1%</span>
+            </label>
+            <label class="rl-ind-subrow" title="Highlight OB candles where any involved OB candle touches 9 EMA or 20 EMA">
+              <input type="checkbox" data-ind-key="obEmaTouch" ${p.obEmaTouch ? "checked" : ""} ${smcDisabled ? "disabled" : ""} />
+              <span>EMA (9/20) Touch</span>
+            </label>
+            <label class="rl-ind-subrow" title="Show bottom-right OB Score table rating every OB formed (0/3 to 3/3)">
+              <input type="checkbox" data-ind-key="showObScore" ${p.showObScore ? "checked" : ""} ${smcDisabled ? "disabled" : ""} />
+              <span>OB Score</span>
             </label>
           </div>
         </div>

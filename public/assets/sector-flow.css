@@ -953,6 +953,106 @@ body[data-view="sector"] #workspace {
   background: rgba(16, 185, 129, 0.16);
 }
 
+.tv-ob-score-overlay {
+  position: absolute;
+  right: 70px;
+  bottom: 34px;
+  z-index: 22;
+  pointer-events: none;
+  background: rgba(11, 15, 23, 0.88);
+  border: 1px solid rgba(51, 65, 85, 0.78);
+  border-radius: 7px;
+  backdrop-filter: blur(4px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  color: #e2e8f0;
+  font-family: var(--mono, "JetBrains Mono", monospace);
+  font-size: 10.5px;
+  line-height: 1.3;
+  overflow: hidden;
+  user-select: none;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.tv-obscore-tbl th,
+.tv-obscore-tbl td {
+  padding: 3px 6px;
+  text-align: center;
+}
+
+.tv-obscore-tbl td.t {
+  text-align: left;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.tv-obscore-tbl td.s {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.tv-obscore-tbl td.s.is-score-3 {
+  color: #00f5a0;
+  background: rgba(0, 223, 152, 0.18);
+}
+
+.tv-obscore-tbl td.s.is-score-2 {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.16);
+}
+
+.tv-obscore-tbl td.s.is-score-low {
+  color: #ff4d6d;
+  background: rgba(255, 69, 106, 0.16);
+}
+
+.tv-obscore-empty {
+  padding: 6px 10px;
+  color: #94a3b8;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+[data-theme="light"] .tv-ob-score-overlay {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(148, 163, 184, 0.55);
+  color: #0f172a;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="light"] .tv-obscore-tbl td.t {
+  color: #334155;
+}
+
+.tv-obscore-tbl td.sec {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.tv-obscore-tbl td.sec.is-bull {
+  color: #00f5a0;
+  background: rgba(0, 223, 152, 0.14);
+}
+
+.tv-obscore-tbl td.sec.is-bear {
+  color: #ff4d6d;
+  background: rgba(255, 69, 106, 0.14);
+}
+
+.tv-obscore-tbl td.sec.is-na {
+  color: #64748b;
+}
+
+[data-theme="light"] .tv-obscore-tbl td.sec.is-bull {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.16);
+}
+
+[data-theme="light"] .tv-obscore-tbl td.sec.is-bear {
+  color: #be123c;
+  background: rgba(244, 63, 94, 0.14);
+}
+
 [data-theme="light"] .tv-rules-tbl td.c.is-fail,
 [data-theme="light"] .tv-rules-tbl td.t.is-fail {
   color: #be123c;

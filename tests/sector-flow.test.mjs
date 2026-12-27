@@ -8,8 +8,9 @@ import {
   SectorFlowService,
 } from "../server/sector-flow-service.mjs";
 import { computeIntradayMaxMovePct, SnapshotAnalyzer, computeDailyEmaPair } from "../server/replay/snapshot-analyzer.mjs";
-import { ensureStockSessionCached } from "../server/chart-session-cache.mjs";
-import { detectSmcObHits, evaluateChartRules, filterSmcObHits } from "../public/assets/smc-ob.js";
+import { ensureStockSessionCached, ensureFullSessionCached, getFullSessionBackfillProgress } from "../server/chart-session-cache.mjs";
+import { getIndexForSector } from "../server/sector-indices.mjs";
+import { detectSmcObHits, evaluateChartRules, filterSmcObHits, scoreChartOrderBlocks } from "../public/assets/smc-ob.js";
 import {
   createFilterState,
   computeStockMaxMovePct,
@@ -20,6 +21,7 @@ import {
   pickMatchingSmcObHit,
   toggleColumnSort,
   sortNumericRows,
+  lookupSectorRankAtTime,
 } from "../public/assets/universal-table-filter.js";
 
 const BASE_DAY = "2026-12-24";
@@ -457,11 +459,10 @@ test("evaluateChartRules evaluates closed candles per TF, locks <= 1PM passes, t
   assert.equal(rLive5m.orb.status, "pass");
   assert.equal(rLive5m.orb.timeIst, "09:50 AM");
   assert.equal(rLive5m.ob.status, "pending"); // before 1 PM and not formed yet -> Pending!
-  assert.equal(rLive5m.obClearance.status, "pending");
   assert.equal(rLive5m.ema.status, "pass");
 
   // 2) Full session evaluated on 10M TF: PDHL locks at 10:15 AM (differs from 5M's 09:50 AM!),
-  //    1st OB locks at 10:15 AM (0.45% below R2), OB >= 1% locks separately at 10:35 AM, and pullback doesn't unlock!
+  //    1st OB locks at 10:15 AM, and pullback doesn't unlock!
   const res10mFull = evaluateChartRules({
     bars1m,
     tfMinutes: 10,
@@ -474,13 +475,12 @@ test("evaluateChartRules evaluates closed candles per TF, locks <= 1PM passes, t
     asOfMs: t0 + 300 * 60_000, // 14:15 PM (past 1:00 PM cutoff)
   });
   const r10m = byKey(res10mFull);
-  // Optional OB >= 1% sits at the bottom after the 4 required rules
+  // Main Rules table keeps only the 4 core rules (PDHL, ORB, OB, Daily EMA)
   assert.deepEqual(
     res10mFull.rows.map((r) => r.key),
-    ["pdhl", "orb", "ob", "ema", "obClearance"],
+    ["pdhl", "orb", "ob", "ema"],
   );
-  assert.equal(res10mFull.rows.at(-1).optional, true);
-  // All 4 core rules (PDHL 10:15, ORB 10:05, OB 10:15, EMA 10:15) completed at 10:15 AM (excluding OB >= 1% at 10:35 AM)
+  // All 4 core rules (PDHL 10:15, ORB 10:05, OB 10:15, EMA 10:15) completed at 10:15 AM
   assert.equal(res10mFull.allRulesStatus, "pass");
   assert.equal(res10mFull.allRulesTimeIst, "10:15 AM");
   assert.equal(r10m.pdhl.status, "pass");
@@ -489,10 +489,33 @@ test("evaluateChartRules evaluates closed candles per TF, locks <= 1PM passes, t
   assert.equal(r10m.orb.timeIst, "10:05 AM");
   assert.equal(r10m.ob.status, "pass");
   assert.equal(r10m.ob.timeIst, "10:15 AM");
-  assert.equal(r10m.obClearance.status, "pass");
-  assert.equal(r10m.obClearance.timeIst, "10:35 AM");
   assert.equal(r10m.ema.status, "pass");
   assert.equal(r10m.ema.timeIst, "10:15 AM"); // matches 1st OB time
+
+  // OB Score sub-table rates every OB formed <= 1:00 PM on (Next Level >= 1%, Candle <= 1%, EMA Touch)
+  const scored10m = scoreChartOrderBlocks({
+    bars1m,
+    tfMinutes: 10,
+    pdh: 110,
+    pdl: 95,
+    previousClose: 102,
+    direction: "bullish",
+    asOfMs: t0 + 300 * 60_000,
+  });
+  assert.equal(scored10m.side, "BULL");
+  assert.equal(scored10m.tfMinutes, 10);
+  assert.ok(scored10m.items.length >= 2);
+  assert.equal(scored10m.items[0].timeIst, "10:15 AM");
+  assert.equal(scored10m.items[0].cleared1Pct, false);
+  assert.equal(scored10m.items[1].timeIst, "10:35 AM");
+  assert.equal(scored10m.items[1].cleared1Pct, true);
+  for (const it of scored10m.items) {
+    assert.equal(it.maxScore, 3);
+    assert.equal(
+      it.score,
+      (it.cleared1Pct ? 1 : 0) + (it.within1PctCandle ? 1 : 0) + (it.emaTouch ? 1 : 0),
+    );
+  }
 
   // 3) Past 1:00 PM when direction is BEAR (EMA bearish alignment fails -> red cross) and breakout didn't occur -> Fail!
   const failRes = evaluateChartRules({
@@ -511,7 +534,6 @@ test("evaluateChartRules evaluates closed candles per TF, locks <= 1PM passes, t
   assert.equal(rFail.pdhl.status, "fail");
   assert.equal(rFail.orb.status, "fail");
   assert.equal(rFail.ob.status, "fail");
-  assert.equal(rFail.obClearance.status, "fail");
   assert.equal(rFail.ema.status, "fail");
 });
 
@@ -677,4 +699,161 @@ test("OB Candle <= 1% and EMA (9/20) Touch defaults are false, detect candlePct/
     applyUniversalFilterRows([row], createFilterState({ obMax1Pct: true, obEmaTouch: true })).map((r) => r.symbol),
     ["SMCOK"],
   );
+});
+
+test("lookupSectorRankAtTime snaps to latest 5m frame <= OB closeTime and returns directional rank", () => {
+  const tBase = Date.UTC(2026, 11, 24, 4, 20, 0); // 09:50 IST
+  const timelineEntry = {
+    symbolSectorMap: new Map([["TCS", "IT"], ["LT", "INFRA"]]),
+    frames: [
+      {
+        ts: tBase,
+        rankMap: computeSectorRankings([
+          { sector: "IT", netFlowCr: 300 },
+          { sector: "AUTO", netFlowCr: 500 },
+          { sector: "INFRA", netFlowCr: -200 },
+        ]),
+      },
+      {
+        ts: tBase + 5 * 60_000, // 09:55 IST
+        rankMap: computeSectorRankings([
+          { sector: "IT", netFlowCr: 750 },
+          { sector: "AUTO", netFlowCr: 400 },
+          { sector: "INFRA", netFlowCr: -450 },
+        ]),
+      },
+    ],
+  };
+
+  // Before first frame -> null
+  assert.equal(lookupSectorRankAtTime(timelineEntry, { symbol: "TCS", closeTime: tBase - 60_000 }), null);
+  // Exact 09:50 IST frame -> IT is Bullish #2 (behind AUTO)
+  const at950 = lookupSectorRankAtTime(timelineEntry, { symbol: "TCS", closeTime: tBase });
+  assert.equal(at950.rank, 2);
+  assert.equal(at950.polarity, "bullish");
+  // At 09:58 IST -> snaps to 09:55 IST frame where IT flipped to Bullish #1
+  const at958 = lookupSectorRankAtTime(timelineEntry, { symbol: "TCS", closeTime: tBase + 8 * 60_000 });
+  assert.equal(at958.rank, 1);
+  assert.equal(at958.polarity, "bullish");
+  // Bearish sector rank at 09:55 IST
+  const infra955 = lookupSectorRankAtTime(timelineEntry, { symbol: "LT", closeTime: tBase + 5 * 60_000 });
+  assert.equal(infra955.rank, 1);
+  assert.equal(infra955.polarity, "bearish");
+});
+
+test("ensureFullSessionCached checks cache first, backfills missing dates, persists to historical, and avoids refetching", async () => {
+  const histDate = "2026-12-10";
+  const stored = new Map();
+  let fetchCalls = 0;
+  const universe = [
+    ["RELIANCE", "Reliance", "OIL & GAS"],
+    ["TCS", "TCS", "IT"],
+  ];
+  const mockMarket = {
+    universe,
+    snapshot: () => null,
+    daily: new Map(),
+    provider: {
+      descriptor: { id: "upstox", name: "Upstox" },
+      async fetchStockSession(def) {
+        fetchCalls += 1;
+        const sym = def[0];
+        return {
+          stock: {
+            symbol: sym,
+            name: def[1],
+            sector: def[2],
+            sessionDate: histDate,
+            previousClose: 1000,
+            bars: [{ time: Date.parse(`${histDate}T09:15:00+05:30`), open: 1005, high: 1010, low: 1002, close: 1008, volume: 1000 }],
+          },
+          pdh: 1012,
+          pdl: 995,
+        };
+      },
+    },
+    historical: {
+      async get(date) {
+        return stored.get(date) || null;
+      },
+      async save(groups) {
+        for (const [d, rows] of groups) {
+          stored.set(d, { sessionDate: d, source: "upstox", stocks: rows });
+        }
+      },
+    },
+  };
+
+  assert.equal(getFullSessionBackfillProgress(histDate).status, "idle");
+
+  // 1st call: cache miss -> fetches all symbols and saves to historical
+  const first = await ensureFullSessionCached({ date: histDate, market: mockMarket, paceMs: 0 });
+  assert.equal(first.cached, false);
+  assert.equal(fetchCalls, 2);
+  assert.equal(first.snapshot.stocks.length, 2);
+  assert.ok(stored.has(histDate));
+
+  // 2nd call: cache hit -> zero provider calls
+  const second = await ensureFullSessionCached({ date: histDate, market: mockMarket, paceMs: 0 });
+  assert.equal(second.cached, true);
+  assert.equal(fetchCalls, 2);
+  assert.equal(second.snapshot.stocks.length, 2);
+});
+
+test("SectorFlowService.getTimeline auto-backfills missing dates via universal cache without caching empty frames", async () => {
+  const histDate = "2026-12-11";
+  const stored = new Map();
+  let fetchCalls = 0;
+  const mockMarket = {
+    ready: Promise.resolve(),
+    universe: [["TITAN", "Titan", "CONSR DURBL"]],
+    snapshot: () => null,
+    daily: new Map(),
+    provider: {
+      descriptor: { id: "upstox", name: "Upstox" },
+      async fetchStockSession(def) {
+        fetchCalls += 1;
+        return {
+          stock: {
+            symbol: def[0],
+            name: def[1],
+            sector: def[2],
+            sessionDate: histDate,
+            previousClose: 3000,
+            bars: [
+              { time: Date.parse(`${histDate}T09:15:00+05:30`), open: 3000, high: 3010, low: 2995, close: 3005, volume: 5000 },
+              { time: Date.parse(`${histDate}T09:20:00+05:30`), open: 3005, high: 3020, low: 3002, close: 3018, volume: 6000 },
+            ],
+          },
+        };
+      },
+    },
+    historical: {
+      async list() { return [...stored.keys()]; },
+      async get(date) { return stored.get(date) || null; },
+      async save(groups) {
+        for (const [d, rows] of groups) stored.set(d, { sessionDate: d, source: "upstox", stocks: rows });
+      },
+    },
+  };
+
+  const svc = new SectorFlowService({ market: mockMarket });
+  const tl = await svc.getTimeline({ date: histDate });
+  assert.equal(fetchCalls, 1);
+  assert.ok(tl.frames.length >= 2);
+  assert.ok(stored.has(histDate));
+
+  // Subsequent getFlow uses cached historical snapshot with 0 extra provider calls
+  const flow = await svc.getFlow({ date: histDate });
+  assert.equal(fetchCalls, 1);
+  assert.equal(flow.hasData, true);
+  assert.ok(flow.availableDates.length >= 1);
+});
+
+test("getIndexForSector resolves NIFTY 50 benchmark index for N button chart popups", () => {
+  const nifty = getIndexForSector("NIFTY 50");
+  assert.ok(nifty);
+  assert.equal(nifty.indexSymbol, "^NSEI");
+  assert.equal(nifty.instrumentKey, "NSE_INDEX|Nifty 50");
+  assert.equal(getIndexForSector("^NSEI")?.sector, "NIFTY 50");
 });

@@ -23,8 +23,21 @@ export function getSectorForSymbol(symbol) {
   return sectorBySymbol.get(String(symbol || "").toUpperCase().trim()) || null;
 }
 
+const NIFTY_BENCHMARK = {
+  sector: "NIFTY 50",
+  name: "NIFTY 50",
+  indexSymbol: "^NSEI",
+  instrumentKey: "NSE_INDEX|Nifty 50",
+  stocks: [],
+};
+
 export function getIndexForSector(sector) {
-  return indexBySector.get(String(sector || "").trim()) || null;
+  const key = String(sector || "").trim();
+  const upper = key.toUpperCase();
+  if (upper === "NIFTY 50" || upper === "NIFTY50" || upper === "^NSEI") {
+    return NIFTY_BENCHMARK;
+  }
+  return indexBySector.get(key) || null;
 }
 
 export function getSectorByIndexKey(instrumentKey) {

@@ -1,11 +1,12 @@
 import {IndicatorPrimitive} from './indicator-primitive.js';
 import {seriesUpdateStart} from './render-utils.js';
-import {formatNumber} from './format.js';
+import {formatNumber,formatDisplayDate} from './format.js';
 import {createChart,CandlestickSeries,LineSeries,HistogramSeries,LineStyle,ColorType,CrosshairMode,createSeriesMarkers} from './vendor/lightweight-charts-5.3.0.mjs';
 import {aggregateBars,vwapSeries} from './engine.js';
 import {layoutChartLabels} from './chart-labels.js';
 import {displayedOrderBlocks} from './order-block-display.js';
-import {detectSmcObHits,computeTraditionalPivotLevels,evaluateChartRules,filterSmcObHits} from './smc-ob.js';
+import {detectSmcObHits,computeTraditionalPivotLevels,evaluateChartRules,scoreChartOrderBlocks,filterSmcObHits} from './smc-ob.js';
+import {ensureSectorFlowBySymbol,ensureSectorTimeline,lookupSectorRankAtTime} from './universal-table-filter.js';
 
 const IST_SECONDS=19800;
 export const chartTime=milliseconds=>Math.floor(milliseconds/1000)+IST_SECONDS;
@@ -260,9 +261,9 @@ class SetupPrimitive{
 export function createStockChart(container,{onHover}={}){
   container.dataset.canvasPalette='native';
   if(getComputedStyle(container).position==='static')container.style.position='relative';
-  let current=null,options={},previousKey='',previousSeriesKey='',previousStyle='',previousRaw=[],rawByChartTime=new Map(),rulerBars=[];
+  let current=null,options={},previousKey='',previousSeriesKey='',previousStyle='',previousRaw=[],rawByChartTime=new Map(),rulerBars=[],firstChartBarTime=null;
   const c=colors();
-  const chart=createChart(container,{autoSize:true,layout:{background:{type:ColorType.Solid,color:c.background},textColor:c.light?c.text:'#ffffff',fontFamily:'JetBrains Mono, monospace',fontSize:10,attributionLogo:true},grid:{vertLines:{visible:false,color:c.grid},horzLines:{visible:false,color:c.grid}},rightPriceScale:{visible:true,borderVisible:true,borderColor:'#1a1a1a',scaleMargins:{top:.13,bottom:.08}},leftPriceScale:{visible:false},timeScale:{timeVisible:true,secondsVisible:false,borderColor:'#1a1a1a',rightOffset:5,barSpacing:7,minBarSpacing:1,fixLeftEdge:false,fixRightEdge:false,tickMarkFormatter:time=>new Date(Number(time)*1000).toISOString().slice(11,16)},localization:{timeFormatter:time=>new Date(Number(time)*1000).toISOString().slice(11,16),priceFormatter:number},crosshair:{mode:CrosshairMode.Normal,vertLine:{visible:true,labelVisible:true,color:'#71819180',style:LineStyle.Dashed,labelBackgroundColor:'#263441'},horzLine:{visible:true,labelVisible:true,color:'#71819180',style:LineStyle.Dashed,labelBackgroundColor:'#263441'}},handleScroll:{mouseWheel:true,pressedMouseMove:true,horzTouchDrag:true,vertTouchDrag:false},handleScale:{axisPressedMouseMove:true,mouseWheel:true,pinch:true},kineticScroll:{touch:true,mouse:false}});
+  const chart=createChart(container,{autoSize:true,layout:{background:{type:ColorType.Solid,color:c.background},textColor:c.light?c.text:'#ffffff',fontFamily:'JetBrains Mono, monospace',fontSize:10,attributionLogo:true},grid:{vertLines:{visible:false,color:c.grid},horzLines:{visible:false,color:c.grid}},rightPriceScale:{visible:true,borderVisible:true,borderColor:'#1a1a1a',scaleMargins:{top:.13,bottom:.08}},leftPriceScale:{visible:false},timeScale:{timeVisible:true,secondsVisible:false,borderColor:'#1a1a1a',rightOffset:5,barSpacing:7,minBarSpacing:1,fixLeftEdge:false,fixRightEdge:false,tickMarkFormatter:time=>{if(firstChartBarTime!=null&&Number(time)===Number(firstChartBarTime)&&current?.sessionDate){return formatDisplayDate(current.sessionDate);}return new Date(Number(time)*1000).toISOString().slice(11,16);}},localization:{timeFormatter:time=>new Date(Number(time)*1000).toISOString().slice(11,16),priceFormatter:number},crosshair:{mode:CrosshairMode.Normal,vertLine:{visible:true,labelVisible:true,color:'#71819180',style:LineStyle.Dashed,labelBackgroundColor:'#263441'},horzLine:{visible:true,labelVisible:true,color:'#71819180',style:LineStyle.Dashed,labelBackgroundColor:'#263441'}},handleScroll:{mouseWheel:true,pressedMouseMove:true,horzTouchDrag:true,vertTouchDrag:false},handleScale:{axisPressedMouseMove:true,mouseWheel:true,pinch:true},kineticScroll:{touch:true,mouse:false}});
   const candles=chart.addSeries(CandlestickSeries,{borderVisible:false,priceLineVisible:false,lastValueVisible:false,upColor:c.green,downColor:c.red,wickUpColor:c.green,wickDownColor:c.red});
   const seriesMarkers=createSeriesMarkers(candles,[]);
   const rulerPill=document.createElement('div');
@@ -315,6 +316,55 @@ export function createStockChart(container,{onHover}={}){
     if(html!==prevRulesHtml){rulesBox.innerHTML=html;prevRulesHtml=html;}
     rulesBox.style.display='block';
   }
+  const obScoreBox=document.createElement('div');
+  obScoreBox.className='tv-ob-score-overlay';
+  obScoreBox.style.display='none';
+  container.appendChild(obScoreBox);
+  let obScoreCollapsed=false;
+  try{obScoreCollapsed=localStorage.getItem('ob_score_collapsed')==='1';}catch{}
+  let lastObScoreArgs=null,prevObScoreHtml='';
+  function renderObScoreOverlay(args){
+    if(args)lastObScoreArgs=args;
+    if(!lastObScoreArgs||!lastObScoreArgs.shown){obScoreBox.style.display='none';return;}
+    const {stock,raw,tf,showVol,evalAsOf}=lastObScoreArgs;
+    obScoreBox.style.bottom=showVol?'142px':'34px';
+    const priceScaleW=Math.max(52,Math.round(chart.priceScale('right')?.width?.()||62));
+    obScoreBox.style.right=(priceScaleW+8)+'px';
+    const scored=scoreChartOrderBlocks({
+      bars1m:stock.bars,
+      tfBars:raw,
+      tfMinutes:tf,
+      pdh:stock.pdh??null,
+      pdl:stock.pdl??null,
+      previousClose:stock.previousClose??null,
+      direction:stock.direction,
+      asOfMs:evalAsOf,
+    });
+    const sessionKey=stock.sessionDate||'';
+    const triggerRefresh=()=>{if(lastObScoreArgs?.shown)renderObScoreOverlay();};
+    const flowEntry=ensureSectorFlowBySymbol(sessionKey,{onReady:triggerRefresh});
+    const timelineEntry=ensureSectorTimeline(sessionKey,{onReady:triggerRefresh});
+    const resolvedSector=stock.sector||flowEntry?.map?.get(stock.symbol)?.sector||timelineEntry?.symbolSectorMap?.get(stock.symbol)||'';
+    const dirCls=scored.side==='BULL'?'is-bull':'is-bear';
+    const escHtml=v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const markCell=(ok,tip)=>`<td class="c ${ok?'is-pass':'is-fail'}"${tip?` title="${escHtml(tip)}"`:''}><span class="tv-rs ${ok?'tv-rs-pass':'tv-rs-fail'}">${ok?'&#10004;':'&#10006;'}</span></td>`;
+    const scoreCls=n=>n>=3?'is-score-3':n===2?'is-score-2':'is-score-low';
+    const sectorCell=it=>{
+      const meta=resolvedSector&&timelineEntry?lookupSectorRankAtTime(timelineEntry,{symbol:stock.symbol,sector:resolvedSector,closeTime:it.closeTime}):null;
+      if(!meta)return '<td class="sec is-na">&mdash;</td>';
+      const isBullSec=meta.polarity==='bullish';
+      const absCr=Math.abs(meta.netFlowCr||0);
+      const netTxt=`${isBullSec?'+':'\u2212'}\u20B9${absCr>0&&absCr<10?absCr.toFixed(1):Math.round(absCr).toLocaleString('en-IN')} cr`;
+      const tip=`${meta.sector} \u00B7 ${isBullSec?'Bullish':'Bearish'} #${meta.rank}/${meta.total} (${netTxt}) at ${it.timeIst}`;
+      return `<td class="sec ${isBullSec?'is-bull':'is-bear'}" title="${escHtml(tip)}">#${meta.rank}</td>`;
+    };
+    const bodyHtml=obScoreCollapsed?'':scored.items.length
+      ?`<table class="tv-rules-tbl tv-obscore-tbl"><thead><tr><th>Time</th><th>&ge;1%</th><th>&le;1%</th><th>EMA</th><th>Sector</th><th>Score</th></tr></thead><tbody>${scored.items.map(it=>{const t1=it.nextLevelLabel!=null&&it.nextLevelDistPct!=null?`Next ${it.nextLevelLabel} ${it.nextLevelDistPct}% away`:'Open sky (>=1%)';const t2=`Candle ${it.candlePct}%`;return `<tr><td class="t">${escHtml(it.timeIst)}</td>${markCell(it.cleared1Pct,t1)}${markCell(it.within1PctCandle,t2)}${markCell(it.emaTouch,'EMA 9/20 Touch')}${sectorCell(it)}<td class="s ${scoreCls(it.score)}">${it.score}/${it.maxScore}</td></tr>`;}).join('')}</tbody></table>`
+      :`<div class="tv-obscore-empty">No OB &le; 1:00 PM</div>`;
+    const html=`<div class="tv-rules-head"><span class="tv-rules-title">OB SCORE &middot; <b class="${dirCls}">${scored.side}</b> &middot; ${scored.tfMinutes}M</span><button type="button" class="tv-rules-toggle" data-tv-obscore-toggle title="${obScoreCollapsed?'Expand OB score table':'Collapse OB score table'}">${obScoreCollapsed?'+':'&minus;'}</button></div>${bodyHtml}`;
+    if(html!==prevObScoreHtml){obScoreBox.innerHTML=html;prevObScoreHtml=html;}
+    obScoreBox.style.display='block';
+  }
   let rulerState={phase:'idle',anchor:null,end:null};
   const rulerPointFromEvent=(event,clampY=false)=>{
     if(!rulerBars.length)return null;
@@ -352,7 +402,14 @@ export function createStockChart(container,{onHover}={}){
       renderRulesOverlay();
       return;
     }
-    if(event.target?.closest?.('.tv-rules-overlay'))return;
+    if(event.target?.closest?.('[data-tv-obscore-toggle]')){
+      event.preventDefault();event.stopImmediatePropagation();
+      obScoreCollapsed=!obScoreCollapsed;
+      try{localStorage.setItem('ob_score_collapsed',obScoreCollapsed?'1':'0');}catch{}
+      renderObScoreOverlay();
+      return;
+    }
+    if(event.target?.closest?.('.tv-rules-overlay')||event.target?.closest?.('.tv-ob-score-overlay'))return;
     if(performance.now()<suppressClickUntil){event.preventDefault();event.stopImmediatePropagation();return;}
     if(rulerState.phase==='measuring'){
       const pt=rulerPointFromEvent(event,true);
@@ -371,6 +428,7 @@ export function createStockChart(container,{onHover}={}){
       event.preventDefault();event.stopImmediatePropagation();
     }
   },{capture:true,signal:inspectionEvents.signal});
+  container.addEventListener('click',event=>{event.stopPropagation();},{signal:inspectionEvents.signal});
   window.addEventListener('keydown',event=>{if(event.key==='Escape'&&rulerState.phase!=='idle'){clearRuler();event.preventDefault();event.stopImmediatePropagation();}},{capture:true,signal:inspectionEvents.signal});
 
   const vwap=chart.addSeries(LineSeries,{color:c.blue,lineWidth:1,lineStyle:LineStyle.Dashed,crosshairMarkerVisible:false,priceLineVisible:false,lastValueVisible:false});
@@ -384,6 +442,7 @@ export function createStockChart(container,{onHover}={}){
   function update(stock,nextOptions){
     current=stock;options=nextOptions;
     const palette=colors(),side=stock.direction,tf=options.timeframe??5,tfMs=tf*60000,raw=aggregateBars(stock.bars,tf),bars=raw.map(b=>({...b,rawTime:b.time,time:chartTime(b.time)}));
+    firstChartBarTime=bars[0]?.time??null;
     rulerBars=bars.map(b=>({time:b.time,rawTime:b.rawTime,volume:Number(b.volume)||0,close:b.close}));
     if(seriesKeyChanged(stock.symbol+'|'+tf+'|'+stock.sessionDate))clearRuler();
     function seriesKeyChanged(nextSeriesKey){return previousSeriesKey&&previousSeriesKey!==nextSeriesKey;}
@@ -460,9 +519,9 @@ export function createStockChart(container,{onHover}={}){
       if(Number.isFinite(orb.l30))annotationLines.push(candles.createPriceLine({price:orb.l30,color:palette.green,lineWidth:1.1,lineStyle:LineStyle.Dashed,axisLabelVisible:true,title:'30M L'}));
       if(Number.isFinite(orb.h1h))annotationLines.push(candles.createPriceLine({price:orb.h1h,color:palette.red,lineWidth:1.1,lineStyle:LineStyle.Dotted,axisLabelVisible:true,title:'1H H'}));
       if(Number.isFinite(orb.l1h))annotationLines.push(candles.createPriceLine({price:orb.l1h,color:palette.green,lineWidth:1.1,lineStyle:LineStyle.Dotted,axisLabelVisible:true,title:'1H L'}));
-    }const evalAsOf=options.asOf??(stock.lastCandleAt!=null?stock.lastCandleAt+60000:undefined);renderRulesOverlay({shown:!!options.showRulesTable&&bars.length>0,stock,raw,tf,obMode,showVol,evalAsOf});container.dataset.indicatorBars=String(indicators.data?.bars.length||0);container.dataset.indicatorVolumeAvailable=String(!!indicators.data?.volumeAvailable);container.dispatchEvent(new Event('orderbook-indicators'));container.dataset.optionOiLevels=String(optionLevels.length);
+    }const evalAsOf=options.asOf??(stock.lastCandleAt!=null?stock.lastCandleAt+60000:undefined);renderRulesOverlay({shown:!!options.showRulesTable&&bars.length>0,stock,raw,tf,obMode,showVol,evalAsOf});renderObScoreOverlay({shown:!!options.showObScore&&!!options.showRulesTable&&bars.length>0,stock,raw,tf,showVol,evalAsOf});container.dataset.indicatorBars=String(indicators.data?.bars.length||0);container.dataset.indicatorVolumeAvailable=String(!!indicators.data?.volumeAvailable);container.dispatchEvent(new Event('orderbook-indicators'));container.dataset.optionOiLevels=String(optionLevels.length);
     container.dataset.theme=palette.light?'light':'dark';container.dataset.background=palette.background;container.dataset.symbol=stock.symbol;container.dataset.timeframe=String(tf);container.dataset.candles=String(bars.length);container.dataset.engine='TradingView Lightweight Charts 5.3.0';
     container.dataset.orderBlocks=String(displayedOrderBlocks(stock).length);container.dataset.activeOrderBlock=stock.zone?stock.zone.low+'–'+stock.zone.high:'';container.setAttribute('aria-label',stock.symbol+' price chart'+(stock.zone?', '+stock.zone.direction+' order block '+number(stock.zone.low)+' to '+number(stock.zone.high):', no active order block'));container.removeAttribute('title');
   }
-  return {update,flush(){if(container.clientWidth&&container.clientHeight)chart.takeScreenshot(false,true);},fit(){if(!current)return;chart.priceScale('right').applyOptions({autoScale:true});const n=aggregateBars(current.bars,options.timeframe??5).length,gutter=Math.min(130,container.clientWidth*.28);chart.timeScale().setVisibleLogicalRange({from:-1,to:n+n*gutter/Math.max(100,container.clientWidth-gutter)});},remove(){inspectionEvents.abort();candleReadout?.remove();candleReadout=null;rulerPill.remove();rulesBox.remove();candles.detachPrimitive(ruler);candles.detachPrimitive(setups);candles.detachPrimitive(indicators);chart.remove();},chart,candles};
+  return {update,flush(){if(container.clientWidth&&container.clientHeight)chart.takeScreenshot(false,true);},fit(){if(!current)return;chart.priceScale('right').applyOptions({autoScale:true});const n=aggregateBars(current.bars,options.timeframe??5).length,gutter=Math.min(130,container.clientWidth*.28);chart.timeScale().setVisibleLogicalRange({from:-1,to:n+n*gutter/Math.max(100,container.clientWidth-gutter)});},remove(){inspectionEvents.abort();candleReadout?.remove();candleReadout=null;rulerPill.remove();rulesBox.remove();obScoreBox.remove();candles.detachPrimitive(ruler);candles.detachPrimitive(setups);candles.detachPrimitive(indicators);chart.remove();},chart,candles};
 }

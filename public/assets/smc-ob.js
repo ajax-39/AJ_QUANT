@@ -452,6 +452,81 @@ export function evaluateChartRules({
     allRulesStatus,
     allRulesTime,
     allRulesTimeIst: formatRuleTimeIst(allRulesTime),
-    rows: [pdhlRule, orbRule, obRule, emaRule, obClearedRule],
+    rows: [pdhlRule, orbRule, obRule, emaRule],
+  };
+}
+
+/**
+ * Score every SMC OB formed on the active timeframe (<= 1:00 PM IST) out of 3:
+ * 1) Next Level >= 1%, 2) OB Candle <= 1%, 3) EMA (9/20) Touch.
+ */
+export function scoreChartOrderBlocks({
+  bars1m,
+  tfBars = null,
+  tfMinutes = 10,
+  pdh = null,
+  pdl = null,
+  previousClose = null,
+  direction = "bullish",
+  asOfMs = null,
+} = {}) {
+  const tfMins = Math.max(1, Number(tfMinutes) || 10);
+  const tfMs = tfMins * 60000;
+  const raw1m = Array.isArray(bars1m) ? bars1m : [];
+
+  let isBull;
+  if (direction === "BULL" || direction === "bullish") isBull = true;
+  else if (direction === "BEAR" || direction === "bearish") isBull = false;
+  else {
+    const refOpen = Number.isFinite(previousClose) ? previousClose : raw1m[0]?.open;
+    const lastC = raw1m.at(-1)?.close;
+    isBull = !(Number.isFinite(lastC) && Number.isFinite(refOpen) && lastC < refOpen);
+  }
+  const side = isBull ? "BULL" : "BEAR";
+
+  const last1mEnd = raw1m.length ? raw1m[raw1m.length - 1].time + 60000 : 0;
+  const evalEnd = Number.isFinite(asOfMs) && last1mEnd > 0
+    ? Math.min(last1mEnd, asOfMs)
+    : Number.isFinite(asOfMs)
+      ? asOfMs
+      : last1mEnd;
+  const closed1m = evalEnd > 0 ? raw1m.filter((b) => b.time + 60000 <= evalEnd) : [];
+  const allTfBars = Array.isArray(tfBars) && tfBars.length ? tfBars : aggregateSessionBars(closed1m, tfMins);
+  const closedTfBars = evalEnd > 0 ? allTfBars.filter((b) => b.time + tfMs <= evalEnd) : [];
+
+  const smcHits = detectSmcObHits({
+    bars1m: closed1m,
+    tfBars: closedTfBars,
+    tfMinutes: tfMins,
+    pdh,
+    pdl,
+    pdc: previousClose,
+    side,
+  });
+
+  const items = smcHits.map((h) => {
+    const cleared1Pct = !!h.cleared1Pct;
+    const within1PctCandle = !!h.within1PctCandle;
+    const emaTouch = !!h.emaTouch;
+    const score = (cleared1Pct ? 1 : 0) + (within1PctCandle ? 1 : 0) + (emaTouch ? 1 : 0);
+    return {
+      time: h.time,
+      closeTime: h.closeTime,
+      timeIst: formatRuleTimeIst(h.closeTime),
+      cleared1Pct,
+      within1PctCandle,
+      emaTouch,
+      candlePct: h.candlePct,
+      nextLevelLabel: h.nextLevelLabel,
+      nextLevelDistPct: h.nextLevelDistPct,
+      score,
+      maxScore: 3,
+    };
+  });
+
+  return {
+    side,
+    tfMinutes: tfMins,
+    items,
   };
 }

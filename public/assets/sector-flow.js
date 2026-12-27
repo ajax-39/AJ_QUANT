@@ -65,7 +65,12 @@ const flowStore = createSectorFlowStore({
       renderDrilldown(selectedSec);
       return;
     }
+    if (reason === "progress") {
+      renderSectorProgress();
+      return;
+    }
     if (fs.data || fs.error) {
+      renderSectorProgress();
       renderSectorView();
     }
   },
@@ -99,6 +104,25 @@ function escapeHtml(str) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function renderSectorProgress() {
+  if (!viewEl) return;
+  const fs = flowStore.getState();
+  const prog = fs.backfillProgress;
+  let banner = viewEl.querySelector("#sf-progress-banner");
+  if (!fs.loading || !prog || prog.status !== "fetching") {
+    banner?.remove();
+    return;
+  }
+  const pct = prog.total > 0 ? Math.min(100, Math.round((prog.completed / prog.total) * 100)) : 0;
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.id = "sf-progress-banner";
+    banner.className = "rl-progress-card";
+    viewEl.prepend(banner);
+  }
+  banner.innerHTML = `<div class="rl-progress-text">Fetching ${prog.completed} / ${prog.total} stocks for ${escapeHtml(prog.date)} (${pct}%)${prog.source ? ` &middot; ${escapeHtml(prog.source)}` : ""}...</div><div class="rl-progress-track"><div class="rl-progress-fill" style="width:${pct}%"></div></div>`;
 }
 
 function renderSectorView() {
@@ -271,7 +295,12 @@ function updateTopSectors(d, { trackDelta = true } = {}) {
     .slice(0, 5);
 
   const fs = flowStore.getState();
-  const snapKey = `${fs.selectedDate || d?.sessionDate || ""}|${d?.mode || ""}|${d?.replayTime || d?.asOfAt || ""}`;
+  const dateKey = fs.selectedDate || d?.sessionDate || "";
+  const prevDateKey = state.lastTopSnapshotKey ? state.lastTopSnapshotKey.split("|")[0] : "";
+  if (prevDateKey && dateKey !== prevDateKey) {
+    state.topRankState.clear();
+  }
+  const snapKey = `${dateKey}|${d?.mode || ""}|${d?.replayTime || d?.asOfAt || ""}`;
   const isNewStep = trackDelta && snapKey !== state.lastTopSnapshotKey;
 
   const updateSideDeltas = (list, side) => {
@@ -282,8 +311,8 @@ function updateTopSectors(d, { trackDelta = true } = {}) {
       if (!prev) {
         state.topRankState.set(key, { rank, delta: 0 });
       } else if (isNewStep) {
-        const delta = prev.rank - rank;
-        state.topRankState.set(key, { rank, delta });
+        const diff = prev.rank - rank;
+        state.topRankState.set(key, { rank, delta: diff !== 0 ? diff : prev.delta });
       }
     });
     // Prune sectors no longer in top 5 so re-entering gets fresh baseline

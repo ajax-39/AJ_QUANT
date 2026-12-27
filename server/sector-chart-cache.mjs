@@ -3,7 +3,29 @@ import path from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { getIndexForSector } from "./sector-indices.mjs";
 import { findBarGaps, expectedSessionBounds, mergeCandleBars } from "./candle-gaps.mjs";
-import { marketSession } from "../public/assets/exchange-calendar.js";
+import { marketSession, candleInSession, istDate } from "../public/assets/exchange-calendar.js";
+import { fetchYahooChart, parseCandles } from "./yahoo.mjs";
+
+async function fetchYahooIndexSession(symbol, date, { now = Date.now(), fetchChart = fetchYahooChart } = {}) {
+  const daysAgo = Math.max(0, Math.floor((now - Date.parse(date + "T09:15:00+05:30")) / 86400000));
+  const interval = daysAgo <= 6 ? "1m" : "5m";
+  const range = daysAgo <= 6 ? "7d" : "60d";
+  const intraday = await fetchChart(symbol, { interval, range });
+  const bars = parseCandles(intraday).filter((b) => candleInSession(b.time) && istDate(b.time) === date);
+  if (!bars.length) return null;
+  let dailyBars = [];
+  try {
+    const daily = await fetchChart(symbol, { interval: "1d", range: "3mo" });
+    dailyBars = parseCandles(daily).filter((b) => istDate(b.time) < date);
+  } catch {}
+  const prevDaily = dailyBars.at(-1) || null;
+  return {
+    bars,
+    pdh: prevDaily?.high ?? null,
+    pdl: prevDaily?.low ?? null,
+    previousClose: prevDaily?.close ?? bars[0]?.open ?? null,
+  };
+}
 
 const repairCooldown = new Map();
 const inflightBySector = new Map();
@@ -37,14 +59,24 @@ export async function getOrFetchSectorSession({ date, sector, market, cacheBase 
   if (
     (!existingBars.length || barGaps.hasGaps) &&
     nowMs - lastRepair > 60000 &&
-    typeof market?.provider?.fetchIndexSession === "function"
+    (typeof market?.provider?.fetchIndexSession === "function" || idx.indexSymbol?.startsWith("^"))
   ) {
     if (!inflightBySector.has(repairKey)) {
       const job = (async () => {
         repairCooldown.set(repairKey, nowMs);
         try {
-          const fetched = await market.provider.fetchIndexSession(idx.instrumentKey, date, { now: nowMs });
-          const mergedBars = mergeCandleBars(existingBars, fetched.bars || []);
+          let fetched = null;
+          if (typeof market?.provider?.fetchIndexSession === "function") {
+            try {
+              fetched = await market.provider.fetchIndexSession(idx.instrumentKey, date, { now: nowMs });
+            } catch {
+              fetched = null;
+            }
+          }
+          if ((!fetched || !fetched.bars?.length) && idx.indexSymbol?.startsWith("^")) {
+            fetched = await fetchYahooIndexSession(idx.indexSymbol, date, { now: nowMs });
+          }
+          const mergedBars = mergeCandleBars(existingBars, fetched?.bars || []);
           if (mergedBars.length) {
             const next = {
               date,

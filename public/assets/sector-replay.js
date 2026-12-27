@@ -1,4 +1,6 @@
 import { formatDisplayDate } from "./format.js";
+import { invalidateSectorCaches } from "./universal-table-filter.js";
+import { renderDateCalendarHtml, bindDateCalendar } from "./date-calendar.js";
 
 function esc(v) {
   return String(v ?? "")
@@ -62,13 +64,20 @@ function deriveControlMeta(store) {
 export function renderSectorControlsHtml({ idPrefix = "", extraHtml = "", store = null } = {}) {
   const idAttr = (suffix) => (idPrefix ? ` id="${idPrefix}-${suffix}"` : "");
   const m = deriveControlMeta(store);
-  const optsHtml = m.dateOpts
-    .map((dt) => `<option value="${esc(dt)}">${esc(formatDisplayDate(dt))}</option>`)
-    .join("");
+  const calId = `${idPrefix || "sr"}-date`;
+  const calHtml = renderDateCalendarHtml({
+    id: calId,
+    date: m.activeDate,
+    availableDates: m.dateOpts,
+    maxDays: 45,
+    compact: true,
+    showNiftyBtn: true,
+    showStatusPill: false,
+  });
   return `
     <div class="sf-controls" data-sr-controls>
       ${extraHtml}
-      <select class="sf-select"${idAttr("date-select")} data-sr-date data-dates-key="${esc(m.datesKey)}" aria-label="Session date">${optsHtml}</select>
+      <span class="sr-date-slot" data-sr-date-slot data-sr-cal-id="${esc(calId)}">${calHtml}</span>
       <span class="sf-mode-pill"${idAttr("mode-pill")} data-sr-mode-pill>
         <span class="sf-mode-dot${m.isLive ? " is-live" : ""}"${idAttr("mode-dot")} data-sr-mode-dot></span>
         <span${idAttr("mode-text")} data-sr-mode-text>${esc(m.modeLabel)}</span>
@@ -113,6 +122,7 @@ export function createSectorFlowStore({
     playTimer: null,
     selectedDate: "",
     loading: false,
+    backfillProgress: null,
     error: null,
   };
 
@@ -170,6 +180,25 @@ export function createSectorFlowStore({
   async function fetchFlow() {
     if (state.loading) return;
     state.loading = true;
+    state.backfillProgress = null;
+    let pollTimer = null;
+    const reqDate = state.selectedDate;
+    if (reqDate) {
+      pollTimer = setInterval(async () => {
+        try {
+          const stRes = await fetch(`/api/replay/gainers-losers/status?date=${encodeURIComponent(reqDate)}`, {
+            headers: { Accept: "application/json" },
+            cache: "no-store",
+          });
+          if (!stRes.ok) return;
+          const st = await stRes.json();
+          if (!st.cached && st.status === "fetching" && state.selectedDate === reqDate) {
+            state.backfillProgress = st;
+            onUpdate("progress");
+          }
+        } catch {}
+      }, 450);
+    }
     try {
       const params = new URLSearchParams();
       if (state.selectedDate) params.set("date", state.selectedDate);
@@ -182,6 +211,7 @@ export function createSectorFlowStore({
       const json = await res.json();
       state.data = json;
       state.error = null;
+      if (reqDate) invalidateSectorCaches(reqDate);
 
       const targetDate = state.selectedDate || json.sessionDate;
       if (targetDate && state.timelineDate !== targetDate) {
@@ -199,6 +229,8 @@ export function createSectorFlowStore({
       state.error = err.message || "Failed to load sector flow";
       onUpdate("error");
     } finally {
+      if (pollTimer) clearInterval(pollTimer);
+      state.backfillProgress = null;
       state.loading = false;
     }
   }
@@ -259,18 +291,27 @@ export function createSectorFlowStore({
     const activeDate = state.selectedDate || d?.sessionDate || "";
     const dateOpts = dates.length ? dates : [activeDate].filter(Boolean);
 
-    const dateSelect = rootEl.querySelector("[data-sr-date]");
-    if (dateSelect) {
-      const nextKey = dateOpts.join(",");
-      if (dateSelect.dataset.datesKey !== nextKey) {
-        dateSelect.dataset.datesKey = nextKey;
-        dateSelect.innerHTML = dateOpts
-          .map((dt) => `<option value="${esc(dt)}">${esc(formatDisplayDate(dt))}</option>`)
-          .join("");
-      }
-      if (activeDate && dateSelect.value !== activeDate) {
-        dateSelect.value = activeDate;
-      }
+    const dateSlot = rootEl.querySelector("[data-sr-date-slot]");
+    if (dateSlot) {
+      const calId = dateSlot.dataset.srCalId || "sr-date";
+      const renderSlot = () => {
+        dateSlot.innerHTML = renderDateCalendarHtml({
+          id: calId,
+          date: activeDate,
+          availableDates: dateOpts,
+          maxDays: 45,
+          compact: true,
+          showNiftyBtn: true,
+          showStatusPill: false,
+        });
+        bindDateCalendar(dateSlot, {
+          id: calId,
+          date: activeDate,
+          onSelectDate: (picked) => setDate(picked),
+          onRefresh: renderSlot,
+        });
+      };
+      renderSlot();
     }
 
     const isLive = d?.mode === "live";

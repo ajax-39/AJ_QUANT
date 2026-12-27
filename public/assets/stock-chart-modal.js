@@ -7,6 +7,7 @@ const modalState = {
   queue: [],
   index: -1,
   summary: null,
+  niftyReturn: null,
   indMenuOpen: false,
   chart: null,
   backdrop: null,
@@ -27,6 +28,7 @@ function closeModal() {
   modalState.backdrop?.remove();
   modalState.backdrop = null;
   modalState.summary = null;
+  modalState.niftyReturn = null;
   modalState.queue = [];
   modalState.index = -1;
 }
@@ -127,6 +129,7 @@ function renderModal() {
         </div>
         <div class="rl-group">
           <span id="rl-home-tooltip" class="rl-muted" style="font-size:11px;font-family:monospace">Hover chart for OHLC</span>
+          <button type="button" id="rl-home-nifty" class="rl-btn rl-nifty-btn ${modalState.niftyReturn || curSym === "NIFTY 50" ? "active" : ""}" title="${modalState.niftyReturn ? "Back to previous chart" : "Switch to NIFTY 50 chart"}">N</button>
           <button type="button" id="rl-home-close" class="rl-btn">✕ Close</button>
         </div>
       </div>
@@ -144,8 +147,21 @@ function renderModal() {
 
   const el = modalState.backdrop;
   el.querySelector("#rl-home-close")?.addEventListener("click", closeModal);
-  el.querySelector("#rl-home-prev")?.addEventListener("click", () => stepQueue(-1));
-  el.querySelector("#rl-home-next")?.addEventListener("click", () => stepQueue(1));
+  el.querySelector("#rl-home-nifty")?.addEventListener("click", async () => {
+    if (modalState.niftyReturn) {
+      modalState.queue[modalState.index] = modalState.niftyReturn.item;
+      modalState.summary = modalState.niftyReturn.summary;
+      modalState.niftyReturn = null;
+      renderModal();
+      return;
+    }
+    if (curSym === "NIFTY 50" || !modalState.date) return;
+    modalState.niftyReturn = { item: curItem, summary: curSum };
+    modalState.queue[modalState.index] = { kind: "sector", sector: "NIFTY 50", sym: "NIFTY 50" };
+    await loadAndRender(modalState.queue[modalState.index]);
+  });
+  el.querySelector("#rl-home-prev")?.addEventListener("click", () => { modalState.niftyReturn = null; stepQueue(-1); });
+  el.querySelector("#rl-home-next")?.addEventListener("click", () => { modalState.niftyReturn = null; stepQueue(1); });
   el.querySelectorAll("[data-hm-tf]").forEach((btn) =>
     btn.addEventListener("click", () => {
       setChartPrefs({ tf: Number(btn.dataset.hmTf) || 10 });
@@ -201,6 +217,7 @@ function renderModal() {
       showOrb: prefs.showORB,
       showPivots: prefs.showPivots,
       showEma: prefs.showEma,
+      showObScore: prefs.showObScore,
       showRulesTable: !isSectorItem,
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
       volMode: prefs.volMode,

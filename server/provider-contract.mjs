@@ -11,6 +11,26 @@ export class YahooProvider{
   const history=[...new Set(parseCandles(intraday).filter(b=>candleInSession(b.time)).map(b=>sessionDate(b.time)))].filter(date=>date!==stock.sessionDate).map(date=>this.normalize(definition,intraday,daily?.chart,now,date));
   return {stock:{...stock,provenance:{provider:this.descriptor.id,instrument:'cash-equity',symbol:this.mapSymbol(definition[0]),price:'INR',volume:'shares',time:'unix-ms',openInterest:null,receivedAt:now}},history,daily,warning};
  }
+ async fetchStockSession(definition,targetDate,{daily=null,now=Date.now()}={}){
+  const daysAgo=Math.max(0,Math.floor((now-Date.parse(targetDate+'T09:15:00+05:30'))/86400000));
+  const interval=daysAgo<=6?'1m':'5m';
+  const range=daysAgo<=6?'7d':'60d';
+  const intraday=await this.candles(definition[0],{interval,range});
+  if(!daily||now-daily.fetchedAt>12*3600000){
+   try{daily={chart:await this.candles(definition[0],{interval:'1d',range:'3mo'}),fetchedAt:now};}catch{}
+  }
+  const stock=this.normalize(definition,intraday,daily?.chart,now,targetDate);
+  const dailyBars=daily?.chart?parseCandles(daily.chart).filter(b=>sessionDate(b.time)<targetDate):[];
+  const prevDaily=dailyBars.at(-1)||null;
+  const enriched={
+   ...stock,
+   pdh:prevDaily?.high??null,
+   pdl:prevDaily?.low??null,
+   interval,
+   provenance:{provider:this.descriptor.id,instrument:'cash-equity',symbol:this.mapSymbol(definition[0]),price:'INR',volume:'shares',time:'unix-ms',openInterest:null,receivedAt:now},
+  };
+  return {stock:enriched,pdh:enriched.pdh,pdl:enriched.pdl,previousClose:enriched.previousClose,dailyCloses:dailyBars.map(b=>b.close)};
+ }
  async candles(symbol,options){const mapped=this.mapSymbol(symbol),chart=await this.fetchChart(mapped,options);this.validateSymbol(chart,mapped);return chart;}
  validateSymbol(chart,expected){if(chart.meta?.symbol&&chart.meta.symbol!==expected)throw Error('Provider symbol mismatch: expected '+expected+', received '+chart.meta.symbol);if(chart.meta?.currency&&chart.meta.currency!=='INR')throw Error('Provider currency mismatch');}
 }

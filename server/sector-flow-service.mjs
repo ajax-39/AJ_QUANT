@@ -1,5 +1,8 @@
 import { getSectorForSymbol, SECTOR_INDICES } from "./sector-indices.mjs";
-import { istDate } from "../public/assets/exchange-calendar.js";
+import { istDate, exchangeSession } from "../public/assets/exchange-calendar.js";
+import { ensureFullSessionCached, loadCachedSessionSnapshot } from "./chart-session-cache.mjs";
+import { YahooProvider } from "./provider-contract.mjs";
+import { fetchYahooChart, normalizeYahooStock } from "./yahoo.mjs";
 
 const CRORE = 1e7;
 const FIVE_MIN_MS = 300_000;
@@ -385,10 +388,15 @@ export class SectorFlowService {
     this._cachedResult = null;
     this._timelineCacheKey = null;
     this._cachedTimeline = null;
+    this._yahooFallback = new YahooProvider({
+      fetchChart: fetchYahooChart,
+      normalize: normalizeYahooStock,
+    });
   }
 
   async listAvailableDates() {
     const dates = new Set();
+    const today = istDate(Date.now());
     const currentDate = this.market?.snapshot?.()?.sessionDate || this.market?.status?.()?.sessionDate;
     if (currentDate) dates.add(currentDate);
     try {
@@ -399,6 +407,15 @@ export class SectorFlowService {
       const rec = this.snapshotRecorder?.listDates?.();
       for (const d of rec || []) dates.add(d);
     } catch {}
+    // Include valid NSE trading days from the last 45 calendar days so Sector Flow can backfill on demand
+    if (this.market?.provider) {
+      for (let i = 0; i <= 45; i++) {
+        const d = istDate(Date.now() - i * 86400000);
+        if (d <= today && exchangeSession(d).trading) {
+          dates.add(d);
+        }
+      }
+    }
     return [...dates].filter(Boolean).sort().reverse();
   }
 
@@ -425,16 +442,19 @@ export class SectorFlowService {
       return result;
     }
 
-    let snap = null;
-    if (liveSnap && liveSnap.sessionDate === targetDate) {
-      snap = liveSnap;
-    } else if (this.market?.historical?.get) {
-      snap = await this.market.historical.get(targetDate).catch(() => null);
-    } else if (this.market?.historical?.load) {
+    let snap = await loadCachedSessionSnapshot(this.market, targetDate);
+    if (!snap && this.market?.historical?.load) {
       snap = await this.market.historical.load(targetDate).catch(() => null);
     }
-    if (!snap && this.market?.recorder?.replay) {
-      snap = await this.market.recorder.replay(targetDate).catch(() => null);
+    if ((!snap || !snap.stocks?.length) && this.market?.provider && exchangeSession(targetDate).trading) {
+      try {
+        const backfill = await ensureFullSessionCached({
+          date: targetDate,
+          market: this.market,
+          fallbackProvider: this._yahooFallback,
+        });
+        snap = backfill?.snapshot || snap;
+      } catch {}
     }
 
     const computed = computeSectorMoneyFlowSnapshot(snap || { stocks: [], sessionDate: targetDate }, {
@@ -464,22 +484,29 @@ export class SectorFlowService {
       return this._cachedTimeline;
     }
 
-    let snap = isLiveSnap ? liveSnap : null;
-    if (!snap && this.market?.historical?.get) {
-      snap = await this.market.historical.get(targetDate).catch(() => null);
-    } else if (!snap && this.market?.historical?.load) {
+    let snap = isLiveSnap ? liveSnap : await loadCachedSessionSnapshot(this.market, targetDate);
+    if (!snap && this.market?.historical?.load) {
       snap = await this.market.historical.load(targetDate).catch(() => null);
     }
-    if (!snap && this.market?.recorder?.replay) {
-      snap = await this.market.recorder.replay(targetDate).catch(() => null);
+    if ((!snap || !snap.stocks?.length) && this.market?.provider && exchangeSession(targetDate).trading) {
+      try {
+        const backfill = await ensureFullSessionCached({
+          date: targetDate,
+          market: this.market,
+          fallbackProvider: this._yahooFallback,
+        });
+        snap = backfill?.snapshot || snap;
+      } catch {}
     }
 
     const timeline = computeSectorMoneyFlowTimeline(
       snap || { stocks: [], sessionDate: targetDate },
       { sessionDate: targetDate },
     );
-    this._timelineCacheKey = key;
-    this._cachedTimeline = timeline;
+    if (timeline.frames?.length) {
+      this._timelineCacheKey = key;
+      this._cachedTimeline = timeline;
+    }
     return timeline;
   }
 }
