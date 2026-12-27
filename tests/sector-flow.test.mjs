@@ -10,6 +10,8 @@ import {
 import { computeIntradayMaxMovePct, SnapshotAnalyzer, computeDailyEmaPair } from "../server/replay/snapshot-analyzer.mjs";
 import { ensureStockSessionCached, ensureFullSessionCached, getFullSessionBackfillProgress } from "../server/chart-session-cache.mjs";
 import { getIndexForSector } from "../server/sector-indices.mjs";
+import { computeObCreated } from "../server/alerts/ob-created.mjs";
+import { BOOKMARK_TAGS, saveBookmark, getBookmark, isBookmarked, listBookmarks, removeBookmark } from "../public/assets/bookmarks.js";
 import { detectSmcObHits, evaluateChartRules, filterSmcObHits, scoreChartOrderBlocks } from "../public/assets/smc-ob.js";
 import {
   createFilterState,
@@ -856,4 +858,68 @@ test("getIndexForSector resolves NIFTY 50 benchmark index for N button chart pop
   assert.equal(nifty.indexSymbol, "^NSEI");
   assert.equal(nifty.instrumentKey, "NSE_INDEX|Nifty 50");
   assert.equal(getIndexForSector("^NSEI")?.sector, "NIFTY 50");
+});
+
+test("computeObCreated records multiple unfiltered 10M OBs per stock newest-first with sector rank and score", () => {
+  const bars1m = [];
+  for (let i = 0; i < 80; i++) {
+    const t = t0 + i * 60_000;
+    let open = 100, high = 100.4, low = 99.6, close = 100;
+    if (i < 30) {
+      open = 100; high = i === 10 ? 100.8 : 100.3; low = 99.7; close = 100.1;
+    } else if (i < 40) {
+      open = 101.2; high = 101.3; low = 100.4; close = 100.9;
+    } else if (i < 50) {
+      open = 100.9; high = 102.6; low = 100.8; close = 102.5; // 1st OB (oversized >1%)
+    } else if (i < 60) {
+      open = 102.5; high = 102.7; low = 102.0; close = 102.1;
+    } else if (i < 70) {
+      open = 102.1; high = 102.9; low = 101.0; close = 102.8; // 2nd OB (<=1% + EMA touch)
+    } else {
+      open = 102.8; high = 103.0; low = 102.5; close = 102.9;
+    }
+    bars1m.push({ time: t, open, high, low, close, volume: 10000 });
+  }
+  const snap = {
+    sessionDate: BASE_DAY,
+    stocks: [{ symbol: "SMCOK", sector: "IT", pdh: 101, pdl: 99, previousClose: 100, bars: bars1m }],
+  };
+  const sectorTimeline = {
+    frames: [
+      { ts: t0 + 45 * 60_000, sectors: [{ sector: "IT", netFlowCr: 500 }] },
+      { ts: t0 + 65 * 60_000, sectors: [{ sector: "IT", netFlowCr: 800 }] },
+    ],
+  };
+
+  const out = computeObCreated({ snap, sectorTimeline, date: BASE_DAY });
+  assert.equal(out.bullish.length, 2);
+  assert.ok(out.bullish[0].closeTime > out.bullish[1].closeTime); // newest first
+  assert.equal(out.bullish[0].sectorRank, 1);
+  assert.equal(out.bullish[0].sectorPolarity, "bullish");
+  assert.equal(out.bullish[0].maxScore, 3);
+});
+
+test("bookmarks store multi-select EQ OB and FnO Scalp tags + remark per symbol+date", () => {
+  const mem = new Map();
+  const mockStorage = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => mem.set(k, String(v)),
+  };
+  assert.deepEqual(BOOKMARK_TAGS, ["EQ OB", "FnO Scalp"]);
+  assert.equal(isBookmarked("RELIANCE", "2026-12-24", mockStorage), false);
+
+  saveBookmark(
+    { symbol: "RELIANCE", date: "2026-12-24", sector: "OIL & GAS", tags: ["EQ OB", "FnO Scalp"], remark: "Clean 10M OB" },
+    mockStorage,
+  );
+  assert.equal(isBookmarked("RELIANCE", "2026-12-24", mockStorage), true);
+  assert.equal(isBookmarked("RELIANCE", "2026-12-11", mockStorage), false);
+
+  const got = getBookmark("RELIANCE", "2026-12-24", mockStorage);
+  assert.deepEqual(got.tags, ["EQ OB", "FnO Scalp"]);
+  assert.equal(got.remark, "Clean 10M OB");
+  assert.equal(listBookmarks(mockStorage).length, 1);
+
+  assert.equal(removeBookmark("RELIANCE", "2026-12-24", mockStorage), true);
+  assert.equal(isBookmarked("RELIANCE", "2026-12-24", mockStorage), false);
 });

@@ -210,6 +210,10 @@ function renderSectorView() {
               <span class="sf-legend-item">Speed = volume intensity</span>
               <span class="sf-legend-item"><span class="sf-dot-surge"></span> ⚡ Glow = surge</span>
             </div>
+            <div style="display:flex;align-items:center;gap:6px;margin-left:8px">
+              <button type="button" class="rl-btn" id="sf-copy-inflow" style="padding:2px 7px;font-size:11px;color:#00df98" title="Copy current Inflow stocks for TradingView">📋 Inflow</button>
+              <button type="button" class="rl-btn" id="sf-copy-outflow" style="padding:2px 7px;font-size:11px;color:#ff456a" title="Copy current Outflow stocks for TradingView">📋 Outflow</button>
+            </div>
           </div>
           ${renderSectorControlsHtml({ idPrefix: "sf" })}
         </div>
@@ -226,6 +230,18 @@ function renderSectorView() {
     `;
 
     flowStore.bindDom(viewEl);
+    const copyFlowList = (listKey, label) => {
+      const snap = activeSnapshot();
+      const syms = [...new Set((snap?.[listKey] || []).map((s) => s?.symbol).filter(Boolean))];
+      if (!syms.length) {
+        window.OrderbookApp?.toast?.(`No ${label} stocks at this moment`);
+        return;
+      }
+      navigator.clipboard?.writeText(syms.join(",")).catch(() => {});
+      window.OrderbookApp?.toast?.(`Copied ${syms.length} ${label} stocks`);
+    };
+    viewEl.querySelector("#sf-copy-inflow")?.addEventListener("click", () => copyFlowList("topInflowStocks", "Inflow"));
+    viewEl.querySelector("#sf-copy-outflow")?.addEventListener("click", () => copyFlowList("topOutflowStocks", "Outflow"));
     viewEl.querySelector("#sf-top-inflow-list").addEventListener("click", onTopSectorClick);
     viewEl.querySelector("#sf-top-outflow-list").addEventListener("click", onTopSectorClick);
     viewEl.querySelector("#sf-drilldown").addEventListener("click", (e) => {

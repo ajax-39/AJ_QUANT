@@ -337,14 +337,14 @@ export function renderSectorRankBadgeHtml({ symbol = "", sector = "", date = "",
   if (!resolvedSector) return "";
   const meta = flowInfo?.sectorMetaMap?.get(resolvedSector) || null;
   if (!meta) {
-    return `<span class="utf-sector-badge is-neutral" title="${esc(resolvedSector)}">${esc(resolvedSector)}</span>`;
+    return `<span class="utf-sector-badge is-neutral" data-sector-name="${esc(resolvedSector)}" title="${esc(resolvedSector)}">${esc(resolvedSector)}</span>`;
   }
   const isBull = meta.netFlowCr >= 0;
   const cls = isBull ? "is-bull" : "is-bear";
   const absCr = Math.abs(meta.netFlowCr);
   const netText = `${isBull ? "+" : "\u2212"}\u20B9${absCr > 0 && absCr < 10 ? absCr.toFixed(1) : Math.round(absCr).toLocaleString("en-IN")} cr`;
   const tip = `${meta.sector} \u00B7 Live Rank #${meta.rank}/${meta.total} (${isBull ? "Bullish Inflow" : "Bearish Outflow"} ${netText})`;
-  return `<span class="utf-sector-badge ${cls}" title="${esc(tip)}">${esc(meta.sector)} #${meta.rank}</span>`;
+  return `<span class="utf-sector-badge ${cls}" data-sector-name="${esc(meta.sector)}" title="${esc(tip)}">${esc(meta.sector)} #${meta.rank}</span>`;
 }
 
 export function pickMatchingSmcObHit(row, f) {

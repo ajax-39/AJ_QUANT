@@ -28,6 +28,7 @@ import { createMarketAnalyzer } from "./market-analyzer.js";
 import { exchangeSession, istDate } from "./exchange-calendar.js";
 import { createRankTracker, rankMovementText } from "./rank-movement.js";
 import { sortStocks } from "./stock-order.js";
+import { getBookmark, openBookmarkDialog } from "./bookmarks.js";
 import {
   createFilterState,
   computeStockMaxMovePct,
@@ -1809,6 +1810,25 @@ let detailIndMenuOpen = false;
 const detailSummaryCache = new Map();
 
 function renderDetailPopupControls() {
+  const detailBmBtn = document.getElementById("detail-bookmark");
+  if (detailBmBtn && selected) {
+    const s = findStock(selected);
+    const bmDate = s?.sessionDate || market?.sessionDate || istDate(Date.now());
+    const bm = getBookmark(selected, bmDate);
+    detailBmBtn.classList.toggle("is-saved", Boolean(bm));
+    detailBmBtn.textContent = bm ? "★" : "☆";
+    detailBmBtn.title = bm
+      ? `Bookmarked (${(bm.tags || []).join(", ") || "No tag"})${bm.remark ? ` · ${bm.remark}` : ""} — Click to edit`
+      : "Bookmark chart to Journal";
+    detailBmBtn.onclick = () => {
+      openBookmarkDialog({
+        symbol: selected,
+        date: bmDate,
+        sector: s?.sector || "",
+        onSaved: () => renderDetailPopupControls(),
+      });
+    };
+  }
   const host = document.getElementById("detail-popup-controls");
   if (!host) return;
   const prefs = getChartPrefs();

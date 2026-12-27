@@ -1,4 +1,4 @@
-import { exchangeSession, istDate } from "./exchange-calendar.js";
+import { exchangeSession, istDate, latestTradingSession } from "./exchange-calendar.js";
 import { formatDisplayDate } from "./format.js";
 import { openStockChartModal } from "./stock-chart-modal.js";
 
@@ -55,7 +55,7 @@ export function renderDateCalendarHtml({
   showNiftyBtn = true,
   showStatusPill = true,
 } = {}) {
-  const activeDate = String(date || istDate(Date.now())).trim();
+  const activeDate = String(date || latestTradingSession(Date.now()).date).trim();
   const st = getPickerState(id, activeDate);
   const todayIst = istDate(Date.now());
   const minDateIst = maxDays > 0 ? istDate(Date.now() - maxDays * 86400000) : "0000-00-00";
@@ -147,7 +147,7 @@ export function renderDateCalendarHtml({
 export function bindDateCalendar(container, { id, date, onSelectDate, onOpenNifty, onRefresh } = {}) {
   if (!container) return;
   ensureGlobalOutsideClick();
-  const activeDate = String(date || istDate(Date.now())).trim();
+  const activeDate = String(date || latestTradingSession(Date.now()).date).trim();
   const st = getPickerState(id, activeDate);
   if (typeof onRefresh === "function") {
     activeRefreshers.set(id, onRefresh);

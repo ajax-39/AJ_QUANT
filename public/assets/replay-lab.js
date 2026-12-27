@@ -1,7 +1,9 @@
 import { createStockChart } from "./chart-loader.js";
 import { getChartPrefs, setChartPrefs, renderIndicatorMenuHtml, bindIndicatorMenu, formatHoverOhlc } from "./chart-prefs.js";
-import { exchangeSession, istDate } from "./exchange-calendar.js";
+import { exchangeSession, istDate, latestTradingSession } from "./exchange-calendar.js";
 import { renderDateCalendarHtml, bindDateCalendar } from "./date-calendar.js";
+import { fetchIndexSummary, mountSideIndexChart } from "./stock-chart-modal.js";
+import { renderBookmarkBtnHtml, openBookmarkDialog } from "./bookmarks.js";
 import {
   toggleColumnSort,
   sortNumericRows,
@@ -52,7 +54,9 @@ const state = {
   summaryTopN: 5,
   indMenuOpen: false,
   popupSummary: null,
-  popupNiftyReturn: null,
+  popupSideTarget: null,
+  popupSideSummary: null,
+  popupSideLoading: false,
   popupQueue: [],
   popupIndex: -1,
   confluenceMinEngines: 4,
@@ -239,8 +243,12 @@ async function refreshMetadata() {
     }
   }
 
-  if (!state.selectedDate && state.dates.length) {
-    state.selectedDate = state.dates[0];
+  const liveSessionDate = latestTradingSession(Date.now()).date;
+  if (!state.selectedDate) {
+    state.selectedDate = state.dates.includes(liveSessionDate) ? liveSessionDate : (state.dates[0] || liveSessionDate);
+  }
+  if (!state.gainersDate) {
+    state.gainersDate = liveSessionDate;
   }
 }
 
@@ -1057,14 +1065,21 @@ function getDayTopOb(r, fOrMode = activeFilters()) {
   const obMode = fObj.obMode || "smc";
   if (obMode === "smc") {
     const match = pickMatchingSmcObHit(r, fObj);
+    const score = match
+      ? (match.cleared1Pct ? 1 : 0) + (match.within1PctCandle ? 1 : 0) + (match.emaTouch ? 1 : 0)
+      : null;
     return {
       ts: match?.ts ?? null,
       timeIst: match?.timeIst ?? null,
       nextPct: match?.nextLevelDistPct ?? null,
       nextLabel: match?.nextLevelLabel ?? null,
+      score,
+      cleared1Pct: Boolean(match?.cleared1Pct),
+      within1PctCandle: Boolean(match?.within1PctCandle),
+      emaTouch: Boolean(match?.emaTouch),
     };
   }
-  return { ts: r.firstObTs ?? null, timeIst: r.firstObTimeIst ?? null };
+  return { ts: r.firstObTs ?? null, timeIst: r.firstObTimeIst ?? null, score: null };
 }
 
 function getDayTopAll4(r, fOrMode = activeFilters()) {
@@ -1136,6 +1151,14 @@ function applyUniversalFilters(rows, sortMode, defaultSideOrder = 1, f = activeF
         (getDayTopOb(a, f).ts ?? Number.POSITIVE_INFINITY) -
           (getDayTopOb(b, f).ts ?? Number.POSITIVE_INFINITY) ||
         (a.firstTs ?? 0) - (b.firstTs ?? 0) ||
+        a.symbol.localeCompare(b.symbol),
+    );
+  } else if (sortMode === "obScore") {
+    list.sort(
+      (a, b) =>
+        (getDayTopOb(b, f).score ?? -1) - (getDayTopOb(a, f).score ?? -1) ||
+        (getDayTopOb(a, f).ts ?? Number.POSITIVE_INFINITY) -
+          (getDayTopOb(b, f).ts ?? Number.POSITIVE_INFINITY) ||
         a.symbol.localeCompare(b.symbol),
     );
   } else if (sortMode === "orb") {
@@ -1342,6 +1365,7 @@ function renderDayTopView() {
       firstExitTs: (r) => r.firstExitTs,
       pdhlBreakoutTs: (r) => r.pdhlBreakoutTs,
       obTs: (r) => getDayTopOb(r, f).ts,
+      obScore: (r) => getDayTopOb(r, f).score,
       orbBreakoutTs: (r) => r.orbBreakoutTs,
       all4Ts: (r) => getDayTopAll4(r, f).ts,
       engineCount: (r) => r.engineCount || 1,
@@ -1367,7 +1391,7 @@ function renderDayTopView() {
                 ${showAll4 ? rlTh(tblId, "All 4 Time", "all4Ts") : ""}
                 <th>Symbol</th>
                 <th>Sector</th>
-                <th>Daily EMA</th>
+                ${rlTh(tblId, "OB Score", "obScore", "Score of 1st matching OB (0/3 to 3/3)")}
                 ${rlTh(tblId, "Engines", "engineCount")}
               </tr>
             </thead>
@@ -1405,16 +1429,10 @@ function renderDayTopView() {
                         const all4Cell = all4Info.timeIst
                           ? `<span class="${isBull ? "rl-pos" : "rl-neg"}" title="All 4 conditions satisfied (Arrival + PDHL + ${obMode === "smc" ? "SMC OB" : "Engine OB"} + ORB)"><b>${all4Info.timeIst}</b></span>`
                           : `<span class="rl-muted">—</span>`;
-                        const emaTitle =
-                          r.dailyEma9 != null && r.dailyEma20 != null
-                            ? `Daily 9 EMA: ${r.dailyEma9} vs 20 EMA: ${r.dailyEma20} (${r.dailyEmaBias === "BULL" ? "Bullish" : r.dailyEmaBias === "BEAR" ? "Bearish" : "Flat"})`
-                            : "Daily EMA unavailable";
-                        const emaCell =
-                          r.dailyEmaAligned === true
-                            ? `<span class="rl-pos" title="${emaTitle}"><b>Yes</b></span>`
-                            : r.dailyEmaAligned === false
-                              ? `<span class="rl-neg" title="${emaTitle}">No</span>`
-                              : `<span class="rl-muted" title="${emaTitle}">—</span>`;
+                        const obScoreCell =
+                          obInfo.score != null
+                            ? `<span class="ob-score-pill ${obInfo.score >= 3 ? "is-score-3" : obInfo.score === 2 ? "is-score-2" : "is-score-low"}" title=">=1%: ${obInfo.cleared1Pct ? "Yes" : "No"} · <=1%: ${obInfo.within1PctCandle ? "Yes" : "No"} · EMA: ${obInfo.emaTouch ? "Yes" : "No"}">${obInfo.score}/3</span>`
+                            : `<span class="rl-muted" title="No matching OB">—</span>`;
                         return `
                   <tr>
                     ${showArrival ? `<td><b>${r.firstTimeIst}</b></td>` : ""}
@@ -1425,7 +1443,7 @@ function renderDayTopView() {
                     ${showAll4 ? `<td>${all4Cell}</td>` : ""}
                     <td><button class="rl-sym-link" data-sym="${r.symbol}" data-all4-ts="${all4Info.ts ?? ""}" data-side="${r.side}">${r.symbol}</button></td>
                     ${sectorCell(r.symbol)}
-                    <td>${emaCell}</td>
+                    <td>${obScoreCell}</td>
                     <td title="In Top ${n} across: ${engNames}"><span class="rl-badge">${r.engineCount || 1}/4</span></td>
                   </tr>`;
                       })
@@ -1519,6 +1537,7 @@ function renderGainersLosersView() {
       maxMovePct: (r) => r.maxMovePct,
       pdhlBreakoutTs: (r) => r.pdhlBreakoutTs,
       obTs: (r) => getDayTopOb(r, f).ts,
+      obScore: (r) => getDayTopOb(r, f).score,
       orbBreakoutTs: (r) => r.orbBreakoutTs,
       all4Ts: (r) => getDayTopAll4(r, f).ts,
     });
@@ -1940,7 +1959,7 @@ function render() {
       ${
         state.popupSummary
           ? `<div id="rl-chart-modal-backdrop" class="rl-modal-backdrop">
-              <div class="rl-modal">
+              <div class="rl-modal${state.popupSideTarget && state.popupSummary.symbol !== "NIFTY 50" ? " is-split" : ""}">
                 <div class="rl-card-head">
                   <div class="rl-group">
                     ${
@@ -1951,7 +1970,7 @@ function render() {
                         : ""
                     }
                     <span><b>${state.popupSummary.symbol}</b></span>
-                    <span id="rl-popup-sector-badge">${(() => {
+                    <span id="rl-popup-sector-badge" class="${state.popupSideTarget && state.popupSideTarget !== "NIFTY 50" ? "is-side-active" : ""}">${(() => {
                       const popItem = state.popupQueue[state.popupIndex] || {};
                       const isSecPop = popItem.kind === "sector";
                       const popSym = state.popupSummary.symbol;
@@ -1987,12 +2006,29 @@ function render() {
                   </div>
                   <div class="rl-group">
                     <span id="rl-popup-tooltip" class="rl-muted" style="font-size:12px">Hover chart for OHLC</span>
-                    ${!state.popupNiftyReturn ? `<button type="button" id="rl-popup-detail" class="rl-btn primary" style="padding:4px 9px;font-weight:800" title="Open Full Detailed Chart">F</button>` : ""}
-                    <button type="button" id="rl-popup-nifty" class="rl-btn rl-nifty-btn ${state.popupNiftyReturn ? "active" : ""}" title="${state.popupNiftyReturn ? "Back to stock chart" : "Switch to NIFTY 50 chart"}">N</button>
+                    ${renderBookmarkBtnHtml({ id: "rl-popup-bookmark", symbol: state.popupSummary.symbol, date: state.popupSummary.date || state.selectedDate || "" })}
+                    <button type="button" id="rl-popup-detail" class="rl-btn primary" style="padding:4px 9px;font-weight:800" title="Open Full Detailed Chart">F</button>
+                    ${state.popupSummary.symbol !== "NIFTY 50" ? `<button type="button" id="rl-popup-nifty" class="rl-btn rl-nifty-btn ${state.popupSideTarget === "NIFTY 50" ? "active" : ""}" title="${state.popupSideTarget === "NIFTY 50" ? "Hide NIFTY 50 side chart" : "Show NIFTY 50 side chart (70/30 split)"}">N</button>` : ""}
                     <button id="rl-popup-close" class="rl-btn">✕ Close</button>
                   </div>
                 </div>
-                <div id="rl-popup-chart" class="tradingview-chart" style="width:100%;height:500px"></div>
+                ${
+                  state.popupSideTarget && state.popupSummary.symbol !== "NIFTY 50"
+                    ? `<div class="rl-chart-split">
+                         <div id="rl-popup-chart" class="tradingview-chart rl-chart-main"></div>
+                         <div class="rl-chart-nifty">
+                           <div class="rl-chart-nifty-head"><b>${state.popupSideTarget}</b><span id="rl-popup-nifty-tip" class="rl-muted">Hover ${state.popupSideTarget}</span></div>
+                           <div id="rl-popup-nifty-chart" class="tradingview-chart rl-chart-nifty-canvas">${
+                             state.popupSideLoading
+                               ? `<div class="rl-empty">Loading ${state.popupSideTarget}…</div>`
+                               : state.popupSideSummary && (!state.popupSideSummary.available || !state.popupSideSummary.bars?.length)
+                                 ? `<div class="rl-empty">${state.popupSideSummary.error || `${state.popupSideTarget} unavailable`}</div>`
+                                 : ""
+                           }</div>
+                         </div>
+                       </div>`
+                    : `<div id="rl-popup-chart" class="tradingview-chart" style="width:100%;height:500px"></div>`
+                }
               </div>
             </div>`
           : ""
@@ -2616,13 +2652,22 @@ function bindEvents(root) {
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
       volMode: prefs.volMode,
     });
+    if (state.popupSideTarget && state.popupSideSummary?.available && state.popupSideSummary.bars?.length) {
+      mountSideIndexChart(
+        root.querySelector("#rl-popup-nifty-chart"),
+        state.popupSideSummary,
+        root.querySelector("#rl-popup-nifty-tip"),
+        prefs,
+        state.popupSideTarget,
+      );
+    }
   }
 
   // Render popup chart modal if open
   const popChartEl = root.querySelector("#rl-popup-chart");
   if (popChartEl && state.popupSummary?.available && state.popupSummary.bars?.length) {
     const sum = state.popupSummary;
-    const isSecPop = state.popupQueue?.[state.popupIndex]?.kind === "sector" || !!state.popupNiftyReturn || sum.symbol === "NIFTY 50";
+    const isSecPop = state.popupQueue?.[state.popupIndex]?.kind === "sector" || sum.symbol === "NIFTY 50";
     const tipEl = root.querySelector("#rl-popup-tooltip");
     const chart = createStockChart(popChartEl, {
       onHover: (b) => {
@@ -2668,6 +2713,15 @@ function bindEvents(root) {
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
       volMode: prefs.volMode,
     });
+    if (state.popupSideTarget && state.popupSideSummary?.available && state.popupSideSummary.bars?.length) {
+      mountSideIndexChart(
+        root.querySelector("#rl-popup-nifty-chart"),
+        state.popupSideSummary,
+        root.querySelector("#rl-popup-nifty-tip"),
+        prefs,
+        state.popupSideTarget,
+      );
+    }
   }
 
   root.querySelectorAll("[data-sum-tf]").forEach((btn) =>
@@ -2685,47 +2739,67 @@ function bindEvents(root) {
       render();
     });
   });
+  const togglePopupSide = async (targetName) => {
+    if (!targetName) return;
+    state.popupSideTarget = state.popupSideTarget === targetName ? null : targetName;
+    const d = state.popupSummary?.date || state.gainersDate || state.selectedDate;
+    if (
+      state.popupSideTarget &&
+      d &&
+      (state.popupSideSummary?.date !== d || state.popupSideSummary?.requestedSector !== state.popupSideTarget)
+    ) {
+      state.popupSideLoading = true;
+      render();
+      try {
+        const fetched = await fetchIndexSummary(d, state.popupSideTarget);
+        state.popupSideSummary = fetched ? { ...fetched, requestedSector: state.popupSideTarget } : null;
+      } catch (err) {
+        state.popupSideSummary = { available: false, requestedSector: state.popupSideTarget, error: err.message || `${state.popupSideTarget} unavailable` };
+      } finally {
+        state.popupSideLoading = false;
+      }
+    }
+    render();
+  };
+  root.querySelector("#rl-popup-bookmark")?.addEventListener("click", () => {
+    const sym = state.popupSummary?.symbol;
+    const d = state.popupSummary?.date || state.gainersDate || state.selectedDate || "";
+    const sec = state.sectorBySymbol?.[sym] || state.popupSummary?.sector || "";
+    if (sym && d) {
+      openBookmarkDialog({ symbol: sym, date: d, sector: sec, onSaved: () => render() });
+    }
+  });
   root.querySelector("#rl-popup-detail")?.addEventListener("click", () => {
     const sym = state.popupSummary?.symbol;
     state.popupSummary = null;
-    state.popupNiftyReturn = null;
+    state.popupSideTarget = null;
+    state.popupSideSummary = null;
     state.popupQueue = [];
     state.popupIndex = -1;
     render();
     if (sym) window.OrderbookApp?.actions?.openStock?.(sym, { detailed: true });
   });
-  root.querySelector("#rl-popup-nifty")?.addEventListener("click", async () => {
-    if (state.popupNiftyReturn) {
-      state.popupSummary = state.popupNiftyReturn;
-      state.popupNiftyReturn = null;
-      render();
-      return;
-    }
-    const prev = state.popupSummary;
-    const d = prev?.date || state.gainersDate || state.selectedDate;
-    if (!d) return;
-    try {
-      state.notice = "Loading NIFTY 50 chart...";
-      render();
-      const sum = await apiJson(`/api/replay/sector-chart?date=${encodeURIComponent(d)}&sector=${encodeURIComponent("NIFTY 50")}`);
-      state.popupNiftyReturn = prev;
-      state.popupSummary = sum;
-      state.notice = "";
-    } catch (err) {
-      state.notice = err.message || "NIFTY 50 chart unavailable";
-    }
-    render();
+  root.querySelector("#rl-popup-nifty")?.addEventListener("click", () => togglePopupSide("NIFTY 50"));
+  root.querySelector("#rl-popup-sector-badge")?.addEventListener("click", (e) => {
+    const popItem = state.popupQueue[state.popupIndex] || {};
+    if (popItem.kind === "sector") return;
+    const secName =
+      e.target?.closest?.("[data-sector-name]")?.dataset?.sectorName ||
+      state.sectorBySymbol?.[state.popupSummary?.symbol] ||
+      state.popupSummary?.sector ||
+      "";
+    if (secName) togglePopupSide(secName);
   });
   root.querySelector("#rl-popup-close")?.addEventListener("click", () => {
     state.popupSummary = null;
-    state.popupNiftyReturn = null;
+    state.popupSideTarget = null;
+    state.popupSideSummary = null;
     state.popupQueue = [];
     state.popupIndex = -1;
     render();
   });
   root.querySelector("#rl-popup-prev")?.addEventListener("click", () => {
     if (state.popupIndex <= 0) return;
-    state.popupNiftyReturn = null;
     state.popupIndex -= 1;
     const item = state.popupQueue[state.popupIndex];
     if (item) openStockPopup(item.sym, item);

@@ -1,6 +1,8 @@
 import { createStockChart } from "./chart-loader.js";
 import { formatDisplayDate } from "./format.js";
 import { renderSectorRankBadgeHtml, ensureUniversalStockSignals } from "./universal-table-filter.js";
+import { fetchIndexSummary, mountSideIndexChart } from "./stock-chart-modal.js";
+import { renderBookmarkBtnHtml, openBookmarkDialog } from "./bookmarks.js";
 import {
   getChartPrefs,
   setChartPrefs,
@@ -17,6 +19,10 @@ const popupState = {
   stock: null,
   date: null,
   summary: null,
+  sideTarget: null,
+  sideSummary: null,
+  sideLoading: false,
+  sideChart: null,
   queue: [],
   index: 0,
   indMenuOpen: false,
@@ -56,6 +62,10 @@ function closePopup() {
   }
   popupState.symbol = null;
   popupState.summary = null;
+  popupState.sideTarget = null;
+  popupState.sideSummary = null;
+  popupState.sideChart?.remove?.();
+  popupState.sideChart = null;
   popupState.stock = null;
   popupState.indMenuOpen = false;
   popupState.error = null;
@@ -190,8 +200,18 @@ function renderPopup() {
     },
   });
 
+  const sideTarget = sym === "NIFTY 50" ? null : popupState.sideTarget;
+  const isSplit = Boolean(sideTarget);
+  const isNiftySide = sideTarget === "NIFTY 50";
+  const sSum = popupState.sideSummary;
+  const mainBodyHtml = popupState.loading
+    ? `<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#e2e8f0;font-size:13px">Loading ${esc(sym)} chart…</div>`
+    : popupState.error
+      ? `<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#e2e8f0;font-size:13px">${esc(popupState.error)}</div>`
+      : "";
+
   backdrop.innerHTML = `
-    <div class="rl-modal" role="dialog" aria-modal="true" aria-label="${esc(sym)} chart popup">
+    <div class="rl-modal${isSplit ? " is-split" : ""}" role="dialog" aria-modal="true" aria-label="${esc(sym)} chart popup">
       <div class="rl-card-head">
         <div class="rl-group">
           ${
@@ -202,7 +222,7 @@ function renderPopup() {
               : ""
           }
           <span><b>${esc(sym)}</b></span>
-          <span id="sp-sector-badge">${sectorBadgeHtml}</span>
+          <span id="sp-sector-badge" class="${sideTarget && !isNiftySide ? "is-side-active" : ""}">${sectorBadgeHtml}</span>
           ${sum?.date ? `<span class="rl-muted" style="font-size:11px">${esc(formatDisplayDate(sum.date))}</span>` : ""}
           ${[1, 5, 10, 15, 30]
             .map(
@@ -214,20 +234,29 @@ function renderPopup() {
         </div>
         <div class="rl-group">
           <span id="sp-popup-tooltip" class="rl-muted" style="font-size:12px">Hover chart for OHLC</span>
-          ${!popupState.niftyReturn ? `<button type="button" id="sp-open-detail" class="rl-btn primary" style="padding:4px 9px;font-weight:800" title="Open Full Detailed Chart">F</button>` : ""}
-          <button type="button" id="sp-popup-nifty" class="rl-btn rl-nifty-btn ${popupState.niftyReturn ? "active" : ""}" title="${popupState.niftyReturn ? "Back to stock chart" : "Switch to NIFTY 50 chart"}">N</button>
+          ${renderBookmarkBtnHtml({ id: "sp-popup-bookmark", symbol: sym, date: sum?.date || popupState.date || popupState.stock?.sessionDate || "" })}
+          <button type="button" id="sp-open-detail" class="rl-btn primary" style="padding:4px 9px;font-weight:800" title="Open Full Detailed Chart">F</button>
+          ${sym !== "NIFTY 50" ? `<button type="button" id="sp-popup-nifty" class="rl-btn rl-nifty-btn ${isNiftySide ? "active" : ""}" title="${isNiftySide ? "Hide NIFTY 50 side chart" : "Show NIFTY 50 side chart (70/30 split)"}">N</button>` : ""}
           <button type="button" id="sp-popup-close" class="rl-btn">✕ Close</button>
         </div>
       </div>
-      <div id="sp-popup-chart" class="tradingview-chart" style="width:100%;height:500px">
-        ${
-          popupState.loading
-            ? `<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#e2e8f0;font-size:13px">Loading ${esc(sym)} chart…</div>`
-            : popupState.error
-              ? `<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#e2e8f0;font-size:13px">${esc(popupState.error)}</div>`
-              : ""
-        }
-      </div>
+      ${
+        isSplit
+          ? `<div class="rl-chart-split">
+               <div id="sp-popup-chart" class="tradingview-chart rl-chart-main">${mainBodyHtml}</div>
+               <div class="rl-chart-nifty">
+                 <div class="rl-chart-nifty-head"><b>${esc(sideTarget)}</b><span id="sp-popup-nifty-tip" class="rl-muted">Hover ${esc(sideTarget)}</span></div>
+                 <div id="sp-popup-nifty-chart" class="tradingview-chart rl-chart-nifty-canvas">${
+                   popupState.sideLoading
+                     ? `<div class="rl-empty">Loading ${esc(sideTarget)}…</div>`
+                     : sSum && (!sSum.available || !sSum.bars?.length)
+                       ? `<div class="rl-empty">${esc(sSum.error || `${sideTarget} unavailable`)}</div>`
+                       : ""
+                 }</div>
+               </div>
+             </div>`
+          : `<div id="sp-popup-chart" class="tradingview-chart" style="width:100%;height:500px">${mainBodyHtml}</div>`
+      }
     </div>
   `;
 
@@ -281,10 +310,21 @@ function renderPopup() {
       showPivots: prefs.showPivots,
       showEma: prefs.showEma,
       showObScore: prefs.showObScore,
-      showRulesTable: !popupState.niftyReturn && sum.symbol !== "NIFTY 50",
+      showRulesTable: sum.symbol !== "NIFTY 50",
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
       volMode: prefs.volMode,
     });
+  }
+  popupState.sideChart?.remove?.();
+  popupState.sideChart = null;
+  if (isSplit && sSum?.available && sSum.bars?.length) {
+    popupState.sideChart = mountSideIndexChart(
+      backdrop.querySelector("#sp-popup-nifty-chart"),
+      sSum,
+      backdrop.querySelector("#sp-popup-nifty-tip"),
+      prefs,
+      sideTarget,
+    );
   }
 
   backdrop.querySelectorAll("[data-sp-tf]").forEach((btn) =>
@@ -306,49 +346,58 @@ function renderPopup() {
 
   backdrop.querySelector("#sp-popup-close")?.addEventListener("click", closePopup);
 
+  backdrop.querySelector("#sp-popup-bookmark")?.addEventListener("click", () => {
+    const d = popupState.summary?.date || popupState.date || popupState.stock?.sessionDate || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    const sec = popupState.stock?.sector || popupState.summary?.sector || "";
+    if (popupState.symbol && d) {
+      openBookmarkDialog({ symbol: popupState.symbol, date: d, sector: sec, onSaved: () => renderPopup() });
+    }
+  });
+
   backdrop.querySelector("#sp-open-detail")?.addEventListener("click", () => {
     const activeSym = popupState.symbol;
     const cb = popupState.onOpenDetail;
-    popupState.niftyReturn = null;
     closePopup();
     if (typeof cb === "function" && activeSym) {
       cb(activeSym);
     }
   });
 
-  backdrop.querySelector("#sp-popup-nifty")?.addEventListener("click", async () => {
-    if (popupState.niftyReturn) {
-      popupState.symbol = popupState.niftyReturn.symbol;
-      popupState.summary = popupState.niftyReturn.summary;
-      popupState.niftyReturn = null;
-      popupState.error = null;
+  const toggleSideChart = async (targetName) => {
+    if (!targetName) return;
+    popupState.sideTarget = popupState.sideTarget === targetName ? null : targetName;
+    const d = popupState.summary?.date || popupState.stock?.sessionDate || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    if (
+      popupState.sideTarget &&
+      d &&
+      (popupState.sideSummary?.date !== d || popupState.sideSummary?.requestedSector !== popupState.sideTarget)
+    ) {
+      popupState.sideLoading = true;
       renderPopup();
-      return;
+      try {
+        const fetched = await fetchIndexSummary(d, popupState.sideTarget);
+        popupState.sideSummary = fetched ? { ...fetched, requestedSector: popupState.sideTarget } : null;
+      } catch (err) {
+        popupState.sideSummary = { available: false, requestedSector: popupState.sideTarget, error: err.message || `${popupState.sideTarget} unavailable` };
+      } finally {
+        popupState.sideLoading = false;
+      }
     }
-    const prevSym = popupState.symbol;
-    const prevSum = popupState.summary;
-    const d = prevSum?.date || popupState.stock?.sessionDate || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
-    try {
-      popupState.loading = true;
-      popupState.error = null;
-      renderPopup();
-      const res = await fetch(`/api/replay/sector-chart?date=${encodeURIComponent(d)}&sector=${encodeURIComponent("NIFTY 50")}`);
-      const sum = await res.json();
-      if (!res.ok) throw new Error(sum.error || `HTTP ${res.status}`);
-      popupState.niftyReturn = { symbol: prevSym, summary: prevSum };
-      popupState.symbol = "NIFTY 50";
-      popupState.summary = sum;
-    } catch (err) {
-      popupState.error = err.message || "NIFTY 50 chart unavailable";
-    } finally {
-      popupState.loading = false;
-      renderPopup();
-    }
+    renderPopup();
+  };
+
+  backdrop.querySelector("#sp-popup-nifty")?.addEventListener("click", () => toggleSideChart("NIFTY 50"));
+  backdrop.querySelector("#sp-sector-badge")?.addEventListener("click", (e) => {
+    const secName =
+      e.target?.closest?.("[data-sector-name]")?.dataset?.sectorName ||
+      popupState.stock?.sector ||
+      popupState.summary?.sector ||
+      "";
+    if (secName) toggleSideChart(secName);
   });
 
   backdrop.querySelector("#sp-popup-prev")?.addEventListener("click", () => {
     if (popupState.index <= 0) return;
-    popupState.niftyReturn = null;
     popupState.index -= 1;
     const nextSym = popupState.queue[popupState.index];
     if (nextSym) switchSymbol(nextSym);

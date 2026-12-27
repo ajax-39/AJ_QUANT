@@ -1,6 +1,6 @@
 import { inspectionAttributes } from "./chart-inspection.js";
 import { rankPositions, rankPositionNote } from "./rank-position.js";
-import { istDate, istGreeting } from "./exchange-calendar.js";
+import { istDate, istGreeting, latestTradingSession } from "./exchange-calendar.js";
 import { formatDisplayDate } from "./format.js";
 import { patchMarkup } from "./render-utils.js";
 import { derivativePanel } from "./derivative-panel.js";
@@ -19,6 +19,8 @@ import {
 import { homeMarket } from "./home-market.js";
 import { createStockChart } from "./chart-loader.js";
 import { openStockChartModal } from "./stock-chart-modal.js";
+import { renderDateCalendarHtml, bindDateCalendar } from "./date-calendar.js";
+import { BOOKMARK_TAGS, listBookmarks, removeBookmark, openBookmarkDialog } from "./bookmarks.js";
 import {
   createSectorFlowStore,
   renderSectorControlsHtml,
@@ -1413,30 +1415,123 @@ export function createWorkspace({ getState, actions: A }) {
     $("detail-analysis").insertAdjacentHTML("beforeend", derivativePanel(s));
   }
 
-  async function loadAlerts(date = alertsDate, forceScan = false) {
-    if (alertsFetching) return;
-    alertsFetching = true;
+  const OB_VISITED_KEY = "ob_created_visited_v1";
+  const alertsFilterState = createFilterState();
+  const alertsColSort = {
+    bull: { sortKey: null, sortDir: "desc" },
+    bear: { sortKey: null, sortDir: "desc" },
+  };
+  let alertsProgress = null;
+  let alertsPollTimer = null;
+  let alertsRequestSeq = 0;
+  let alertsAbortController = null;
+
+  function loadObVisitedMap() {
     try {
-      let res;
-      if (forceScan) {
-        res = await fetch("/api/alerts/engine-filter/scan", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ date: date || undefined }),
+      const raw = localStorage.getItem(OB_VISITED_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function isObVisited(date, key) {
+    if (!date || !key) return false;
+    const all = loadObVisitedMap();
+    return Boolean(all[date]?.[key]);
+  }
+
+  function toggleObVisited(date, key) {
+    if (!date || !key) return false;
+    const all = loadObVisitedMap();
+    if (!all[date]) all[date] = {};
+    const next = !all[date][key];
+    if (next) all[date][key] = true;
+    else delete all[date][key];
+    try {
+      localStorage.setItem(OB_VISITED_KEY, JSON.stringify(all));
+    } catch {}
+    return next;
+  }
+
+  function updateAlertsProgressDom() {
+    const slot = document.getElementById("alerts-progress-slot");
+    if (!slot) return;
+    const prog = alertsProgress;
+    if (!alertsFetching || !prog || prog.status !== "fetching") {
+      slot.innerHTML = "";
+      return;
+    }
+    const pct = prog.total > 0 ? Math.min(100, Math.round((prog.completed / prog.total) * 100)) : 0;
+    const activeDate = alertsDate || latestTradingSession(Date.now()).date;
+    slot.innerHTML = `<div class="rl-progress-card" style="margin-top:10px"><div class="rl-progress-text">Fetching ${prog.completed} / ${prog.total} stocks for ${esc(formatDisplayDate(activeDate))} (${pct}%)...</div><div class="rl-progress-track"><div class="rl-progress-fill" style="width:${pct}%"></div></div></div>`;
+  }
+
+  async function loadAlerts(date = alertsDate, _forceScan = false) {
+    const reqSeq = ++alertsRequestSeq;
+    if (alertsAbortController) {
+      try { alertsAbortController.abort(); } catch {}
+    }
+    alertsAbortController = new AbortController();
+    alertsFetching = true;
+    alertsProgress = null;
+    if (alertsPollTimer) {
+      clearInterval(alertsPollTimer);
+      alertsPollTimer = null;
+    }
+    const targetDate = date || latestTradingSession(Date.now()).date;
+    alertsDate = targetDate;
+    if (active === "alerts") renderAlerts();
+
+    alertsPollTimer = setInterval(async () => {
+      if (reqSeq !== alertsRequestSeq) return;
+      try {
+        const stRes = await fetch(`/api/replay/gainers-losers/status?date=${encodeURIComponent(targetDate)}`, {
+          headers: { Accept: "application/json" },
+          cache: "no-store",
         });
-      } else {
-        const qs = date ? `?date=${encodeURIComponent(date)}` : "";
-        res = await fetch(`/api/alerts/engine-filter${qs}`);
+        if (!stRes.ok || reqSeq !== alertsRequestSeq) return;
+        const st = await stRes.json();
+        if (!st.cached && st.status === "fetching") {
+          alertsProgress = st;
+          if (active === "alerts") updateAlertsProgressDom();
+        }
+      } catch {}
+    }, 450);
+
+    try {
+      const res = await fetch(`/api/alerts/ob-created?date=${encodeURIComponent(targetDate)}`, {
+        cache: "no-store",
+        signal: alertsAbortController.signal,
+      });
+      if (reqSeq === alertsRequestSeq) {
+        if (res.ok) {
+          alertsData = await res.json();
+          alertsDate = alertsData.date || targetDate;
+        } else {
+          alertsData = {
+            date: targetDate,
+            cachedHistoricalDates: alertsData?.cachedHistoricalDates || [],
+            bullish: [],
+            bearish: [],
+            error: `HTTP ${res.status}`,
+          };
+        }
       }
-      if (res.ok) {
-        alertsData = await res.json();
-        alertsDate = alertsData.date || date || "";
+    } catch (err) {
+      if (err?.name !== "AbortError" && reqSeq === alertsRequestSeq && !alertsData) {
+        alertsData = { date: targetDate, cachedHistoricalDates: [], bullish: [], bearish: [], error: err?.message || "Failed to load" };
+      }
+    } finally {
+      if (reqSeq === alertsRequestSeq) {
+        if (alertsPollTimer) {
+          clearInterval(alertsPollTimer);
+          alertsPollTimer = null;
+        }
+        alertsProgress = null;
+        alertsFetching = false;
         if (active === "alerts") renderAlerts();
       }
-    } catch {
-      // Ignore transient poll errors
-    } finally {
-      alertsFetching = false;
     }
   }
 
@@ -1444,109 +1539,312 @@ export function createWorkspace({ getState, actions: A }) {
     const viewEl = $("alerts-view");
     if (!viewEl) return;
     if (!alertsData && !alertsFetching) {
-      loadAlerts();
+      loadAlerts(alertsDate || latestTradingSession(Date.now()).date);
     }
+    const defaultDate = latestTradingSession(Date.now()).date;
     const d = alertsData || {
-      date: alertsDate || "—",
-      availableDates: [],
-      confirmed: { bullish: [], bearish: [] },
-      unconfirmed: { bullish: [], bearish: [] },
+      date: alertsDate || defaultDate,
+      cachedHistoricalDates: [],
+      bullish: [],
+      bearish: [],
     };
-    const dates = d.availableDates?.length ? d.availableDates : [d.date].filter(Boolean);
+    const activeDate = d.date || alertsDate || defaultDate;
     const updStr = d.updatedAt ? formatRankTime(d.updatedAt) : "—";
+    const visitedMap = loadObVisitedMap()[activeDate] || {};
+    const af = alertsFilterState;
+    const needSignals = af.pdhl || af.orb || af.ema;
+    const signalsRes = needSignals
+      ? ensureUniversalStockSignals(activeDate, {
+          smcObTf: 10,
+          onReady: () => {
+            if (active === "alerts") renderAlerts();
+          },
+        })
+      : null;
 
-    const renderAlertRows = (list, isConfirmed) =>
-      list.length
-        ? list
-            .map((r) => {
-              const badgeCls =
-                r.tag === "BUY"
-                  ? "positive"
-                  : r.tag === "SELL"
-                    ? "negative"
-                    : r.tag === "RVOL ❌"
-                      ? "aqua"
-                      : "pink";
-              const bgStyle =
-                r.tag === "BUY"
-                  ? "background:#16a34a;color:#fff"
-                  : r.tag === "SELL"
-                    ? "background:#dc2626;color:#fff"
-                    : r.tag === "RVOL ❌"
-                      ? "background:#22d3ee;color:#0f172a"
-                      : "background:#f472b6;color:#0f172a";
-              return `<button type="button" class="home-first10-row ${r.side === "BULL" ? "bullish" : "bearish"}" data-open-stock="${esc(r.symbol)}">
-                <span class="hr-time">${esc(r.timeIst)}</span>
-                <span class="hf-eng" style="padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;${bgStyle}">${esc(r.tag)}</span>
-                <b class="hr-sym">${esc(r.symbol)}</b>
-                <span class="hf-rank">${Number(r.price).toFixed(2)}</span>
-                <span class="rl-muted" style="font-size:11px">OB ${r.obScore ?? "—"} · BR ${r.brScore ?? "—"}</span>
-              </button>`;
-            })
-            .join("")
-        : `<p class="muted pick-none">${isConfirmed ? "No confirmed signals yet (≤ 1:00 PM IST)…" : "No pending pre-alerts…"}</p>`;
+    const filterObList = (rawList, sideKey) => {
+      let list = Array.isArray(rawList) ? [...rawList] : [];
+      if (signalsRes?.map) {
+        list = enrichRowsWithUniversalSignals(list, signalsRes.map, activeDate);
+      }
+      if (af.obClearance) list = list.filter((r) => r.cleared1Pct);
+      if (af.obMax1Pct) list = list.filter((r) => r.within1PctCandle);
+      if (af.obEmaTouch) list = list.filter((r) => r.emaTouch);
+      if (af.pdhl && signalsRes?.map) list = list.filter((r) => r.pdhlBreakoutTs != null);
+      if (af.orb && signalsRes?.map) list = list.filter((r) => r.orbBreakoutTs != null);
+      if (af.ema && signalsRes?.map) list = list.filter((r) => r.dailyEmaAligned === true);
+      if (af.sector && af.sector !== "all") {
+        list = list.filter((r) => (r.sector || "") === af.sector);
+      }
+      const sortObj = alertsColSort[sideKey] || { sortKey: null, sortDir: "desc" };
+      if (!sortObj.sortKey) return list;
+      return sortNumericRows(list, sortObj, {
+        closeTime: (r) => r.closeTime,
+        sectorRank: (r) => r.sectorRank,
+        score: (r) => r.score,
+        changePct: (r) => r.changePct,
+      });
+    };
+
+    const bullRows = filterObList(d.bullish || [], "bull");
+    const bearRows = filterObList(d.bearish || [], "bear");
+    const allSectors = [...new Set([...(d.bullish || []), ...(d.bearish || [])].map((r) => r.sector).filter(Boolean))].sort();
+
+    const renderObTable = (rows, sideKey) => {
+      const sortObj = alertsColSort[sideKey] || { sortKey: null, sortDir: "desc" };
+      const thBtn = (label, key, title = "") =>
+        renderSortableThHtml(label, key, sortObj, title).replace("<th ", `<th data-ob-sort-side="${sideKey}" `);
+      return `
+        <div class="sf-table-wrap">
+          <table class="sf-table ob-created-table">
+            <thead>
+              <tr>
+                <th style="width:28px" title="Visited">&#10003;</th>
+                ${thBtn("Time", "closeTime", "OB confirmation time (10M)")}
+                <th>Symbol</th>
+                ${thBtn("Sector", "sectorRank", "Sector rank at OB formation time")}
+                ${thBtn("Score", "score", "OB Quality Score (0/3 to 3/3)")}
+                ${thBtn("% Chg", "changePct", "Session % Change")}
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                rows.length
+                  ? rows
+                      .map((r) => {
+                        const entryKey = `${r.side}|${r.symbol}|${r.closeTime}`;
+                        const visited = Boolean(visitedMap[entryKey]);
+                        const scoreCls = r.score >= 3 ? "is-score-3" : r.score === 2 ? "is-score-2" : "is-score-low";
+                        const secCls = r.sectorPolarity === "bullish" ? "positive" : r.sectorPolarity === "bearish" ? "negative" : "rl-muted";
+                        const secText = r.sectorRank != null ? `#${r.sectorRank}` : "—";
+                        const secTitle = r.sector && r.sectorRank != null
+                          ? `${r.sector} · ${r.sectorPolarity === "bullish" ? "Bullish" : "Bearish"} #${r.sectorRank}/${r.sectorTotal} at ${r.timeIst}`
+                          : (r.sector || "");
+                        const chgCls = r.changePct >= 0 ? "positive" : "negative";
+                        const chgTxt = `${r.changePct >= 0 ? "+" : ""}${Number(r.changePct || 0).toFixed(2)}%`;
+                        return `<tr class="ob-created-row ${r.side === "BULL" ? "bullish" : "bearish"}${visited ? " is-visited" : ""}">
+                          <td><button type="button" class="ob-tick-btn${visited ? " is-on" : ""}" data-ob-visit-date="${esc(activeDate)}" data-ob-visit-key="${esc(entryKey)}" title="${visited ? "Mark as unvisited" : "Mark as visited"}">${visited ? "✓" : ""}</button></td>
+                          <td class="hr-time">${esc(r.timeIst)}</td>
+                          <td><button type="button" class="ob-created-open" data-open-stock="${esc(r.symbol)}" data-stock-date="${esc(activeDate)}" data-side="${esc(r.side)}"><b class="hr-sym">${esc(r.symbol)}</b></button></td>
+                          <td><span class="ob-sec-cell ${secCls}" title="${esc(secTitle)}">${esc(secText)}</span></td>
+                          <td><span class="ob-score-pill ${scoreCls}" title=">=1%: ${r.cleared1Pct ? "Yes" : "No"} · <=1%: ${r.within1PctCandle ? "Yes" : "No"} · EMA: ${r.emaTouch ? "Yes" : "No"}">${r.score}/${r.maxScore}</span></td>
+                          <td class="${chgCls}" style="font-weight:700">${esc(chgTxt)}</td>
+                        </tr>`;
+                      })
+                      .join("")
+                  : `<tr><td colspan="6" class="muted pick-none">No 10M OB matching filters (≤ 1:00 PM IST)…</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
+      `;
+    };
+
+    const prog = alertsProgress;
+    const progPct = prog && prog.total > 0 ? Math.min(100, Math.round((prog.completed / prog.total) * 100)) : 0;
 
     viewEl.innerHTML = `
       <section class="workspace-card" style="margin-bottom:14px">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-            <label for="alerts-date-select" class="muted" style="font-size:13px">Session Date:</label>
-            <select id="alerts-date-select" class="select" style="min-width:140px">
-              ${dates.map((dt) => `<option value="${esc(dt)}" ${dt === d.date ? "selected" : ""}>${esc(formatDisplayDate(dt))}</option>`).join("")}
-            </select>
-            <button type="button" id="alerts-scan-btn" class="button primary" ${alertsFetching ? "disabled" : ""}>${alertsFetching ? "Scanning..." : "Scan / Refresh"}</button>
+            <span class="muted" style="font-size:13px">Session Date:</span>
+            ${renderDateCalendarHtml({
+              id: "alerts-ob-date",
+              date: activeDate,
+              cachedDates: d.cachedHistoricalDates || [],
+              maxDays: 45,
+              compact: false,
+              showNiftyBtn: true,
+              showStatusPill: true,
+            })}
+            <button type="button" id="alerts-scan-btn" class="button primary" ${alertsFetching ? "disabled" : ""}>${alertsFetching ? "Refreshing..." : "Refresh"}</button>
+            ${renderUniversalFilterMenuHtml(af, { sectors: allSectors })}
           </div>
           <div class="muted" style="font-size:12px">
-            5m Completed Candles (≤ 1:00 PM IST) · Last scan: <b>${esc(updStr)}</b> · Log: <code>data/alerts/${esc(d.date)}.json</code>
+            10M Unfiltered OB (≤ 1:00 PM IST) · Newest first · Last update: <b>${esc(updStr)}</b>
           </div>
         </div>
+        <div id="alerts-progress-slot">${
+          alertsFetching && prog && prog.status === "fetching"
+            ? `<div class="rl-progress-card" style="margin-top:10px">
+                 <div class="rl-progress-text">Fetching ${prog.completed} / ${prog.total} stocks for ${esc(formatDisplayDate(activeDate))} (${progPct}%)...</div>
+                 <div class="rl-progress-track"><div class="rl-progress-fill" style="width:${progPct}%"></div></div>
+               </div>`
+            : ""
+        }</div>
       </section>
 
-      <section class="workspace-card home-tracker-panel" style="margin-bottom:14px" aria-label="Confirmed Engine Signals">
+      <section class="workspace-card home-tracker-panel" aria-label="OB Created">
         <header class="home-engine-head">
-          <h3>Confirmed Signals <small class="muted">(All Rules + PDHL + RVol Passed · BUY / SELL)</small></h3>
+          <h3>OB Created <small class="muted">(All 10M OBs · No Subfilters · Sector &amp; Score)</small></h3>
         </header>
         <div class="home-engine-cols">
           <div class="home-engine-col bull">
             <div class="home-col-head">
-              <h4>▲ Bullish Confirmed (${d.confirmed.bullish.length})</h4>
-              <button type="button" class="home-copy-btn" data-alerts-copy="confirmed:bullish" title="Copy Bullish Confirmed symbols for TradingView">📋</button>
+              <h4>▲ Bullish OB (${bullRows.length})</h4>
+              <button type="button" class="home-copy-btn" data-alerts-copy="bullish" title="Copy Bullish OB symbols for TradingView">📋</button>
             </div>
-            <div class="home-rank-list">${renderAlertRows(d.confirmed.bullish, true)}</div>
+            <div class="home-rank-list">${renderObTable(bullRows, "bull")}</div>
           </div>
           <div class="home-engine-col bear">
             <div class="home-col-head">
-              <h4>▼ Bearish Confirmed (${d.confirmed.bearish.length})</h4>
-              <button type="button" class="home-copy-btn" data-alerts-copy="confirmed:bearish" title="Copy Bearish Confirmed symbols for TradingView">📋</button>
+              <h4>▼ Bearish OB (${bearRows.length})</h4>
+              <button type="button" class="home-copy-btn" data-alerts-copy="bearish" title="Copy Bearish OB symbols for TradingView">📋</button>
             </div>
-            <div class="home-rank-list">${renderAlertRows(d.confirmed.bearish, true)}</div>
-          </div>
-        </div>
-      </section>
-
-      <section class="workspace-card home-tracker-panel" aria-label="Unconfirmed Pre-Alerts">
-        <header class="home-engine-head">
-          <h3>Unconfirmed Pre-Alerts <small class="muted">(Waiting on PDHL ❌ or RVOL ❌ · Auto-Promotes on Confirmation)</small></h3>
-        </header>
-        <div class="home-engine-cols">
-          <div class="home-engine-col bull">
-            <div class="home-col-head">
-              <h4>▲ Bullish Pre-Alerts (${d.unconfirmed.bullish.length})</h4>
-              <button type="button" class="home-copy-btn" data-alerts-copy="unconfirmed:bullish" title="Copy Bullish Pre-Alert symbols for TradingView">📋</button>
-            </div>
-            <div class="home-rank-list">${renderAlertRows(d.unconfirmed.bullish, false)}</div>
-          </div>
-          <div class="home-engine-col bear">
-            <div class="home-col-head">
-              <h4>▼ Bearish Pre-Alerts (${d.unconfirmed.bearish.length})</h4>
-              <button type="button" class="home-copy-btn" data-alerts-copy="unconfirmed:bearish" title="Copy Bearish Pre-Alert symbols for TradingView">📋</button>
-            </div>
-            <div class="home-rank-list">${renderAlertRows(d.unconfirmed.bearish, false)}</div>
+            <div class="home-rank-list">${renderObTable(bearRows, "bear")}</div>
           </div>
         </div>
       </section>
     `;
+
+    bindDateCalendar(viewEl, {
+      id: "alerts-ob-date",
+      date: activeDate,
+      onRefresh: () => renderAlerts(),
+      onSelectDate: (picked) => {
+        alertsData = null;
+        alertsDate = picked;
+        loadAlerts(picked, false);
+      },
+    });
+    bindUniversalTableInteractions(viewEl, af, {
+      onFilterChange: () => renderAlerts(),
+      onSortChange: () => renderAlerts(),
+    });
+    viewEl.querySelectorAll("[data-ob-sort-side][data-utf-sort]").forEach((th) => {
+      th.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const sideKey = th.dataset.obSortSide;
+        const key = th.dataset.utfSort;
+        if (alertsColSort[sideKey] && key) {
+          toggleColumnSort(alertsColSort[sideKey], key);
+          renderAlerts();
+        }
+      });
+    });
   }
+
+  let bmFilterTag = "all";
+  let bmFilterDate = "all";
+  const bmColSort = { sortKey: "savedAt", sortDir: "desc" };
+
+  function renderBookmarkedSetups() {
+    const host = document.getElementById("journal-bookmarks-panel");
+    if (!host) return;
+    const all = listBookmarks();
+    const dates = [...new Set(all.map((b) => b.date).filter(Boolean))].sort().reverse();
+    let list = all.filter((b) => {
+      if (bmFilterTag !== "all" && !(b.tags || []).includes(bmFilterTag)) return false;
+      if (bmFilterDate !== "all" && b.date !== bmFilterDate) return false;
+      return true;
+    });
+    if (bmColSort.sortKey) {
+      list = sortNumericRows(list, bmColSort, {
+        savedAt: (b) => b.savedAt || 0,
+        date: (b) => Date.parse(b.date + "T09:15:00+05:30") || 0,
+      });
+    }
+    host.innerHTML = `
+      <section class="workspace-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:10px">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <h3 style="margin:0">★ Bookmarked Setups (${list.length})</h3>
+            <select id="bm-filter-tag" class="select" style="min-width:120px" aria-label="Filter bookmarks by tag">
+              <option value="all" ${bmFilterTag === "all" ? "selected" : ""}>All Tags</option>
+              ${BOOKMARK_TAGS.map((t) => `<option value="${esc(t)}" ${bmFilterTag === t ? "selected" : ""}>${esc(t)}</option>`).join("")}
+            </select>
+            <select id="bm-filter-date" class="select" style="min-width:130px" aria-label="Filter bookmarks by date">
+              <option value="all" ${bmFilterDate === "all" ? "selected" : ""}>All Dates</option>
+              ${dates.map((dt) => `<option value="${esc(dt)}" ${bmFilterDate === dt ? "selected" : ""}>${esc(formatDisplayDate(dt))}</option>`).join("")}
+            </select>
+          </div>
+          <button type="button" id="bm-copy-syms" class="button small subtle" title="Copy bookmarked symbols for TradingView">📋 Copy (${list.length})</button>
+        </div>
+        <div class="sf-table-wrap">
+          <table class="sf-table ob-created-table">
+            <thead>
+              <tr>
+                ${renderSortableThHtml("Date", "date", bmColSort, "Sort by session date")}
+                <th>Symbol</th>
+                <th>Sector</th>
+                <th>Tags</th>
+                <th>Remark</th>
+                <th style="width:90px">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                list.length
+                  ? list
+                      .map((b) => `<tr>
+                        <td><b>${esc(formatDisplayDate(b.date))}</b></td>
+                        <td><button type="button" class="ob-created-open" data-bm-open-sym="${esc(b.symbol)}" data-bm-open-date="${esc(b.date)}"><b class="hr-sym">${esc(b.symbol)}</b></button></td>
+                        <td><span class="rl-muted">${esc(b.sector || "—")}</span></td>
+                        <td>${(b.tags || []).length ? b.tags.map((t) => `<span class="bm-tag-badge">${esc(t)}</span>`).join("") : '<span class="rl-muted">—</span>'}</td>
+                        <td>${b.remark ? esc(b.remark) : '<span class="rl-muted">—</span>'}</td>
+                        <td>
+                          <button type="button" class="rl-btn" data-bm-edit-sym="${esc(b.symbol)}" data-bm-edit-date="${esc(b.date)}" style="padding:2px 6px;font-size:11px" title="Edit tags & remark">✎</button>
+                          <button type="button" class="rl-btn" data-bm-del-sym="${esc(b.symbol)}" data-bm-del-date="${esc(b.date)}" style="padding:2px 6px;font-size:11px;color:#ff4d6d" title="Remove bookmark">🗑</button>
+                        </td>
+                      </tr>`)
+                      .join("")
+                  : `<tr><td colspan="6" class="muted pick-none">No bookmarked charts yet. Click ☆ on any stock chart to save with tags &amp; remark.</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+    `;
+    host.querySelector("#bm-filter-tag")?.addEventListener("change", (e) => {
+      bmFilterTag = e.target.value || "all";
+      renderBookmarkedSetups();
+    });
+    host.querySelector("#bm-filter-date")?.addEventListener("change", (e) => {
+      bmFilterDate = e.target.value || "all";
+      renderBookmarkedSetups();
+    });
+    host.querySelector("#bm-copy-syms")?.addEventListener("click", () => {
+      const syms = [...new Set(list.map((b) => b.symbol))];
+      if (!syms.length) {
+        A.toast?.("No bookmarked symbols to copy");
+        return;
+      }
+      navigator.clipboard?.writeText(syms.join(",")).catch(() => {});
+      A.toast?.(`Copied ${syms.length} bookmarked symbols`);
+    });
+    host.querySelectorAll("[data-utf-sort]").forEach((th) => {
+      th.addEventListener("click", () => {
+        toggleColumnSort(bmColSort, th.dataset.utfSort);
+        renderBookmarkedSetups();
+      });
+    });
+    host.querySelectorAll("[data-bm-open-sym]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sym = btn.dataset.bmOpenSym;
+        const dt = btn.dataset.bmOpenDate;
+        const sameDateQueue = list.filter((x) => x.date === dt).map((x) => ({ sym: x.symbol }));
+        const idx = Math.max(0, sameDateQueue.findIndex((x) => x.sym === sym));
+        openStockChartModal({ date: dt, queue: sameDateQueue.length ? sameDateQueue : [{ sym }], index: idx });
+      });
+    });
+    host.querySelectorAll("[data-bm-edit-sym]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sym = btn.dataset.bmEditSym;
+        const dt = btn.dataset.bmEditDate;
+        const item = list.find((x) => x.symbol === sym && x.date === dt);
+        openBookmarkDialog({ symbol: sym, date: dt, sector: item?.sector || "", onSaved: renderBookmarkedSetups });
+      });
+    });
+    host.querySelectorAll("[data-bm-del-sym]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        removeBookmark(btn.dataset.bmDelSym, btn.dataset.bmDelDate);
+        renderBookmarkedSetups();
+      });
+    });
+  }
+  window.addEventListener("orderbook-bookmarks-changed", () => {
+    if (active === "journal") renderBookmarkedSetups();
+  });
 
   function render(view) {
     const changed = active !== view;
@@ -1554,6 +1852,7 @@ export function createWorkspace({ getState, actions: A }) {
     if (changed) hidePreview();
     if (changed && view !== "home") homeFlowStore.stopPlayback({ notify: false });
     if (view === "home") renderHome();
+    if (view === "journal") renderBookmarkedSetups();
     if (view === "alerts") {
       if (changed) loadAlerts();
       renderAlerts();
@@ -1650,16 +1949,28 @@ export function createWorkspace({ getState, actions: A }) {
       A.render();
       return;
     }
-    const alertsCopyBtn = e.target.closest("[data-alerts-copy]");
-    if (alertsCopyBtn) {
-      const [bucket, side] = alertsCopyBtn.dataset.alertsCopy.split(":");
-      const list = alertsData?.[bucket]?.[side] || [];
-      const text = [...new Set(list.map((r) => r.symbol))].join(",");
-      if (!text) {
-        A.toast?.(`No ${side} symbols to copy yet`);
+    const obVisitBtn = e.target.closest("[data-ob-visit-key]");
+    if (obVisitBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const dStr = obVisitBtn.dataset.obVisitDate || alertsDate || "";
+      const key = obVisitBtn.dataset.obVisitKey || "";
+      const next = toggleObVisited(dStr, key);
+      obVisitBtn.classList.toggle("is-on", next);
+      obVisitBtn.textContent = next ? "✓" : "";
+      obVisitBtn.title = next ? "Mark as unvisited" : "Mark as visited";
+      obVisitBtn.closest(".ob-created-row")?.classList.toggle("is-visited", next);
+      return;
+    }
+    const alertsCopy = e.target.closest("[data-alerts-copy]");
+    if (alertsCopy) {
+      const side = alertsCopy.dataset.alertsCopy;
+      const list = [...new Set((alertsData?.[side] || []).map((r) => r.symbol))];
+      if (!list.length) {
+        A.toast?.("No symbols to copy yet");
         return;
       }
-      navigator.clipboard?.writeText(text).catch(() => {});
+      navigator.clipboard?.writeText(list.join(",")).catch(() => {});
       A.toast?.(`Copied ${list.length} ${side} symbols`);
       return;
     }

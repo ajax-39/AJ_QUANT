@@ -161,7 +161,6 @@
             >Watchlist <span id="watch-count">0</span></span
           ></a
         ><a
-          hidden
           href="#journal"
           data-view="journal"
           aria-label="Journal"
@@ -728,6 +727,7 @@
             <i></i><i></i><i></i><i></i>
           </div>
         </div>
+        <div id="journal-bookmarks-panel" style="margin-bottom:18px"></div>
         <div class="section-head">
           <div>
             <h2>Trading journal</h2>
@@ -793,6 +793,14 @@
               title="Expand stock details"
             >
               ⛶</button
+            ><button
+              type="button"
+              class="rl-btn rl-bm-btn"
+              id="detail-bookmark"
+              title="Bookmark chart to Journal"
+              aria-label="Bookmark chart to Journal"
+            >
+              ☆</button
             ><button
               class="icon-button"
               id="detail-watch"

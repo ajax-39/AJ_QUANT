@@ -30,6 +30,9 @@ import { createReplayApi } from "./replay/replay-api.mjs";
 import { SnapshotRecorder } from "./replay/snapshot-recorder.mjs";
 import { SnapshotAnalyzer, computeDailyEmaPair } from "./replay/snapshot-analyzer.mjs";
 import { EngineFilterScanner } from "./alerts/engine-filter-scanner.mjs";
+import { computeObCreated } from "./alerts/ob-created.mjs";
+import { ensureFullSessionCached, loadCachedSessionSnapshot } from "./chart-session-cache.mjs";
+import { exchangeSession, latestTradingSession } from "../public/assets/exchange-calendar.js";
 import { HomeConfluenceTracker } from "./replay/home-confluence-tracker.mjs";
 import { SectorFlowService } from "./sector-flow-service.mjs";
 import { sendJson, sendBytes } from "./http-response.mjs";
@@ -219,6 +222,7 @@ export function createUtilityApi(
       !p.startsWith("/api/market/") &&
       !p.startsWith("/api/engines") &&
       !p.startsWith("/api/sector-flow") &&
+      !p.startsWith("/api/alerts/") &&
       !p.startsWith("/api/replay/") &&
       !p.startsWith("/api/sessions") &&
       !p.startsWith("/api/derivatives/") &&
@@ -436,6 +440,31 @@ export function createUtilityApi(
         const date = q.get("date") || null;
         const data = await sectorFlow.getTimeline({ date });
         await sendJson(req, res, data);
+        return true;
+      }
+      if (p === "/api/alerts/ob-created") {
+        const liveDate = market.snapshot?.()?.sessionDate || latestTradingSession(Date.now()).date;
+        const requested = q.get("date") || "";
+        const date = requested && /^\d{4}-\d{2}-\d{2}$/.test(requested) ? requested : liveDate;
+        let snap = await loadCachedSessionSnapshot(market, date);
+        const minThreshold = Math.min(50, Math.max(1, Math.floor((market?.universe?.length || 200) * 0.5)));
+        if ((!snap || !Array.isArray(snap.stocks) || snap.stocks.length < minThreshold) && exchangeSession(date).trading) {
+          try {
+            const backfill = await ensureFullSessionCached({ date, market, fallbackProvider: yahooProvider });
+            snap = backfill?.snapshot || snap;
+          } catch {}
+        }
+        let dailyLevelsBySymbol = null;
+        try {
+          const mlEngine = engines?.get?.("market-lab");
+          if (mlEngine) {
+            dailyLevelsBySymbol = mlEngine.dailyCache?.get(date) || (await mlEngine._getDailyContext?.(date)) || null;
+          }
+        } catch {}
+        const sectorTimeline = await sectorFlow.getTimeline({ date }).catch(() => null);
+        const result = computeObCreated({ snap, dailyLevelsBySymbol, sectorTimeline, date });
+        const cachedHistoricalDates = (await market.historical?.list?.().catch(() => [])) || [];
+        await sendJson(req, res, { ...result, cachedHistoricalDates });
         return true;
       }
       if (p === "/api/alerts/engine-filter") {

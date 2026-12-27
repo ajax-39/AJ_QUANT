@@ -1,15 +1,80 @@
 import { createStockChart } from "./chart-loader.js";
 import { getChartPrefs, setChartPrefs, renderIndicatorMenuHtml, bindIndicatorMenu, formatHoverOhlc } from "./chart-prefs.js";
 import { renderSectorRankBadgeHtml } from "./universal-table-filter.js";
+import { renderBookmarkBtnHtml, openBookmarkDialog } from "./bookmarks.js";
+
+const indexSummaryCache = new Map();
+
+export async function fetchIndexSummary(date, sector = "NIFTY 50") {
+  const sec = String(sector || "NIFTY 50").trim();
+  if (!date || !sec) return null;
+  const cacheKey = `${date}|${sec}`;
+  if (indexSummaryCache.has(cacheKey)) {
+    return indexSummaryCache.get(cacheKey);
+  }
+  const res = await fetch(
+    `/api/replay/sector-chart?date=${encodeURIComponent(date)}&sector=${encodeURIComponent(sec)}`,
+  );
+  const sum = await res.json();
+  if (!res.ok) throw new Error(sum.error || `HTTP ${res.status}`);
+  if (sum?.available && sum.bars?.length && date !== new Date(Date.now() + 19800000).toISOString().slice(0, 10)) {
+    indexSummaryCache.set(cacheKey, sum);
+  }
+  return sum;
+}
+
+export { fetchIndexSummary as fetchNiftySummary };
+
+export function mountSideIndexChart(containerEl, sum, tipEl, prefs = getChartPrefs(), label = "NIFTY 50") {
+  if (!containerEl || !sum?.available || !sum.bars?.length) return null;
+  const chart = createStockChart(containerEl, {
+    onHover: (b) => {
+      if (!tipEl) return;
+      tipEl.textContent = b ? formatHoverOhlc(b) : `Hover ${label}`;
+    },
+  });
+  const chartStock = {
+    symbol: sum.symbol || label,
+    sessionDate: sum.date,
+    bars: sum.bars,
+    zones: [],
+    ladder: [],
+    previousClose: sum.previousClose || sum.overview?.firstPrice || sum.bars[0].open,
+    direction: sum.direction || (sum.overview?.eodPctFromFirst >= 0 ? "bullish" : "bearish"),
+    historyState: "full",
+    pdh: sum.pdh ?? null,
+    pdl: sum.pdl ?? null,
+    dailyEma: sum.dailyEma ?? null,
+  };
+  chart.update(chartStock, {
+    timeframe: prefs.tf,
+    showVWAP: true,
+    showZones: false,
+    showLevels: prefs.showSR,
+    showOrb: prefs.showORB,
+    showPivots: prefs.showPivots,
+    showEma: prefs.showEma,
+    showObScore: false,
+    showRulesTable: false,
+    showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
+    volMode: prefs.volMode,
+  });
+  return chart;
+}
+
+export { mountSideIndexChart as mountNiftySideChart };
 
 const modalState = {
   date: "",
   queue: [],
   index: -1,
   summary: null,
-  niftyReturn: null,
+  sideTarget: null,
+  sideSummary: null,
+  sideLoading: false,
   indMenuOpen: false,
   chart: null,
+  sideChart: null,
   backdrop: null,
   keyBound: false,
 };
@@ -25,10 +90,13 @@ function ensureReplayCss() {
 function closeModal() {
   modalState.chart?.remove();
   modalState.chart = null;
+  modalState.sideChart?.remove();
+  modalState.sideChart = null;
   modalState.backdrop?.remove();
   modalState.backdrop = null;
   modalState.summary = null;
-  modalState.niftyReturn = null;
+  modalState.sideTarget = null;
+  modalState.sideSummary = null;
   modalState.queue = [];
   modalState.index = -1;
 }
@@ -105,9 +173,22 @@ function renderModal() {
 
   modalState.chart?.remove();
   modalState.chart = null;
+  modalState.sideChart?.remove();
+  modalState.sideChart = null;
+
+  const sideTarget = titleSym === "NIFTY 50" ? null : modalState.sideTarget;
+  const isSplit = Boolean(sideTarget);
+  const isNiftySide = sideTarget === "NIFTY 50";
+  const sSum = modalState.sideSummary;
+  const mainEmptyHtml =
+    sum && (!sum.available || !sum.bars?.length)
+      ? `<div class="rl-empty">${sum.error || "Chart data unavailable for this date."}</div>`
+      : sum?.bars?.length
+        ? ""
+        : '<div class="rl-empty">Loading chart…</div>';
 
   modalState.backdrop.innerHTML = `
-    <div class="rl-modal">
+    <div class="rl-modal${isSplit ? " is-split" : ""}">
       <div class="rl-card-head">
         <div class="rl-group">
           ${
@@ -118,7 +199,7 @@ function renderModal() {
               : ""
           }
           <span><b>${titleSym}</b></span>
-          <span id="rl-home-sector-badge">${sectorBadgeHtml}</span>
+          <span id="rl-home-sector-badge" class="${!isSectorItem && sideTarget && !isNiftySide ? "is-side-active" : ""}">${sectorBadgeHtml}</span>
           ${[1, 5, 10, 15, 30]
             .map(
               (tf) =>
@@ -129,39 +210,70 @@ function renderModal() {
         </div>
         <div class="rl-group">
           <span id="rl-home-tooltip" class="rl-muted" style="font-size:11px;font-family:monospace">Hover chart for OHLC</span>
-          <button type="button" id="rl-home-nifty" class="rl-btn rl-nifty-btn ${modalState.niftyReturn || curSym === "NIFTY 50" ? "active" : ""}" title="${modalState.niftyReturn ? "Back to previous chart" : "Switch to NIFTY 50 chart"}">N</button>
+          ${renderBookmarkBtnHtml({ id: "rl-home-bookmark", symbol: titleSym, date: badgeDate })}
+          ${titleSym !== "NIFTY 50" ? `<button type="button" id="rl-home-nifty" class="rl-btn rl-nifty-btn ${isNiftySide ? "active" : ""}" title="${isNiftySide ? "Hide NIFTY 50 side chart" : "Show NIFTY 50 side chart (70/30 split)"}">N</button>` : ""}
           <button type="button" id="rl-home-close" class="rl-btn">✕ Close</button>
         </div>
       </div>
-      <div id="rl-home-chart" class="tradingview-chart" style="width:100%;height:500px">
-        ${
-          sum && (!sum.available || !sum.bars?.length)
-            ? `<div class="rl-empty">${sum.error || "Chart data unavailable for this date."}</div>`
-            : sum?.bars?.length
-              ? ""
-              : '<div class="rl-empty">Loading chart…</div>'
-        }
-      </div>
+      ${
+        isSplit
+          ? `<div class="rl-chart-split">
+               <div id="rl-home-chart" class="tradingview-chart rl-chart-main">${mainEmptyHtml}</div>
+               <div class="rl-chart-nifty">
+                 <div class="rl-chart-nifty-head"><b>${sideTarget}</b><span id="rl-home-nifty-tip" class="rl-muted">Hover ${sideTarget}</span></div>
+                 <div id="rl-home-nifty-chart" class="tradingview-chart rl-chart-nifty-canvas">${
+                   modalState.sideLoading
+                     ? `<div class="rl-empty">Loading ${sideTarget}…</div>`
+                     : sSum && (!sSum.available || !sSum.bars?.length)
+                       ? `<div class="rl-empty">${sSum.error || `${sideTarget} unavailable`}</div>`
+                       : ""
+                 }</div>
+               </div>
+             </div>`
+          : `<div id="rl-home-chart" class="tradingview-chart" style="width:100%;height:500px">${mainEmptyHtml}</div>`
+      }
     </div>
   `;
 
   const el = modalState.backdrop;
-  el.querySelector("#rl-home-close")?.addEventListener("click", closeModal);
-  el.querySelector("#rl-home-nifty")?.addEventListener("click", async () => {
-    if (modalState.niftyReturn) {
-      modalState.queue[modalState.index] = modalState.niftyReturn.item;
-      modalState.summary = modalState.niftyReturn.summary;
-      modalState.niftyReturn = null;
+  const toggleSideChart = async (targetName) => {
+    if (!targetName) return;
+    modalState.sideTarget = modalState.sideTarget === targetName ? null : targetName;
+    if (
+      modalState.sideTarget &&
+      modalState.date &&
+      (modalState.sideSummary?.date !== modalState.date || modalState.sideSummary?.requestedSector !== modalState.sideTarget)
+    ) {
+      modalState.sideLoading = true;
       renderModal();
-      return;
+      try {
+        const fetched = await fetchIndexSummary(modalState.date, modalState.sideTarget);
+        modalState.sideSummary = fetched ? { ...fetched, requestedSector: modalState.sideTarget } : null;
+      } catch (err) {
+        modalState.sideSummary = { available: false, requestedSector: modalState.sideTarget, error: err.message || `${modalState.sideTarget} unavailable` };
+      } finally {
+        modalState.sideLoading = false;
+      }
     }
-    if (curSym === "NIFTY 50" || !modalState.date) return;
-    modalState.niftyReturn = { item: curItem, summary: curSum };
-    modalState.queue[modalState.index] = { kind: "sector", sector: "NIFTY 50", sym: "NIFTY 50" };
-    await loadAndRender(modalState.queue[modalState.index]);
+    renderModal();
+  };
+  el.querySelector("#rl-home-close")?.addEventListener("click", closeModal);
+  el.querySelector("#rl-home-bookmark")?.addEventListener("click", () => {
+    openBookmarkDialog({
+      symbol: titleSym,
+      date: badgeDate,
+      sector: badgeSector,
+      onSaved: () => renderModal(),
+    });
   });
-  el.querySelector("#rl-home-prev")?.addEventListener("click", () => { modalState.niftyReturn = null; stepQueue(-1); });
-  el.querySelector("#rl-home-next")?.addEventListener("click", () => { modalState.niftyReturn = null; stepQueue(1); });
+  el.querySelector("#rl-home-nifty")?.addEventListener("click", () => toggleSideChart("NIFTY 50"));
+  el.querySelector("#rl-home-sector-badge")?.addEventListener("click", (e) => {
+    if (isSectorItem) return;
+    const secName = e.target?.closest?.("[data-sector-name]")?.dataset?.sectorName || badgeSector;
+    if (secName) toggleSideChart(secName);
+  });
+  el.querySelector("#rl-home-prev")?.addEventListener("click", () => stepQueue(-1));
+  el.querySelector("#rl-home-next")?.addEventListener("click", () => stepQueue(1));
   el.querySelectorAll("[data-hm-tf]").forEach((btn) =>
     btn.addEventListener("click", () => {
       setChartPrefs({ tf: Number(btn.dataset.hmTf) || 10 });
@@ -222,6 +334,15 @@ function renderModal() {
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
       volMode: prefs.volMode,
     });
+  }
+  if (isSplit && sSum?.available && sSum.bars?.length) {
+    modalState.sideChart = mountSideIndexChart(
+      el.querySelector("#rl-home-nifty-chart"),
+      sSum,
+      el.querySelector("#rl-home-nifty-tip"),
+      prefs,
+      sideTarget,
+    );
   }
 }
 
