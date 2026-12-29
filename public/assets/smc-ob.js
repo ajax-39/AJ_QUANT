@@ -221,6 +221,14 @@ export function detectSmcObHits({
               (Number.isFinite(e20) && cb.low <= e20 && e20 <= cb.high)
             );
           });
+          const pdhlLvl = isBull ? pdh : pdl;
+          const orb30Lvl = isBull ? h30 : l30;
+          const orb60Lvl = isBull ? h60 : l60;
+          const touchesCandle = (lvl) => Number.isFinite(lvl) && b.low <= lvl && lvl <= b.high;
+          const isAPlus =
+            touchesCandle(pdhlLvl) &&
+            (closeMod < 585 || touchesCandle(orb30Lvl)) &&
+            (closeMod < 615 || touchesCandle(orb60Lvl));
           hits.push({
             time: b.time,
             closeTime: barCloseTs,
@@ -229,6 +237,7 @@ export function detectSmcObHits({
             candlePct,
             within1PctCandle,
             emaTouch,
+            isAPlus,
             nextLevelDistPct: nextLevel ? nextLevel.distPct : null,
             nextLevelLabel: nextLevel ? nextLevel.label : null,
             nextLevelPrice: nextLevel ? nextLevel.price : null,
@@ -445,6 +454,19 @@ export function evaluateChartRules({
     allRulesStatus = "na";
   }
 
+  const aPlusHit = smcHits.find((h) => h.isAPlus) || null;
+  const multiLevelRule = {
+    key: "multiLevel",
+    label: "Multi-Level Breakout",
+    optional: true,
+    status: aPlusHit ? "pass" : "na",
+    time: aPlusHit?.closeTime ?? null,
+    timeIst: formatRuleTimeIst(aPlusHit?.closeTime ?? null),
+    title: aPlusHit
+      ? `A+ OB candle at ${formatRuleTimeIst(aPlusHit.closeTime)} touched PDHL + formed 30M/1H levels`
+      : "No OB yellow candle touched PDHL + formed 30M/1H levels",
+  };
+
   return {
     side,
     tfMinutes: tfMins,
@@ -452,7 +474,7 @@ export function evaluateChartRules({
     allRulesStatus,
     allRulesTime,
     allRulesTimeIst: formatRuleTimeIst(allRulesTime),
-    rows: [pdhlRule, orbRule, obRule, emaRule],
+    rows: [pdhlRule, orbRule, obRule, emaRule, multiLevelRule],
   };
 }
 

@@ -2,7 +2,7 @@ import { createStockChart } from "./chart-loader.js";
 import { getChartPrefs, setChartPrefs, renderIndicatorMenuHtml, bindIndicatorMenu, formatHoverOhlc } from "./chart-prefs.js";
 import { exchangeSession, istDate, latestTradingSession } from "./exchange-calendar.js";
 import { renderDateCalendarHtml, bindDateCalendar } from "./date-calendar.js";
-import { fetchIndexSummary, mountSideIndexChart } from "./stock-chart-modal.js";
+import { fetchIndexSummary, mountSideIndexChart, openStockChartModal } from "./stock-chart-modal.js";
 import { renderBookmarkBtnHtml, openBookmarkDialog } from "./bookmarks.js";
 import {
   toggleColumnSort,
@@ -13,6 +13,13 @@ import {
   pickMatchingSmcObHit,
   invalidateSectorCaches,
 } from "./universal-table-filter.js";
+
+const esc = (v) =>
+  String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 
 const ENGINE_LABELS = {
   orderblock: "OrderBlock",
@@ -1605,41 +1612,6 @@ function renderGainersLosersView() {
   const progPct = prog && prog.total > 0 ? Math.min(100, Math.round((prog.completed / prog.total) * 100)) : 0;
 
   return `
-    <div class="rl-bar">
-      <div class="rl-group">
-        ${renderDateCalendarHtml({
-          id: "rl-gl-date",
-          date: gDate,
-          cachedDates: state.cachedHistoricalDates,
-          availableDates: state.dates,
-          maxDays: 45,
-          compact: false,
-          showNiftyBtn: true,
-          showStatusPill: true,
-        })}
-        ${renderUniversalFilterMenuHtml({
-          sectors: allSectors,
-          sortMode,
-          sortKey: "gainersSort",
-          sortOptions: [
-            ["change", "% Change"],
-            ["maxMovePct", "Max Move"],
-            ["all4", "All 4 Time"],
-            ["pdhl", "PDHL Breakout Time"],
-            ["ob", "OB Time"],
-            ["orb", "30M/1H ORB Time"],
-            ["symbol", "Symbol (A-Z)"],
-          ],
-        })}
-        ${
-          d
-            ? `<span class="rl-badge good">${gFiltered.length} Gainers</span>
-               <span class="rl-badge bad">${lFiltered.length} Losers</span>
-               <span class="rl-muted" style="font-size:12px">${d.total || 0} F&amp;O stocks on ${fmtDisplayDate(d.date)}</span>`
-            : ""
-        }
-      </div>
-    </div>
     ${
       state.gainersLoading && prog
         ? `<div class="rl-progress-card">
@@ -1828,37 +1800,92 @@ function render() {
   if (!root) return;
 
   const cfg = state.config || { autoRecord: true };
-  const storageMb = state.status?.storage?.mb ?? 0;
   const currentCp = state.checkpoints[state.checkpointIdx];
   const isRecLive = Boolean(state.status?.isRecordingActive);
   const recTitle = formatRecTitle(state.status, cfg);
+  const activeDate =
+    (state.activeTab === "gainers" ? state.gainersDate : null) ||
+    state.selectedDate ||
+    state.dates[0] ||
+    istDate(Date.now());
+  const glData = state.gainersData;
+  const glSort = state.gainersSort || "change";
+  const glAllSectors = glData
+    ? [...new Set([...(glData.gainers || []), ...(glData.losers || [])].map((s) => s.sector).filter(Boolean))].sort()
+    : [];
+  const glGCount = glData ? applyUniversalFilters(glData.gainers || [], glSort, 1).length : 0;
+  const glLCount = glData ? applyUniversalFilters(glData.losers || [], glSort, -1).length : 0;
 
   root.innerHTML = `
     <div class="rl-shell">
-      <div class="rl-bar">
+      <div class="rl-bar rl-bar-compact">
+        <div class="rl-tabs">
+          <button class="rl-btn ${state.activeTab === "daytop" ? "active" : ""}" data-tab="daytop">Day Top-N</button>
+          <button class="rl-btn ${state.activeTab === "gainers" ? "active" : ""}" data-tab="gainers">Gainers / Losers</button>
+          <button class="rl-btn ${state.activeTab === "timeline" ? "active" : ""}" data-tab="timeline">Stock Timeline</button>
+          <button class="rl-btn ${state.activeTab === "board" ? "active" : ""}" data-tab="board">Replay Board</button>
+        </div>
         <div class="rl-group">
-          <span class="rl-label">Date:</span>
+          <label class="rl-chip rl-chip-compact ${cfg.autoRecord ? "active" : ""}" title="Auto-Record (1m, 09:15–12:00)">
+            <input type="checkbox" id="rl-autorecord" ${cfg.autoRecord ? "checked" : ""} />
+            Rec
+          </label>
+          <span id="rl-rec-pill" class="rl-rec-pill ${isRecLive ? "live" : ""}" title="${esc(recTitle)}">
+            <span class="rl-rec-dot"></span>
+            <span id="rl-rec-text">${recTitle}</span>
+          </span>
+          <button id="rl-capture-now" class="rl-btn" title="Capture Snapshot Now">📷 Capture</button>
+          <span class="rl-sep" aria-hidden="true"></span>
+          <button id="rl-mode-simp" class="rl-btn ${state.mode === "simplified" ? "active" : ""}">Simplified</button>
+          <button id="rl-mode-det" class="rl-btn ${state.mode === "detailed" ? "active" : ""}">Detailed</button>
+          ${state.notice ? `<span class="rl-badge good">${state.notice}</span>` : ""}
+        </div>
+      </div>
+
+      <div class="rl-bar rl-bar-compact">
+        <div class="rl-group">
           ${renderDateCalendarHtml({
             id: "rl-top-date",
-            date: state.selectedDate || state.dates[0] || istDate(Date.now()),
+            date: activeDate,
             cachedDates: state.cachedHistoricalDates,
             availableDates: state.dates,
             maxDays: 45,
             compact: false,
             showNiftyBtn: true,
-            showStatusPill: false,
+            showStatusPill: true,
           })}
-          <button id="rl-refresh" class="rl-btn">↻</button>
-          <label class="rl-chip ${cfg.autoRecord ? "active" : ""}">
-            <input type="checkbox" id="rl-autorecord" ${cfg.autoRecord ? "checked" : ""} />
-            Auto-Record (1m, 09:15–12:00)
-          </label>
-          <span id="rl-rec-pill" class="rl-rec-pill ${isRecLive ? "live" : ""}" title="1-minute snapshot recorder status">
-            <span class="rl-rec-dot"></span>
-            <span id="rl-rec-text">${recTitle}</span>
-          </span>
-          <span id="rl-storage-badge" class="rl-badge">${storageMb} MB</span>
-          <button id="rl-capture-now" class="rl-btn">Capture Snapshot Now</button>
+          <button id="rl-refresh" class="rl-btn" title="Refresh session data">↻</button>
+          ${
+            state.activeTab === "gainers"
+              ? `<div class="sr-stock-search-wrap" id="rl-gl-search-wrap">
+                   <input type="search" class="sr-stock-search" id="rl-gl-stock-search" placeholder="Jump stock on date…" autocomplete="off" aria-label="Search stock on selected date" />
+                   <div class="sr-stock-results" id="rl-gl-stock-results" hidden></div>
+                 </div>
+                 ${renderUniversalFilterMenuHtml({
+                   sectors: glAllSectors,
+                   sortMode: glSort,
+                   sortKey: "gainersSort",
+                   sortOptions: [
+                     ["change", "% Change"],
+                     ["maxMovePct", "Max Move"],
+                     ["all4", "All 4 Time"],
+                     ["pdhl", "PDHL Breakout Time"],
+                     ["ob", "OB Time"],
+                     ["orb", "30M/1H ORB Time"],
+                     ["symbol", "Symbol (A-Z)"],
+                   ],
+                 })}
+                 ${
+                   glData
+                     ? `<span class="rl-badge good">${glGCount}G</span>
+                        <span class="rl-badge bad">${glLCount}L</span>
+                        <span class="rl-muted" style="font-size:11.5px">${glData.total || 0} F&amp;O</span>`
+                     : ""
+                 }`
+              : state.activeTab === "board"
+                ? `<input id="rl-search" class="rl-input" placeholder="Filter symbol..." value="${state.search}" />`
+                : ""
+          }
         </div>
 
         <div class="rl-group">
@@ -1873,25 +1900,6 @@ function render() {
           <span class="rl-label">Step:</span>
           <button id="rl-step-1m" class="rl-btn ${state.stepMinutes === 1 ? "active" : ""}">1m</button>
           <button id="rl-step-5m" class="rl-btn ${state.stepMinutes === 5 ? "active" : ""}">5m</button>
-        </div>
-      </div>
-
-      <div class="rl-bar">
-        <div class="rl-tabs">
-          <button class="rl-btn ${state.activeTab === "daytop" ? "active" : ""}" data-tab="daytop">Day Top-N</button>
-          <button class="rl-btn ${state.activeTab === "gainers" ? "active" : ""}" data-tab="gainers">Gainers / Losers</button>
-          <button class="rl-btn ${state.activeTab === "timeline" ? "active" : ""}" data-tab="timeline">Stock Timeline</button>
-          <button class="rl-btn ${state.activeTab === "board" ? "active" : ""}" data-tab="board">Replay Board</button>
-        </div>
-        <div class="rl-group">
-          ${
-            state.activeTab === "board"
-              ? `<input id="rl-search" class="rl-input" placeholder="Filter symbol..." value="${state.search}" />`
-              : ""
-          }
-          <button id="rl-mode-simp" class="rl-btn ${state.mode === "simplified" ? "active" : ""}">Simplified</button>
-          <button id="rl-mode-det" class="rl-btn ${state.mode === "detailed" ? "active" : ""}">Detailed</button>
-          ${state.notice ? `<span class="rl-badge good">${state.notice}</span>` : ""}
         </div>
       </div>
 
@@ -2040,17 +2048,31 @@ function render() {
 }
 
 function bindEvents(root) {
-  const topDate = state.selectedDate || state.dates[0] || istDate(Date.now());
+  const topDate =
+    (state.activeTab === "gainers" ? state.gainersDate : null) ||
+    state.selectedDate ||
+    state.dates[0] ||
+    istDate(Date.now());
   bindDateCalendar(root, {
     id: "rl-top-date",
     date: topDate,
     onRefresh: () => render(),
     onSelectDate: async (picked) => {
+      state.selectedDate = picked;
+      state.gainersDate = picked;
       state.notice = `Loading ${fmtDisplayDate(picked)}…`;
       render();
       try {
-        await loadSession(picked);
-        state.notice = `Loaded ${fmtDisplayDate(picked)} successfully (${state.symbols.length} stocks)`;
+        if (state.activeTab === "gainers") {
+          const smcObTf = Math.max(1, Math.min(60, Number(activeFilters()?.smcObTf || 10)));
+          await Promise.all([
+            loadSession(picked),
+            loadGainersLosersWithProgress(picked, smcObTf),
+          ]);
+        } else {
+          await loadSession(picked);
+        }
+        state.notice = `Loaded ${fmtDisplayDate(picked)}`;
         window.OrderbookApp?.toast?.(`Loaded ${fmtDisplayDate(picked)} successfully`);
       } catch (err) {
         state.notice = err.message || "Failed to load session";
@@ -2334,17 +2356,69 @@ function bindEvents(root) {
     await loadCurrentViewData();
     render();
   });
-  bindDateCalendar(root, {
-    id: "rl-gl-date",
-    date: state.gainersDate || state.selectedDate || istDate(Date.now()),
-    onRefresh: () => render(),
-    onSelectDate: async (picked) => {
-      state.gainersDate = picked;
-      const smcObTf = Math.max(1, Math.min(60, Number(activeFilters()?.smcObTf || 10)));
-      await loadGainersLosersWithProgress(picked, smcObTf);
-      render();
-    },
-  });
+  const glSearchInput = root.querySelector("#rl-gl-stock-search");
+  const glSearchResults = root.querySelector("#rl-gl-stock-results");
+  if (glSearchInput && glSearchResults) {
+    const activeGlDate = state.gainersDate || state.selectedDate || istDate(Date.now());
+    const allGlStocks = () => {
+      const d = state.gainersData;
+      const bySym = new Map();
+      for (const s of [...(d?.gainers || []), ...(d?.losers || [])]) {
+        if (s?.symbol && !bySym.has(s.symbol)) bySym.set(s.symbol, s);
+      }
+      return [...bySym.values()];
+    };
+    glSearchInput.addEventListener("input", () => {
+      const q = glSearchInput.value.trim().toLowerCase();
+      if (!q) {
+        glSearchResults.hidden = true;
+        glSearchResults.innerHTML = "";
+        return;
+      }
+      const matches = allGlStocks()
+        .filter((s) => s.symbol.toLowerCase().includes(q) || (s.sector || "").toLowerCase().includes(q))
+        .sort((a, b) => {
+          const as = a.symbol.toLowerCase(), bs = b.symbol.toLowerCase();
+          const ae = as === q ? 2 : as.startsWith(q) ? 1 : 0;
+          const be = bs === q ? 2 : bs.startsWith(q) ? 1 : 0;
+          return be - ae || as.localeCompare(bs);
+        })
+        .slice(0, 10);
+      glSearchResults.innerHTML = matches.length
+        ? matches
+            .map((m, i) => {
+              const chg = Number(m.change ?? 0);
+              const cls = chg >= 0 ? "is-pos" : "is-neg";
+              return `<button type="button" class="sr-stock-item${i === 0 ? " is-active" : ""}" data-rl-pick="${esc(m.symbol)}" data-rl-pick-sec="${esc(m.sector || "")}"><b>${esc(m.symbol)}</b><span>${esc(m.sector || "")}</span><em class="${cls}">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</em></button>`;
+            })
+            .join("")
+        : '<div class="sr-stock-empty">No stocks found</div>';
+      glSearchResults.hidden = false;
+    });
+    glSearchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        glSearchResults.hidden = true;
+      } else if (e.key === "Enter" && !glSearchResults.hidden) {
+        e.preventDefault();
+        glSearchResults.querySelector("[data-rl-pick]")?.click();
+      }
+    });
+    glSearchResults.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-rl-pick]");
+      if (!btn) return;
+      const sym = btn.dataset.rlPick;
+      const sec = btn.dataset.rlPickSec || "";
+      glSearchResults.hidden = true;
+      glSearchInput.value = "";
+      if (sym) {
+        openStockChartModal({
+          date: activeGlDate,
+          queue: [{ sym, sector: sec }],
+          index: 0,
+        });
+      }
+    });
+  }
   const filterMenu = root.querySelector(".rl-filter-menu");
   filterMenu?.addEventListener("toggle", () => {
     state.filterMenuOpen = filterMenu.open;

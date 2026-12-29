@@ -451,11 +451,13 @@ export function createStockChart(container,{onHover}={}){
     const showObZones=options.showZones!==false;
     const obClearance=!!options.obClearance,obMax1Pct=!!options.obMax1Pct,obEmaTouch=!!options.obEmaTouch;
     const obConfirmTimes=new Set();
+    const aPlusTimes=new Set();
     if(showObZones){
+      const smcSide=(filterBySide&&(side==='bullish'||side==='bearish'))?side:'both';
+      const rawSmcHits=detectSmcObHits({bars1m:stock.bars,tfBars:raw,tfMinutes:tf,pdh:stock.pdh??null,pdl:stock.pdl??null,pdc:stock.previousClose??null,side:smcSide});
+      const smcHits=filterSmcObHits(rawSmcHits,{obClearance,obMax1Pct,obEmaTouch});
+      for(const h of smcHits)if(h.isAPlus)aPlusTimes.add(chartTime(h.time));
       if(obMode==='smc'){
-        const smcSide=(filterBySide&&(side==='bullish'||side==='bearish'))?side:'both';
-        const rawSmcHits=detectSmcObHits({bars1m:stock.bars,tfBars:raw,tfMinutes:tf,pdh:stock.pdh??null,pdl:stock.pdl??null,pdc:stock.previousClose??null,side:smcSide});
-        const smcHits=filterSmcObHits(rawSmcHits,{obClearance,obMax1Pct,obEmaTouch});
         for(const h of smcHits)obConfirmTimes.add(chartTime(h.time));
       }else{
         const obZones=displayedOrderBlocks(stock).filter(z=>!filterBySide||(side!=='bullish'&&side!=='bearish')||z.direction===side);
@@ -485,8 +487,13 @@ export function createStockChart(container,{onHover}={}){
     }
     const rawMarkers=Array.isArray(stock.confluenceMarkers)?stock.confluenceMarkers:[];
     const allFour=stock.allFourMarker&&Number.isFinite(stock.allFourMarker.time)?stock.allFourMarker:null;
-    if((rawMarkers.length||allFour)&&bars.length){
+    if((rawMarkers.length||allFour||aPlusTimes.size)&&bars.length){
       const mapped=[];
+      for(const t of aPlusTimes){
+        if(obConfirmTimes.has(t)){
+          mapped.push({time:t,position:'inBar',color:'#f59e0b',shape:'circle',text:'A+'});
+        }
+      }
       for(const m of rawMarkers){
         const snappedMs=Math.floor(m.time/tfMs)*tfMs;
         const t=chartTime(snappedMs);

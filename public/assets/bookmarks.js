@@ -60,6 +60,14 @@ export function saveBookmark({ symbol, date, sector = "", tags = [], remark = ""
   map[key] = entry;
   writeMap(map, storage);
   if (typeof window !== "undefined") {
+    if (storage === globalThis.localStorage && typeof fetch === "function") {
+      fetch("/api/bookmarks", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entry }),
+        keepalive: true,
+      }).catch(() => {});
+    }
     window.dispatchEvent(new CustomEvent("orderbook-bookmarks-changed", { detail: entry }));
   }
   return entry;
@@ -72,9 +80,42 @@ export function removeBookmark(symbol, date, storage = globalThis.localStorage) 
   delete map[key];
   writeMap(map, storage);
   if (typeof window !== "undefined") {
+    if (storage === globalThis.localStorage && typeof fetch === "function") {
+      fetch(`/api/bookmarks?key=${encodeURIComponent(key)}`, {
+        method: "DELETE",
+        keepalive: true,
+      }).catch(() => {});
+    }
     window.dispatchEvent(new CustomEvent("orderbook-bookmarks-changed", { detail: { key, removed: true } }));
   }
   return true;
+}
+
+if (typeof window !== "undefined" && typeof fetch === "function") {
+  fetch("/api/bookmarks", { headers: { Accept: "application/json" }, cache: "no-store" })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      const serverMap = data?.bookmarks && typeof data.bookmarks === "object" ? data.bookmarks : {};
+      const localMap = readMap();
+      const merged = { ...serverMap };
+      let needsPush = false;
+      for (const [k, v] of Object.entries(localMap)) {
+        if (v && v.symbol && v.date && (!merged[k] || (v.savedAt || 0) > (merged[k].savedAt || 0))) {
+          merged[k] = v;
+          needsPush = true;
+        }
+      }
+      writeMap(merged);
+      if (needsPush) {
+        fetch("/api/bookmarks", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ merge: localMap }),
+        }).catch(() => {});
+      }
+      window.dispatchEvent(new CustomEvent("orderbook-bookmarks-changed", { detail: { hydrated: true } }));
+    })
+    .catch(() => {});
 }
 
 function esc(v) {

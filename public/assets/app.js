@@ -146,7 +146,7 @@ let stockChart = null,
 const marketAnalyzer = createMarketAnalyzer();
 let analysisGeneration = 0;
 const rankTracker = createRankTracker(),
-  boardPresentation = createBoardPresentation();
+  boardPresentation = createBoardPresentation({ throttleMs: 60000 });
 let workspace,
   chartWarmup = false;
 function warmCharts() {
@@ -296,14 +296,17 @@ async function recalculate() {
     rankPositions.context(
       [source, scannerOptions.window, ranked[0]?.sessionDate].join("|"),
     );
+    const prevSnapshot = snapshot;
     snapshot = boardPresentation.update(
       ranked,
       [source, scannerOptions.window, ranked[0]?.sessionDate].join("|"),
       { boardToken, analysis: boardAnalysis },
     );
-    terminalRevision++;
     document.body.dataset.analyzing = "false";
-    window.dispatchEvent(new CustomEvent("orderbook-board"));
+    if (snapshot !== prevSnapshot) {
+      terminalRevision++;
+      window.dispatchEvent(new CustomEvent("orderbook-board"));
+    }
     performance.mark("orderbook-analysis-ready");
     return true;
   } finally {
@@ -404,7 +407,8 @@ function renderYahooStatus() {
       (!!featureIssues.length ||
         !!(status?.coverage && !status.coverage.complete) ||
         !!status?.universe?.stale);
-  if (health)
+  if (health) {
+    const shortProvider = (providerLabel || "API").replace(/\s+API$/i, "").toUpperCase();
     health.textContent = yahooError
       ? "API Error"
       : wsDisconnected
@@ -417,8 +421,8 @@ function renderYahooStatus() {
               : "Syncing..."
             : isLive
               ? isUpstox && status?.liveFeed?.connected
-                ? "LIVE · WS"
-                : "LIVE · API"
+                ? `${shortProvider} · LIVE WS (${available})`
+                : `${shortProvider} · LIVE (${available})`
               : warning
                 ? status?.coverage && !status.coverage.complete
                   ? "Coverage " +
@@ -429,6 +433,7 @@ function renderYahooStatus() {
                 : isClosed
                   ? "Snapshot OK"
                   : "Data ready";
+  }
   const istNow = new Date((status?.serverTime || Date.now()) + 19800000);
   const istMin = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
   const istDay = istNow.getUTCDay();
@@ -518,19 +523,19 @@ function renderYahooStatus() {
   if (updatedEl) {
     if (yahooError || wsDisconnected) {
       updatedEl.textContent =
-        "Connection interrupted · " + (yahooError || "Reconnecting " + providerLabel + "...");
+        "Reconnecting " + providerLabel + "...";
     } else if (status?.marketHours) {
       updatedEl.textContent = fetched
-        ? `${isUpstox && status?.liveFeed?.connected ? "Live WS" : "Live"} · ${available} stocks · ${timeLabel(fetched)} IST`
+        ? `Updated ${timeLabel(fetched)} IST`
         : "Connecting live feed...";
     } else if (isPreopenToday) {
       updatedEl.textContent = fetched
-        ? `Pre-open · Refreshed ${timeLabel(fetched)} IST · Market opens 9:15 AM IST`
-        : "Pre-open · Cleared for new day · Market opens 9:15 AM IST";
+        ? `Updated ${timeLabel(fetched)} IST`
+        : "Pre-open · 9:15 AM IST";
     } else {
       updatedEl.textContent = fetched
-        ? `Closed · Snapshot ${timeLabel(fetched)} IST · Next auto-refresh ${nextRefresh}`
-        : `Closed · Next auto-refresh ${nextRefresh}`;
+        ? `Updated ${timeLabel(fetched)} IST`
+        : `Next auto-refresh ${nextRefresh}`;
     }
   }
 }
@@ -721,30 +726,41 @@ function renderOverview() {
     source === "yahoo" &&
     yahooStatus?.session?.state === "preopen" &&
     !yahooStatus?.refreshing;
-  $("session-date").textContent = last
-    ? formatDisplayDate(last)
-    : isPreopenReady
-      ? formatDisplayDate(yahooStatus?.serverTime || Date.now())
-      : yahooStatus?.refreshing
-        ? "Loading stocks..."
-        : "Connecting...";
-  $("session-time").textContent = last
-    ? timeLabel(last) + " IST"
-    : isPreopenReady
-      ? "Pre-open"
-      : yahooStatus?.refreshing
-        ? "Please wait"
-        : "—";
-  $("source-badge").textContent =
-    source === "sample"
-      ? "SAMPLE DATA"
-      : source === "yahoo"
-        ? activeProviderName.toUpperCase() +
-          (yahooStatus?.liveFeed?.connected ? " · LIVE WS" : "")
-        : source === "recording"
-          ? "RECORDED SESSION"
-          : "IMPORTED DATA";
-  $("source-badge").classList.toggle("imported", source !== "sample");
+  const liveNowMs = source === "yahoo" ? (yahooStatus?.serverTime ? Date.now() + (yahooStatus.serverTime - (yahooLastRead || Date.now())) : Date.now()) : last;
+  $("session-date").textContent =
+    source === "yahoo"
+      ? formatDisplayDate(liveNowMs)
+      : last
+        ? formatDisplayDate(last)
+        : isPreopenReady
+          ? formatDisplayDate(yahooStatus?.serverTime || Date.now())
+          : yahooStatus?.refreshing
+            ? "Loading stocks..."
+            : "Connecting...";
+  $("session-time").textContent =
+    source === "yahoo"
+      ? timeLabel(liveNowMs) + " IST"
+      : last
+        ? timeLabel(last) + " IST"
+        : isPreopenReady
+          ? "Pre-open"
+          : yahooStatus?.refreshing
+            ? "Please wait"
+            : "—";
+  const badgeEl = $("source-badge");
+  if (badgeEl) {
+    badgeEl.hidden = source === "yahoo";
+    badgeEl.textContent =
+      source === "sample"
+        ? "SAMPLE DATA"
+        : source === "yahoo"
+          ? activeProviderName.toUpperCase() +
+            (yahooStatus?.liveFeed?.connected ? " · LIVE WS" : "")
+          : source === "recording"
+            ? "RECORDED SESSION"
+            : "IMPORTED DATA";
+    badgeEl.classList.toggle("imported", source !== "sample");
+  }
   $("session-market").textContent =
     source === "sample"
       ? "Synthetic session · not live"
@@ -2317,6 +2333,7 @@ $("connect-yahoo").onclick = () => switchProvider("yahoo");
 $("connect-upstox").onclick = () => switchProvider("upstox");
 $("refresh-yahoo").onclick = async () => {
   try {
+    window.OrderbookRefreshClock?.resetAndFlush?.();
     const administrator =
       window.OrderbookAccountData?.account.user.role === "admin";
     yahooStatus = await dataHub.refresh({ administrator });
@@ -2820,3 +2837,193 @@ window.addEventListener("orderbook-replay-inspect", (event) => {
     openStock(symbol);
   }
 });
+
+// Global 1-minute UI clock & animated circular countdown ring (active 9:00 AM - 4:00 PM IST, Mon-Fri)
+(function initGlobalRefreshClock() {
+  const CIRC = 69.115;
+  let remaining = 60;
+  const isAutoRefreshWindow = () => {
+    const nowMs = yahooStatus?.serverTime
+      ? Date.now() + (yahooStatus.serverTime - (yahooLastRead || Date.now()))
+      : Date.now();
+    const ist = new Date(nowMs + 19800000);
+    const day = ist.getUTCDay();
+    const min = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+    return day >= 1 && day <= 5 && min >= 540 && min < 960;
+  };
+  const drawRing = () => {
+    const activeWindow = isAutoRefreshWindow();
+    const btn = $("refresh-yahoo");
+    const prog = $("refresh-ring-progress");
+    const txt = $("refresh-ring-text");
+    if (btn) {
+      btn.classList.toggle("is-paused", !activeWindow);
+      btn.title = activeWindow
+        ? "Next auto-refresh countdown — click to refresh immediately"
+        : "Auto-refresh paused (active 9:00 AM – 4:00 PM IST, Mon–Fri) — click to refresh manually";
+    }
+    if (prog) {
+      prog.style.strokeDashoffset = activeWindow
+        ? (CIRC * (1 - remaining / 60)).toFixed(2)
+        : "0";
+    }
+    if (txt) txt.textContent = activeWindow ? String(remaining) : "⏸";
+  };
+  const flushBoard = () => {
+    if (
+      source === "yahoo" &&
+      boardPresentation.state.pending > 0 &&
+      !boardPresentation.state.manual
+    ) {
+      snapshot = boardPresentation.apply();
+      terminalRevision++;
+      render();
+      window.dispatchEvent(new CustomEvent("orderbook-board"));
+      window.dispatchEvent(new CustomEvent("orderbook-presentation"));
+    }
+  };
+  window.OrderbookRefreshClock = {
+    resetAndFlush() {
+      remaining = 60;
+      drawRing();
+      flushBoard();
+      window.dispatchEvent(new CustomEvent("orderbook-force-refresh"));
+    },
+    getRemaining: () => remaining,
+  };
+  drawRing();
+  setInterval(() => {
+    if (!isAutoRefreshWindow()) {
+      remaining = 60;
+      drawRing();
+      return;
+    }
+    remaining -= 1;
+    if (remaining <= 0) {
+      remaining = 60;
+      flushBoard();
+      window.dispatchEvent(new CustomEvent("orderbook-minute-tick"));
+    }
+    drawRing();
+  }, 1000);
+})();
+
+// Live IST clock updater so date & time never lag behind Updated timestamp
+setInterval(() => {
+  if (source !== "yahoo") return;
+  const nowMs = yahooStatus?.serverTime
+    ? Date.now() + (yahooStatus.serverTime - (yahooLastRead || Date.now()))
+    : Date.now();
+  const dEl = $("session-date");
+  const tEl = $("session-time");
+  if (dEl) dEl.textContent = formatDisplayDate(nowMs);
+  if (tEl) tEl.textContent = timeLabel(nowMs) + " IST";
+}, 10000);
+
+// Universal inline stock search in the top session bar
+(function initGlobalStockSearch() {
+  const input = $("global-stock-search");
+  const results = $("global-search-results");
+  if (!input || !results) return;
+  let activeIdx = 0;
+  let matches = [];
+
+  const getPool = () =>
+    boardPresentation.latest?.length ? boardPresentation.latest : snapshot;
+
+  function closeResults() {
+    results.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+  }
+
+  function renderResults() {
+    const q = input.value.trim().toLowerCase();
+    if (!q) {
+      matches = [];
+      closeResults();
+      return;
+    }
+    const pool = getPool();
+    matches = pool
+      .filter(
+        (s) =>
+          s.symbol.toLowerCase().includes(q) ||
+          (s.name && s.name.toLowerCase().includes(q)) ||
+          (s.sector && s.sector.toLowerCase().includes(q)),
+      )
+      .sort((a, b) => {
+        const as = a.symbol.toLowerCase();
+        const bs = b.symbol.toLowerCase();
+        const aExact = as === q ? 2 : as.startsWith(q) ? 1 : 0;
+        const bExact = bs === q ? 2 : bs.startsWith(q) ? 1 : 0;
+        return bExact - aExact || as.localeCompare(bs);
+      })
+      .slice(0, 10);
+    activeIdx = 0;
+    if (!matches.length) {
+      results.innerHTML = '<div class="gs-empty">No matching F&amp;O stocks</div>';
+    } else {
+      results.innerHTML = matches
+        .map((s, i) => {
+          const chg = Number(s.change || 0);
+          const sign = chg >= 0 ? "+" : "";
+          const clsName = chg >= 0 ? "is-pos" : "is-neg";
+          return `<button type="button" class="gs-item${i === 0 ? " is-active" : ""}" role="option" aria-selected="${i === 0}" data-gs-idx="${i}"><span class="gs-sym">${escape(s.symbol)}</span><span class="gs-name">${escape(s.name || s.sector || "")}</span><span class="gs-chg ${clsName}">${sign}${chg.toFixed(2)}%</span></button>`;
+        })
+        .join("");
+    }
+    results.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+  }
+
+  function selectIdx(idx) {
+    const item = matches[idx];
+    if (!item) return;
+    closeResults();
+    input.value = "";
+    const pool = getPool();
+    openStock(item.symbol, {
+      symbols: pool.map((s) => s.symbol),
+      label: "Global search",
+    });
+  }
+
+  function updateHighlight() {
+    const items = results.querySelectorAll(".gs-item");
+    items.forEach((el, i) => {
+      const sel = i === activeIdx;
+      el.classList.toggle("is-active", sel);
+      el.setAttribute("aria-selected", String(sel));
+      if (sel) el.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  input.addEventListener("input", renderResults);
+  input.addEventListener("focus", () => {
+    if (input.value.trim()) renderResults();
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" && matches.length) {
+      e.preventDefault();
+      activeIdx = Math.min(matches.length - 1, activeIdx + 1);
+      updateHighlight();
+    } else if (e.key === "ArrowUp" && matches.length) {
+      e.preventDefault();
+      activeIdx = Math.max(0, activeIdx - 1);
+      updateHighlight();
+    } else if (e.key === "Enter" && matches.length) {
+      e.preventDefault();
+      selectIdx(activeIdx);
+    } else if (e.key === "Escape") {
+      closeResults();
+      input.blur();
+    }
+  });
+  results.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-gs-idx]");
+    if (btn) selectIdx(Number(btn.dataset.gsIdx));
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (!e.target.closest("#global-search-wrap")) closeResults();
+  });
+})();

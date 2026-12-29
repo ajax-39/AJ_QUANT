@@ -25,6 +25,7 @@ import {
   createSectorFlowStore,
   renderSectorControlsHtml,
   renderReplayBarHtml,
+  buildSectorFlowBarSvg,
 } from "./sector-replay.js";
 import {
   createFilterState,
@@ -178,15 +179,102 @@ export function createWorkspace({ getState, actions: A }) {
       }
     }
   }
+  let homeSummaryLatest = null;
+  let homeFlowDisplayed = null;
+  function displayedHomeFlowSnapshot() {
+    const fs = homeFlowStore.getState();
+    if (fs.replayIdx >= 0) return homeFlowStore.activeSnapshot();
+    return homeFlowDisplayed || homeFlowStore.activeSnapshot();
+  }
+  function captureHomePositions() {
+    const map = new Map();
+    if (!homeRoot) return map;
+    for (const el of homeRoot.querySelectorAll(".home-rank-card[data-open-stock]")) {
+      const panel = el.closest("[data-engine-card]");
+      const col = el.classList.contains("bullish") ? "bull" : "bear";
+      const key = `eng|${panel?.dataset.engineCard || ""}|${col}|${el.dataset.openStock}`;
+      const r = el.getBoundingClientRect();
+      map.set(key, { top: r.top, left: r.left, rank: Number(el.dataset.rank || 0) });
+    }
+    for (const el of homeRoot.querySelectorAll("[data-home-flow-sector]")) {
+      const key = `sec|${el.dataset.homeFlowSector}`;
+      const r = el.getBoundingClientRect();
+      map.set(key, { top: r.top, left: r.left, rank: Number(el.dataset.rank || 0) });
+    }
+    return map;
+  }
+  function playHomeFlipAnimations(prevMap) {
+    if (!homeRoot || !prevMap?.size) return;
+    const animateEl = (el, prev, rankDelta) => {
+      if (prev) {
+        const r = el.getBoundingClientRect();
+        const dx = prev.left - r.left;
+        const dy = prev.top - r.top;
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+          el.style.transition = "none";
+          el.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+          el.getBoundingClientRect();
+          el.style.transition = "";
+          el.style.transform = "";
+        }
+      }
+      const cls = rankDelta > 0 ? "is-just-moved-up" : rankDelta < 0 ? "is-just-moved-down" : !prev ? "is-just-updated" : "";
+      if (cls) {
+        el.classList.remove("is-just-moved-up", "is-just-moved-down", "is-just-updated");
+        void el.offsetWidth;
+        el.classList.add(cls);
+        setTimeout(() => el.classList.remove(cls), 2700);
+      }
+    };
+    for (const el of homeRoot.querySelectorAll(".home-rank-card[data-open-stock]")) {
+      const panel = el.closest("[data-engine-card]");
+      const col = el.classList.contains("bullish") ? "bull" : "bear";
+      const key = `eng|${panel?.dataset.engineCard || ""}|${col}|${el.dataset.openStock}`;
+      const prev = prevMap.get(key);
+      const curRank = Number(el.dataset.rank || 0);
+      const rankDelta = prev && curRank && prev.rank !== curRank ? prev.rank - curRank : 0;
+      animateEl(el, prev, rankDelta);
+    }
+    for (const el of homeRoot.querySelectorAll("[data-home-flow-sector]")) {
+      const key = `sec|${el.dataset.homeFlowSector}`;
+      const prev = prevMap.get(key);
+      const curRank = Number(el.dataset.rank || 0);
+      const rankDelta = prev && curRank && prev.rank !== curRank ? prev.rank - curRank : 0;
+      animateEl(el, prev, rankDelta);
+    }
+  }
+  function commitHomeMinuteUpdate(forceFetch = false) {
+    const prevPositions = active === "home" ? captureHomePositions() : null;
+    if (homeSummaryLatest) {
+      homeSummaryData = homeSummaryLatest;
+      updateHomeRankTracker(homeSummaryData);
+    }
+    const latestFlow = homeFlowStore.activeSnapshot();
+    if (latestFlow) homeFlowDisplayed = latestFlow;
+    if (active === "home") {
+      if (forceFetch) {
+        loadHomeSummary(true).then(() => {
+          if (prevPositions?.size) requestAnimationFrame(() => playHomeFlipAnimations(prevPositions));
+        });
+        homeFlowStore.fetchFlow();
+      } else {
+        renderHome();
+        if (prevPositions?.size) requestAnimationFrame(() => playHomeFlipAnimations(prevPositions));
+      }
+    }
+  }
   async function loadHomeSummary(force = false) {
     if (homeSummaryFetching || !A.getHomeSummary) return;
     homeSummaryFetching = true;
     try {
       const data = await A.getHomeSummary({ force });
       if (data) {
-        homeSummaryData = data;
-        updateHomeRankTracker(data);
-        if (active === "home") renderHome();
+        homeSummaryLatest = data;
+        if (force || !homeSummaryData) {
+          homeSummaryData = data;
+          updateHomeRankTracker(data);
+          if (active === "home") renderHome();
+        }
       }
     } catch {
       // Fallback gracefully if summary unavailable
@@ -200,12 +288,22 @@ export function createWorkspace({ getState, actions: A }) {
     onDateChanged: () => {
       homeBarRankState.clear();
       homeLastBarSnapKey = "";
+      homeFlowDisplayed = null;
     },
     onUpdate: (reason) => {
       if (active !== "home") return;
+      const immediate = reason === "select" || reason === "date" || reason === "scrub" || reason === "replay" || reason === "manual";
+      const latest = homeFlowStore.activeSnapshot();
+      if (!homeFlowDisplayed && latest) {
+        homeFlowDisplayed = latest;
+      } else if (immediate && latest) {
+        homeFlowDisplayed = latest;
+      } else {
+        return;
+      }
       const cardEl = homeRoot.querySelector("#home-sector-flow-card");
       const flowBodyEl = homeRoot.querySelector("#hsf-flow-body");
-      if (cardEl && flowBodyEl && homeFlowStore.activeSnapshot()) {
+      if (cardEl && flowBodyEl && displayedHomeFlowSnapshot()) {
         updateHomeFlowSectionInPlace({ trackDelta: reason !== "select" });
       } else {
         renderHome();
@@ -394,95 +492,11 @@ export function createWorkspace({ getState, actions: A }) {
   }
 
   function buildHomeSectorFlowSvg(sectors, activeSectorKey) {
-    if (!sectors.length) {
-      return '<div class="hsf-empty muted">No sector cash flow bars available yet.</div>';
-    }
-    const W = 1080,
-      H = 326,
-      padL = 56,
-      padR = 16,
-      padT = 18,
-      padB = 124;
-    const plotW = W - padL - padR;
-    const plotH = H - padT - padB;
-    const maxPos = Math.max(0, ...sectors.map((s) => Number(s.netFlowCr) || 0));
-    const minNeg = Math.min(0, ...sectors.map((s) => Number(s.netFlowCr) || 0));
-    const maxAbs = Math.max(maxPos, Math.abs(minNeg), 10);
-    const topVal = Math.max(maxPos, maxAbs * 0.14);
-    const botVal = Math.min(minNeg, -maxAbs * 0.14);
-    const span = topVal - botVal || 1;
-    const zeroY = padT + (topVal / span) * plotH;
-    const toY = (val) => padT + ((topVal - val) / span) * plotH;
-
-    const tickVals = [topVal, topVal * 0.5, 0, botVal * 0.5, botVal];
-    const gridLines = tickVals
-      .map((tv) => {
-        const y = toY(tv);
-        const isZero = Math.abs(tv) < 1e-6;
-        return `
-          <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="${isZero ? "hsf-zero-line" : "hsf-grid-line"}" />
-          <text x="${padL - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" class="hsf-y-tick">${esc(fmtFlowTick(tv))}</text>`;
-      })
-      .join("");
-
-    const axisY = padT + plotH + 8;
-    const colW = plotW / sectors.length;
-    const barW = Math.min(26, Math.max(10, colW * 0.52));
-
-    const bars = sectors
-      .map((sec, idx) => {
-        const net = Number(sec.netFlowCr) || 0;
-        const cx = padL + idx * colW + colW / 2;
-        const bx = cx - barW / 2;
-        const valY = toY(net);
-        let topY = Math.min(zeroY, valY);
-        let barH = Math.abs(valY - zeroY);
-        if (barH < 3) {
-          barH = 3;
-          topY = net >= 0 ? zeroY - barH : zeroY;
-        }
-        const isPos = net >= 0;
-        const isSelected = sec.sector === activeSectorKey;
-        const tr = homeBarRankState.get(sec.sector);
-        const rank = tr?.rank || idx + 1;
-        const delta = tr?.delta || 0;
-        const moveDir = delta > 0 ? "up" : delta < 0 ? "down" : "flat";
-        const deltaY = axisY + 14;
-        const labelY = axisY + 25;
-        const deltaLabel = delta > 0 ? `\u25B2${delta}` : delta < 0 ? `\u25BC${Math.abs(delta)}` : "";
-        return `
-          <g class="hsf-bar-col${isSelected ? " is-selected" : ""}${delta !== 0 ? ` is-step-${homeBarStepParity}` : ""}"
-             role="button"
-             tabindex="0"
-             data-render-key="hsf-bar-${esc(sec.sector)}"
-             data-rank-move="${moveDir}"
-             data-home-flow-sector="${esc(sec.sector)}"
-             data-rank="${rank}"
-             data-delta="${delta}"
-             data-inflow="${Number(sec.inflowCr || 0).toFixed(1)}"
-             data-outflow="${Number(sec.outflowCr || 0).toFixed(1)}"
-             data-net="${net.toFixed(1)}"
-             data-adv="${sec.advancers || 0}"
-             data-dec="${sec.decliners || 0}"
-             data-count="${sec.stockCount || (sec.stocks || []).length}">
-            <rect x="${(padL + idx * colW).toFixed(1)}" y="${padT}" width="${colW.toFixed(1)}" height="${(plotH + padB - 6).toFixed(1)}" fill="transparent" />
-            <rect x="${bx.toFixed(1)}" y="${topY.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="4" ry="4" class="hsf-bar ${isPos ? "pos" : "neg"}${isSelected ? " is-selected" : ""}" />
-            <line x1="${cx.toFixed(1)}" y1="${axisY}" x2="${cx.toFixed(1)}" y2="${axisY + 4}" class="hsf-x-tick" />
-            ${deltaLabel ? `<text x="${cx.toFixed(1)}" y="${deltaY.toFixed(1)}" text-anchor="middle" class="hsf-x-delta ${moveDir}">${esc(deltaLabel)}</text>` : ""}
-            <text x="0" y="0" transform="translate(${(cx + 3).toFixed(1)}, ${labelY.toFixed(1)}) rotate(-90)" text-anchor="end" class="hsf-x-label${isSelected ? " is-selected" : ""}">${esc(sec.sector)}</text>
-          </g>`;
-      })
-      .join("");
-
-    return `
-      <div class="hsf-chart-wrap" data-hsf-chart>
-        <svg class="hsf-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Sector Net Cash Flow Bar Chart">
-          ${gridLines}
-          <line x1="${padL}" y1="${axisY}" x2="${W - padR}" y2="${axisY}" class="hsf-x-axis" />
-          ${bars}
-        </svg>
-        <div class="hsf-tooltip" hidden></div>
-      </div>`;
+    return buildSectorFlowBarSvg(sectors, activeSectorKey, {
+      rankState: homeBarRankState,
+      stepParity: homeBarStepParity,
+      compact: false,
+    });
   }
 
   function buildHomeSectorFlowStocksHtml(
@@ -617,7 +631,7 @@ export function createWorkspace({ getState, actions: A }) {
 
   function buildHomeSectorFlowSection() {
     const fs = homeFlowStore.getState();
-    const snap = homeFlowStore.activeSnapshot();
+    const snap = displayedHomeFlowSnapshot();
     if (!snap || !Array.isArray(snap.sectors)) {
       return `
         <section class="workspace-card home-sector-flow-card" id="home-sector-flow-card" aria-label="Sector Cash Flow">
@@ -1199,6 +1213,13 @@ export function createWorkspace({ getState, actions: A }) {
     }
     if (!homeRoot.dataset.hsfBound) {
       homeRoot.dataset.hsfBound = "1";
+      window.addEventListener("orderbook-minute-tick", () => {
+        commitHomeMinuteUpdate(true);
+      });
+      window.addEventListener("orderbook-force-refresh", () => {
+        homeFlowDisplayed = null;
+        commitHomeMinuteUpdate(true);
+      });
       homeRoot.addEventListener("click", (e) => {
         if (e.target.closest("details.home-conf4-sub > summary [data-home-copy]")) {
           e.preventDefault();

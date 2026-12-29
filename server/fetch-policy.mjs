@@ -38,12 +38,9 @@ export function marketFetchPlan(status, now, state = {}) {
       openRetryCount < 3 &&
       now >= (state.openRetryAt ? state.openRetryAt + 120000 : 0);
     const hasCandleGaps = Boolean(status.candleGaps?.hasGaps);
-    const gapRetryCount =
-      state.gapRetryDate === target.date ? state.gapRetryAttempts || 0 : 0;
     const needsGapBackfill =
       hasCandleGaps &&
-      gapRetryCount < 5 &&
-      now >= (state.gapRetryAt ? state.gapRetryAt + 120000 : 0);
+      now >= (state.gapRetryAt ? state.gapRetryAt + 30000 : 0);
     const liveAndBackfilled =
       status.liveFeed?.connected &&
       status.available > 0 &&

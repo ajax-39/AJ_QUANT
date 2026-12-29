@@ -1,6 +1,7 @@
 import { formatDisplayDate } from "./format.js";
 import { invalidateSectorCaches } from "./universal-table-filter.js";
 import { renderDateCalendarHtml, bindDateCalendar } from "./date-calendar.js";
+import { openStockChartModal } from "./stock-chart-modal.js";
 
 function esc(v) {
   return String(v ?? "")
@@ -77,6 +78,10 @@ export function renderSectorControlsHtml({ idPrefix = "", extraHtml = "", store 
   return `
     <div class="sf-controls" data-sr-controls>
       ${extraHtml}
+      <div class="sr-stock-search-wrap" data-sr-search-wrap>
+        <input type="search" class="sr-stock-search" data-sr-stock-search placeholder="Jump stock on date…" autocomplete="off" aria-label="Search stock on selected date" />
+        <div class="sr-stock-results" data-sr-stock-results hidden></div>
+      </div>
       <span class="sr-date-slot" data-sr-date-slot data-sr-cal-id="${esc(calId)}">${calHtml}</span>
       <span class="sf-mode-pill"${idAttr("mode-pill")} data-sr-mode-pill>
         <span class="sf-mode-dot${m.isLive ? " is-live" : ""}"${idAttr("mode-dot")} data-sr-mode-dot></span>
@@ -106,6 +111,110 @@ export function renderReplayBarHtml({ idPrefix = "", store = null } = {}) {
 /**
  * Create an independent sector-flow + 5-minute replay state store.
  */
+export function fmtFlowTick(v) {
+  const n = Number(v || 0);
+  if (Math.abs(n) < 0.5) return "0";
+  const sign = n > 0 ? "+" : "-";
+  const abs = Math.abs(n);
+  if (abs >= 1000) return `${sign}${(abs / 1000).toFixed(1)}k`;
+  return `${sign}${Math.round(abs)}`;
+}
+
+/**
+ * Render the diverging Sector Net Cash Flow SVG bar chart (shared by Home & Sector tab).
+ */
+export function buildSectorFlowBarSvg(sectors, activeSectorKey, { rankState = null, stepParity = 0, compact = false } = {}) {
+  if (!Array.isArray(sectors) || !sectors.length) {
+    return '<div class="hsf-empty muted">No sector cash flow bars available yet.</div>';
+  }
+  const W = 1080;
+  const H = compact ? 246 : 326;
+  const padL = 56;
+  const padR = 16;
+  const padT = compact ? 14 : 18;
+  const padB = compact ? 104 : 124;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const maxPos = Math.max(0, ...sectors.map((s) => Number(s.netFlowCr) || 0));
+  const minNeg = Math.min(0, ...sectors.map((s) => Number(s.netFlowCr) || 0));
+  const maxAbs = Math.max(maxPos, Math.abs(minNeg), 10);
+  const topVal = Math.max(maxPos, maxAbs * 0.14);
+  const botVal = Math.min(minNeg, -maxAbs * 0.14);
+  const span = topVal - botVal || 1;
+  const zeroY = padT + (topVal / span) * plotH;
+  const toY = (val) => padT + ((topVal - val) / span) * plotH;
+
+  const tickVals = [topVal, topVal * 0.5, 0, botVal * 0.5, botVal];
+  const gridLines = tickVals
+    .map((tv) => {
+      const y = toY(tv);
+      const isZero = Math.abs(tv) < 1e-6;
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="${isZero ? "hsf-zero-line" : "hsf-grid-line"}" />
+        <text x="${padL - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" class="hsf-y-tick">${esc(fmtFlowTick(tv))}</text>`;
+    })
+    .join("");
+
+  const axisY = padT + plotH + 8;
+  const colW = plotW / sectors.length;
+  const barW = Math.min(26, Math.max(10, colW * 0.52));
+
+  const bars = sectors
+    .map((sec, idx) => {
+      const net = Number(sec.netFlowCr) || 0;
+      const cx = padL + idx * colW + colW / 2;
+      const bx = cx - barW / 2;
+      const valY = toY(net);
+      let topY = Math.min(zeroY, valY);
+      let barH = Math.abs(valY - zeroY);
+      if (barH < 3) {
+        barH = 3;
+        topY = net >= 0 ? zeroY - barH : zeroY;
+      }
+      const isPos = net >= 0;
+      const isSelected = sec.sector === activeSectorKey;
+      const tr = rankState?.get?.(sec.sector);
+      const rank = tr?.rank || idx + 1;
+      const delta = tr?.delta || 0;
+      const moveDir = delta > 0 ? "up" : delta < 0 ? "down" : "flat";
+      const deltaY = axisY + 14;
+      const labelY = axisY + 25;
+      const deltaLabel = delta > 0 ? `\u25B2${delta}` : delta < 0 ? `\u25BC${Math.abs(delta)}` : "";
+      return `
+        <g class="hsf-bar-col${isSelected ? " is-selected" : ""}${delta !== 0 ? ` is-step-${stepParity}` : ""}"
+           role="button"
+           tabindex="0"
+           data-render-key="hsf-bar-${esc(sec.sector)}"
+           data-rank-move="${moveDir}"
+           data-home-flow-sector="${esc(sec.sector)}"
+           data-rank="${rank}"
+           data-delta="${delta}"
+           data-inflow="${Number(sec.inflowCr || 0).toFixed(1)}"
+           data-outflow="${Number(sec.outflowCr || 0).toFixed(1)}"
+           data-net="${net.toFixed(1)}"
+           data-adv="${sec.advancers || 0}"
+           data-dec="${sec.decliners || 0}"
+           data-count="${sec.stockCount || (sec.stocks || []).length}">
+          <rect x="${(padL + idx * colW).toFixed(1)}" y="${padT}" width="${colW.toFixed(1)}" height="${(plotH + padB - 6).toFixed(1)}" fill="transparent" />
+          <rect x="${bx.toFixed(1)}" y="${topY.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="4" ry="4" class="hsf-bar ${isPos ? "pos" : "neg"}${isSelected ? " is-selected" : ""}" />
+          <line x1="${cx.toFixed(1)}" y1="${axisY}" x2="${cx.toFixed(1)}" y2="${axisY + 4}" class="hsf-x-tick" />
+          ${deltaLabel ? `<text x="${cx.toFixed(1)}" y="${deltaY.toFixed(1)}" text-anchor="middle" class="hsf-x-delta ${moveDir}">${esc(deltaLabel)}</text>` : ""}
+          <text x="0" y="0" transform="translate(${(cx + 3).toFixed(1)}, ${labelY.toFixed(1)}) rotate(-90)" text-anchor="end" class="hsf-x-label${isSelected ? " is-selected" : ""}">${esc(sec.sector)}</text>
+        </g>`;
+    })
+    .join("");
+
+  return `
+    <div class="hsf-chart-wrap" data-hsf-chart>
+      <svg class="hsf-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Sector Net Cash Flow Bar Chart">
+        ${gridLines}
+        <line x1="${padL}" y1="${axisY}" x2="${W - padR}" y2="${axisY}" class="hsf-x-axis" />
+        ${bars}
+      </svg>
+      <div class="hsf-tooltip" hidden></div>
+    </div>`;
+}
+
 export function createSectorFlowStore({
   isActive = () => true,
   onUpdate = () => {},
@@ -373,11 +482,76 @@ export function createSectorFlowStore({
     });
 
     rootEl.addEventListener("input", (e) => {
+      const searchInput = e.target.closest("[data-sr-stock-search]");
+      if (searchInput) {
+        const wrap = searchInput.closest("[data-sr-search-wrap]");
+        const resultsEl = wrap?.querySelector("[data-sr-stock-results]");
+        if (!resultsEl) return;
+        const q = searchInput.value.trim().toLowerCase();
+        if (!q) {
+          resultsEl.hidden = true;
+          resultsEl.innerHTML = "";
+          return;
+        }
+        const snap = activeSnapshot();
+        const bySym = new Map();
+        for (const sec of snap?.sectors || []) {
+          for (const st of sec.stocks || []) {
+            if (st?.symbol && !bySym.has(st.symbol)) {
+              bySym.set(st.symbol, { symbol: st.symbol, sector: sec.sector || st.sector || "", changePct: st.changePct ?? st.change ?? 0 });
+            }
+          }
+        }
+        for (const st of [...(snap?.topInflowStocks || []), ...(snap?.topOutflowStocks || [])]) {
+          if (st?.symbol && !bySym.has(st.symbol)) {
+            bySym.set(st.symbol, { symbol: st.symbol, sector: st.sector || "", changePct: st.changePct ?? st.change ?? 0 });
+          }
+        }
+        const matches = [...bySym.values()]
+          .filter((s) => s.symbol.toLowerCase().includes(q) || s.sector.toLowerCase().includes(q))
+          .sort((a, b) => {
+            const as = a.symbol.toLowerCase(), bs = b.symbol.toLowerCase();
+            const ae = as === q ? 2 : as.startsWith(q) ? 1 : 0;
+            const be = bs === q ? 2 : bs.startsWith(q) ? 1 : 0;
+            return be - ae || as.localeCompare(bs);
+          })
+          .slice(0, 10);
+        if (!matches.length) {
+          resultsEl.innerHTML = '<div class="sr-stock-empty">No stocks found</div>';
+        } else {
+          resultsEl.innerHTML = matches
+            .map((m, i) => {
+              const chg = Number(m.changePct || 0);
+              const cls = chg >= 0 ? "is-pos" : "is-neg";
+              return `<button type="button" class="sr-stock-item${i === 0 ? " is-active" : ""}" data-sr-pick="${esc(m.symbol)}" data-sr-pick-sec="${esc(m.sector)}"><b>${esc(m.symbol)}</b><span>${esc(m.sector)}</span><em class="${cls}">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</em></button>`;
+            })
+            .join("");
+        }
+        resultsEl.hidden = false;
+        return;
+      }
       const slider = e.target.closest("[data-sr-slider]");
       if (slider) {
         stopPlayback({ notify: false });
         state.replayIdx = Number(slider.value);
         onUpdate("scrub");
+      }
+    });
+
+    rootEl.addEventListener("keydown", (e) => {
+      const searchInput = e.target.closest("[data-sr-stock-search]");
+      if (!searchInput) return;
+      const wrap = searchInput.closest("[data-sr-search-wrap]");
+      const resultsEl = wrap?.querySelector("[data-sr-stock-results]");
+      if (!resultsEl || resultsEl.hidden) return;
+      if (e.key === "Escape") {
+        resultsEl.hidden = true;
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const first = resultsEl.querySelector("[data-sr-pick]");
+        first?.click();
       }
     });
 
@@ -388,6 +562,26 @@ export function createSectorFlowStore({
     });
 
     rootEl.addEventListener("click", (e) => {
+      const pick = e.target.closest("[data-sr-pick]");
+      if (pick) {
+        const sym = pick.dataset.srPick;
+        const sec = pick.dataset.srPickSec || "";
+        const wrap = pick.closest("[data-sr-search-wrap]");
+        const input = wrap?.querySelector("[data-sr-stock-search]");
+        const resultsEl = wrap?.querySelector("[data-sr-stock-results]");
+        if (resultsEl) resultsEl.hidden = true;
+        if (input) input.value = "";
+        const d = activeSnapshot();
+        const activeDate = state.selectedDate || d?.sessionDate || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+        if (sym) {
+          openStockChartModal({
+            date: activeDate,
+            queue: [{ sym, sector: sec }],
+            index: 0,
+          });
+        }
+        return;
+      }
       if (e.target.closest("[data-sr-play]")) {
         togglePlayback();
       } else if (e.target.closest("[data-sr-prev]")) {

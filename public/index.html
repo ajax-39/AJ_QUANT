@@ -207,18 +207,43 @@
     </header>
     <section class="session-bar" aria-label="Data source and session">
       <div class="session-source">
-        <span class="sample-badge imported" id="source-badge"
+        <div class="global-search-wrap" id="global-search-wrap">
+          <svg class="global-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+          <input
+            id="global-stock-search"
+            type="search"
+            placeholder="Search stock… (Ctrl K)"
+            autocomplete="off"
+            aria-label="Search stocks universally"
+            aria-expanded="false"
+            aria-controls="global-search-results"
+          />
+          <div class="global-search-results" id="global-search-results" role="listbox" hidden></div>
+        </div>
+        <span class="sample-badge imported" id="source-badge" hidden
           >YAHOO FINANCE</span
-        ><span id="session-date"></span><span class="session-divider"></span
-        ><span class="session-time" id="session-time"></span
-        ><span class="muted session-market" id="session-market"
-          >Latest available NSE session</span
         >
+        <div class="session-clock-pill" aria-label="Session date and time">
+          <span id="session-date"></span><span class="session-divider"></span
+          ><span class="session-time" id="session-time"></span
+          ><span class="muted session-market" id="session-market"
+            >Latest available NSE session</span
+          >
+        </div>
       </div>
       <div class="yahoo-controls" id="yahoo-controls">
-        <span id="yahoo-updated"></span
-        ><button class="button small subtle" id="refresh-yahoo">
-          Refresh data
+        <span class="yahoo-updated-label" id="yahoo-updated"></span
+        ><button
+          class="refresh-ring-btn"
+          id="refresh-yahoo"
+          title="Next auto-refresh countdown — click to refresh immediately"
+          aria-label="Refresh latest data (60s auto-refresh countdown)"
+        >
+          <svg class="refresh-ring-svg" viewBox="0 0 28 28" aria-hidden="true">
+            <circle class="refresh-ring-track" cx="14" cy="14" r="11" />
+            <circle class="refresh-ring-progress" id="refresh-ring-progress" cx="14" cy="14" r="11" />
+          </svg>
+          <span class="refresh-ring-text" id="refresh-ring-text">60</span>
         </button>
         <details class="data-status-panel" id="data-status-panel">
           <summary>

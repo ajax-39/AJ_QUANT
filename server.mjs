@@ -11,7 +11,7 @@ import { acceptsGzip } from "./server/http-response.mjs";
 import { sendJson } from "./server/http-response.mjs";
 import http from "node:http";
 import { createReadStream } from "node:fs";
-import { stat, readFile } from "node:fs/promises";
+import { stat, readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MarketService } from "./server/market-service.mjs";
@@ -147,6 +147,63 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (await utilityApi(req, res, url)) return;
+  if (url.pathname === "/api/bookmarks") {
+    const bmFile = path.join(root, "..", "data", "bookmarks.json");
+    const readBookmarks = async () => {
+      try {
+        const raw = await readFile(bmFile, "utf8");
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+      } catch {
+        return {};
+      }
+    };
+    const writeBookmarks = async (map) => {
+      await mkdir(path.dirname(bmFile), { recursive: true });
+      await writeFile(bmFile + ".tmp", JSON.stringify(map, null, 2));
+      await rename(bmFile + ".tmp", bmFile);
+    };
+    try {
+      if (req.method === "GET") {
+        await sendJson(req, res, { bookmarks: await readBookmarks() });
+        return;
+      }
+      if (req.method === "PUT") {
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        const map = await readBookmarks();
+        if (body.merge && typeof body.merge === "object") {
+          for (const [k, v] of Object.entries(body.merge)) {
+            if (v && v.symbol && v.date && (!map[k] || (v.savedAt || 0) > (map[k].savedAt || 0))) {
+              map[k] = v;
+            }
+          }
+        } else if (body.entry && body.entry.key) {
+          map[body.entry.key] = body.entry;
+        }
+        await writeBookmarks(map);
+        await sendJson(req, res, { ok: true, bookmarks: map });
+        return;
+      }
+      if (req.method === "DELETE") {
+        const key = url.searchParams.get("key") || "";
+        const map = await readBookmarks();
+        if (key && map[key]) {
+          delete map[key];
+          await writeBookmarks(map);
+        }
+        await sendJson(req, res, { ok: true, bookmarks: map });
+        return;
+      }
+      res.writeHead(405, { Allow: "GET, PUT, DELETE" });
+      res.end();
+    } catch (error) {
+      res.writeHead(500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: error.message }));
+    }
+    return;
+  }
   if (
     (url.pathname === "/api/yahoo/refresh" ||
       url.pathname === "/api/market/refresh") &&

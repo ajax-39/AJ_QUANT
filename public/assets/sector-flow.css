@@ -1,7 +1,6 @@
 /* Sector Money Flow — Dark Mode, High-Contrast White Typography, Balanced Upper Strip + Single-Screen Flow */
 body[data-view="sector"] .market-overview,
 body[data-view="sector"] .workspace-toolbar,
-body[data-view="sector"] .session-bar,
 body[data-view="sector"] .workspace-footer {
   display: none !important;
 }
@@ -37,11 +36,11 @@ body[data-view="sector"] #workspace {
   color: #ffffff;
 }
 
-/* Upper 2-Column Strip: 2x2 KPI Corner (Left) + Top 5 Sectors Card (Right) */
+/* Upper 2-Column Strip: Compact 2x2 KPI Corner (Left) + Sector Cash Flow Bar Chart (Right) */
 .sf-top-grid {
   display: grid;
-  grid-template-columns: minmax(340px, 43%) minmax(0, 1fr);
-  gap: 10px;
+  grid-template-columns: minmax(270px, 31%) minmax(0, 1fr);
+  gap: 8px;
   align-items: stretch;
 }
 
@@ -54,7 +53,7 @@ body[data-view="sector"] #workspace {
 .sf-kpis {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
 }
 
 @media (max-width: 560px) {
@@ -66,23 +65,40 @@ body[data-view="sector"] #workspace {
 .sf-card {
   background: var(--panel, #0c1119);
   border: 1px solid var(--line, #1c2633);
-  border-radius: 11px;
-  padding: 9px 12px;
+  border-radius: 10px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  gap: 4px;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 82px;
+  transition: background 0.25s ease, border-color 0.25s ease;
+}
+
+.sf-card.is-card-green {
+  background: linear-gradient(135deg, rgba(0, 223, 152, 0.22) 0%, rgba(0, 168, 114, 0.08) 100%);
+  border-color: rgba(0, 223, 152, 0.48);
+}
+
+.sf-card.is-card-red {
+  background: linear-gradient(135deg, rgba(255, 69, 106, 0.22) 0%, rgba(200, 35, 70, 0.08) 100%);
+  border-color: rgba(255, 69, 106, 0.48);
+}
+
+.sf-card.is-card-neutral {
+  background: linear-gradient(135deg, rgba(107, 158, 255, 0.16) 0%, rgba(56, 88, 152, 0.07) 100%);
+  border-color: rgba(107, 158, 255, 0.38);
 }
 
 .sf-card-label {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 10px;
-  font-weight: 700;
+  font-size: 11px;
+  font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #ffffff;
+  color: rgba(255, 255, 255, 0.92);
 }
 
 .sf-card-row {
@@ -95,11 +111,11 @@ body[data-view="sector"] #workspace {
 
 .sf-card-value {
   font-family: var(--mono, "JetBrains Mono", monospace);
-  font-size: 19px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: clamp(20px, 1.85vw, 27px);
+  font-weight: 800;
+  letter-spacing: -0.025em;
   color: #ffffff;
-  line-height: 1.15;
+  line-height: 1.05;
 }
 
 .sf-card-value.is-green {
@@ -110,10 +126,16 @@ body[data-view="sector"] #workspace {
   color: var(--red, #ff456a);
 }
 
-.sf-card-sub {
-  font-size: 10.5px;
+.sf-card.is-card-green .sf-card-value,
+.sf-card.is-card-red .sf-card-value,
+.sf-card.is-card-neutral .sf-card-value {
   color: #ffffff;
-  opacity: 0.92;
+}
+
+.sf-card-sub {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.88);
   display: flex;
   align-items: center;
   gap: 5px;
@@ -161,6 +183,18 @@ body[data-view="sector"] #workspace {
   background: var(--red, #ff456a);
   height: 100%;
   transition: width 0.3s ease;
+}
+
+.sf-bar-card {
+  background: var(--panel, #0c1119);
+  border: 1px solid var(--line, #1c2633);
+  border-radius: 10px;
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  overflow: hidden;
 }
 
 /* Top 5 Sectors Real-Time + Replay Card */
@@ -1057,4 +1091,209 @@ body[data-view="sector"] #workspace {
 [data-theme="light"] .tv-rules-tbl td.t.is-fail {
   color: #be123c;
   background: rgba(244, 63, 94, 0.16);
+}
+
+/* 5m Net Flow Progression Popup Modal */
+.sf-graph-dialog {
+  width: min(1140px, 95vw);
+  max-width: 95vw;
+  max-height: 90dvh;
+  margin: auto;
+  padding: 16px 18px;
+  border: 1px solid var(--line, #1f2a38);
+  border-radius: 12px;
+  background: var(--panel, #0c1119);
+  color: var(--text, #eef3f8);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+  display: grid;
+  gap: 12px;
+}
+.sf-graph-dialog::backdrop {
+  background: rgba(4, 7, 12, 0.72);
+  backdrop-filter: blur(4px);
+}
+.sf-gd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sf-gd-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.sf-gd-title strong {
+  font-size: 16px;
+}
+.sf-gd-date {
+  font-size: 12px;
+  color: var(--muted, #94a3b8);
+  font-family: var(--mono, monospace);
+}
+.sf-gd-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sf-gd-sector-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted, #94a3b8);
+}
+.sf-gd-sector-label select {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--line, #1f2a38);
+  border-radius: 6px;
+  background: var(--panel-2, #111824);
+  color: var(--text, #eef3f8);
+  font-size: 12px;
+}
+.sf-gd-close {
+  background: none;
+  border: 1px solid var(--line, #1f2a38);
+  color: var(--muted, #94a3b8);
+  border-radius: 6px;
+  width: 28px;
+  height: 28px;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+.sf-gd-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.sf-ng-stat {
+  padding: 8px 10px;
+  border: 1px solid var(--line, #1f2a38);
+  border-radius: 8px;
+  background: var(--panel-2, #111824);
+  display: grid;
+  gap: 3px;
+}
+.sf-ng-stat span {
+  font-size: 10.5px;
+  color: var(--muted, #94a3b8);
+}
+.sf-ng-stat b {
+  font: 700 14px var(--mono, monospace);
+}
+.sf-ng-stat .is-pos,
+.sf-ng-tooltip .is-pos {
+  color: var(--green, #00df98);
+}
+.sf-ng-stat .is-neg,
+.sf-ng-tooltip .is-neg {
+  color: var(--red, #ff456a);
+}
+.sf-gd-body {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+  min-height: 360px;
+}
+.sf-gd-body.has-nifty {
+  grid-template-columns: minmax(0, 1.35fr) minmax(260px, 1fr);
+}
+.sf-gd-chart-wrap {
+  position: relative;
+  border: 1px solid var(--line, #1f2a38);
+  border-radius: 10px;
+  background: rgba(8, 12, 18, 0.85);
+  padding: 10px 10px 8px;
+  display: grid;
+  gap: 8px;
+}
+.sf-ng-svg {
+  width: 100%;
+  height: 320px;
+  display: block;
+}
+.sf-ng-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 11px;
+  color: var(--muted, #94a3b8);
+  padding: 0 6px;
+}
+.sf-ng-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.sf-ng-legend i {
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.sf-ng-tooltip {
+  position: absolute;
+  z-index: 30;
+  pointer-events: none;
+  min-width: 175px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(10, 14, 22, 0.96);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  font-size: 11.5px;
+  display: grid;
+  gap: 3px;
+}
+.sf-ng-tooltip[hidden] {
+  display: none;
+}
+.sf-gd-nifty {
+  border: 1px solid var(--line, #1f2a38);
+  border-radius: 10px;
+  background: rgba(8, 12, 18, 0.85);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sf-gd-nifty-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+.sf-gd-nifty-tip {
+  font: 500 11px var(--mono, monospace);
+  color: var(--muted, #94a3b8);
+}
+.sf-gd-nifty-canvas {
+  flex: 1;
+  min-height: 310px;
+}
+@media (max-width: 820px) {
+  .sf-gd-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sf-gd-body.has-nifty {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Smooth 1-minute sector bar & KPI update animations */
+.sf-card,
+.sf-bar-col {
+  transition: transform 0.85s cubic-bezier(0.22, 1, 0.36, 1), filter 0.4s ease;
+}
+.sf-card.is-just-updated {
+  animation: obValueFlash 2.4s ease-out both;
+}
+.sf-bar-col.is-just-moved-up .hsf-bar {
+  filter: drop-shadow(0 0 8px rgba(0, 223, 152, 0.75));
+}
+.sf-bar-col.is-just-moved-down .hsf-bar {
+  filter: drop-shadow(0 0 8px rgba(255, 69, 106, 0.75));
 }
