@@ -40,7 +40,7 @@ export function marketFetchPlan(status, now, state = {}) {
     const hasCandleGaps = Boolean(status.candleGaps?.hasGaps);
     const needsGapBackfill =
       hasCandleGaps &&
-      now >= (state.gapRetryAt ? state.gapRetryAt + 30000 : 0);
+      now >= (state.gapRetryAt ? state.gapRetryAt + 5000 : 0);
     const liveAndBackfilled =
       status.liveFeed?.connected &&
       status.available > 0 &&

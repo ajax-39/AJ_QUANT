@@ -66,12 +66,14 @@ body[data-view="sector"] #workspace {
   background: var(--panel, #0c1119);
   border: 1px solid var(--line, #1c2633);
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 6px;
-  min-height: 82px;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  min-height: 92px;
   transition: background 0.25s ease, border-color 0.25s ease;
 }
 
@@ -93,6 +95,7 @@ body[data-view="sector"] #workspace {
 .sf-card-label {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   font-size: 11px;
   font-weight: 800;
@@ -104,7 +107,7 @@ body[data-view="sector"] #workspace {
 .sf-card-row {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
+  justify-content: center;
   gap: 8px;
   flex-wrap: wrap;
 }

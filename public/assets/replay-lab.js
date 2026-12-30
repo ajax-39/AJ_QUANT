@@ -1076,8 +1076,11 @@ function getDayTopOb(r, fOrMode = activeFilters()) {
       ? (match.cleared1Pct ? 1 : 0) + (match.within1PctCandle ? 1 : 0) + (match.emaTouch ? 1 : 0)
       : null;
     return {
-      ts: match?.ts ?? null,
-      timeIst: match?.timeIst ?? null,
+      ts: match?.confirmTs ?? match?.ts ?? null,
+      timeIst: match?.confirmTimeIst ?? match?.timeIst ?? null,
+      alertTs: match?.alertTs ?? null,
+      alertTimeIst: match?.alertTimeIst ?? null,
+      confirmStatus: match?.confirmStatus ?? (match?.ts != null ? "confirmed" : null),
       nextPct: match?.nextLevelDistPct ?? null,
       nextLabel: match?.nextLevelLabel ?? null,
       score,
@@ -1122,6 +1125,9 @@ function applyUniversalFilters(rows, sortMode, defaultSideOrder = 1, f = activeF
   if (f.ema) {
     const want = f.emaAlign === "yes";
     list = list.filter((r) => r.dailyEmaAligned === want);
+  }
+  if (f.multiLevel) {
+    list = list.filter((r) => Array.isArray(r.smcObHits) && r.smcObHits.some((h) => h.isAPlus));
   }
   if (f.sector && f.sector !== "all") {
     list = list.filter((r) => (r.sector || sectorOf(r.symbol) || "") === f.sector);
@@ -1206,6 +1212,7 @@ function renderUniversalFilterMenuHtml({ sectors = [], f = activeFilters() }) {
     (isSmc && f.obEmaTouch ? 1 : 0) +
     (f.orb ? 1 : 0) +
     (f.ema ? 1 : 0) +
+    (f.multiLevel ? 1 : 0) +
     (f.sector !== "all" ? 1 : 0);
   return `
     <details class="rl-ind-menu rl-filter-menu" ${state.filterMenuOpen ? "open" : ""}>
@@ -1218,6 +1225,10 @@ function renderUniversalFilterMenuHtml({ sectors = [], f = activeFilters() }) {
         <label class="rl-ind-row" title="PDHL Breakout (≤ 1:00 PM IST)">
           <input type="checkbox" data-uf-key="pdhl" ${f.pdhl ? "checked" : ""} />
           <span>PDHL</span>
+        </label>
+        <label class="rl-ind-row" title="Multi-Level Breakout: OB yellow candle touched PDHL + formed 30M/1H levels (A+)">
+          <input type="checkbox" data-uf-key="multiLevel" ${f.multiLevel ? "checked" : ""} />
+          <span>Multi-Level Breakout (A+)</span>
         </label>
         <div class="rl-ind-group">
           <label class="rl-ind-row" title="Order Block Confirmed (≤ 1:00 PM IST)">
@@ -1356,7 +1367,7 @@ function renderDayTopView() {
   const showOb = !isSimp || (f.ob && !all3) || sortMode === "ob";
   const showOrb = !isSimp || (f.orb && !all3) || sortMode === "orb";
   const showAll4 = !isSimp || all3 || sortMode === "all4";
-  const visibleTimeCols = [showArrival, showExit, showPdhl, showOb, showOrb, showAll4].filter(Boolean).length;
+  const visibleTimeCols = [showArrival, showExit, showPdhl, showOb, showOb, showOrb, showAll4].filter(Boolean).length;
 
   const allSectors = [...new Set(Object.values(state.sectorBySymbol || {}).filter(Boolean))].sort();
 
@@ -1371,6 +1382,7 @@ function renderDayTopView() {
       firstTs: (r) => r.firstTs,
       firstExitTs: (r) => r.firstExitTs,
       pdhlBreakoutTs: (r) => r.pdhlBreakoutTs,
+      alertObTs: (r) => getDayTopOb(r, f).alertTs,
       obTs: (r) => getDayTopOb(r, f).ts,
       obScore: (r) => getDayTopOb(r, f).score,
       orbBreakoutTs: (r) => r.orbBreakoutTs,
@@ -1393,7 +1405,8 @@ function renderDayTopView() {
                 ${showArrival ? rlTh(tblId, "1st Arrival", "firstTs") : ""}
                 ${showExit ? rlTh(tblId, "1st Exit", "firstExitTs") : ""}
                 ${showPdhl ? rlTh(tblId, "PDHL Breakout", "pdhlBreakoutTs") : ""}
-                ${showOb ? rlTh(tblId, "1st OB", "obTs") : ""}
+                ${showOb ? rlTh(tblId, "Alert OB", "alertObTs") : ""}
+                ${showOb ? rlTh(tblId, "Confirm OB", "obTs") : ""}
                 ${showOrb ? rlTh(tblId, "30M/1H ORB", "orbBreakoutTs") : ""}
                 ${showAll4 ? rlTh(tblId, "All 4 Time", "all4Ts") : ""}
                 <th>Symbol</th>
@@ -1426,9 +1439,16 @@ function renderDayTopView() {
                               ? ` · Next ${obInfo.nextLabel} ${obInfo.nextPct}% away`
                               : " · Open sky (≥1%)"
                             : "";
-                        const obCell = obInfo.timeIst
-                          ? `<span title="${obMode === "smc" ? `First ${obTfLabel}M ${isBull ? "bullish" : "bearish"} SMC OB${f.obClearance ? " (≥1% room)" : ""} confirmed${clearanceNote}` : `First ${isBull ? "bullish" : "bearish"} Engine OB confirmed`}"><b>${obInfo.timeIst}</b></span>`
-                          : `<span class="rl-muted" title="No ${isBull ? "bullish" : "bearish"} ${obMode === "smc" ? `${obTfLabel}M SMC OB${f.obClearance ? " with ≥1% room" : ""}` : "Engine OB"} confirmed">—</span>`;
+                        const alertObCell = obMode === "smc" && obInfo.alertTimeIst
+                          ? `<span title="Pre-close Alert OB (1m before ${obTfLabel}M close)"><b>${obInfo.alertTimeIst}</b></span>`
+                          : `<span class="rl-muted">—</span>`;
+                        const obCell = obInfo.confirmStatus === "failed"
+                          ? `<span class="rl-neg" title="Alert OB failed at ${obTfLabel}M close">Failed</span>`
+                          : obInfo.confirmStatus === "pending"
+                            ? `<span class="rl-muted" title="${obTfLabel}M candle still forming">Pending</span>`
+                            : obInfo.timeIst
+                              ? `<span title="${obMode === "smc" ? `First ${obTfLabel}M ${isBull ? "bullish" : "bearish"} SMC OB${f.obClearance ? " (≥1% room)" : ""} confirmed${clearanceNote}` : `First ${isBull ? "bullish" : "bearish"} Engine OB confirmed`}"><b>${obInfo.timeIst}</b></span>`
+                              : `<span class="rl-muted" title="No ${isBull ? "bullish" : "bearish"} ${obMode === "smc" ? `${obTfLabel}M SMC OB${f.obClearance ? " with ≥1% room" : ""}` : "Engine OB"} confirmed">—</span>`;
                         const orbCell = r.orbBreakoutTimeIst
                           ? `<span title="5m close beyond 1st 30M or 1H ORB ≤ 1:00 PM"><b>${r.orbBreakoutTimeIst}</b></span>`
                           : `<span class="rl-muted">—</span>`;
@@ -1445,7 +1465,7 @@ function renderDayTopView() {
                     ${showArrival ? `<td><b>${r.firstTimeIst}</b></td>` : ""}
                     ${showExit ? `<td>${r.firstExitTimeIst ? `<b>${r.firstExitTimeIst}</b>` : '<span class="rl-muted">EOD</span>'}</td>` : ""}
                     ${showPdhl ? `<td>${pdhlCell}</td>` : ""}
-                    ${showOb ? `<td>${obCell}</td>` : ""}
+                    ${showOb ? `<td>${alertObCell}</td><td>${obCell}</td>` : ""}
                     ${showOrb ? `<td>${orbCell}</td>` : ""}
                     ${showAll4 ? `<td>${all4Cell}</td>` : ""}
                     <td><button class="rl-sym-link" data-sym="${r.symbol}" data-all4-ts="${all4Info.ts ?? ""}" data-side="${r.side}">${r.symbol}</button></td>
@@ -1543,6 +1563,7 @@ function renderGainersLosersView() {
       changePct: (r) => r.changePct,
       maxMovePct: (r) => r.maxMovePct,
       pdhlBreakoutTs: (r) => r.pdhlBreakoutTs,
+      alertObTs: (r) => getDayTopOb(r, f).alertTs,
       obTs: (r) => getDayTopOb(r, f).ts,
       obScore: (r) => getDayTopOb(r, f).score,
       orbBreakoutTs: (r) => r.orbBreakoutTs,
@@ -2436,7 +2457,7 @@ function bindEvents(root) {
       if (preset === "all4") {
         state[targetKey] = { ...state[targetKey], pdhl: true, pdhlPending: false, ob: true, orb: true, ema: true, emaAlign: "yes" };
       } else {
-        state[targetKey] = { ...state[targetKey], pdhl: false, pdhlPending: false, ob: false, smcObTf: 10, obClearance: false, obMax1Pct: false, obEmaTouch: false, orb: false, ema: false, sector: "all", search: "" };
+        state[targetKey] = { ...state[targetKey], pdhl: false, pdhlPending: false, ob: false, smcObTf: 10, obClearance: false, obMax1Pct: false, obEmaTouch: false, multiLevel: false, orb: false, ema: false, sector: "all", search: "" };
         setChartPrefs({ obClearance: false, obMax1Pct: false, obEmaTouch: false });
       }
       state.filterMenuOpen = true;

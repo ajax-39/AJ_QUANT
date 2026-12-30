@@ -1195,19 +1195,28 @@ export class SnapshotAnalyzer {
         pdl: lvl?.pdl ?? null,
         pdc: lvl?.pdc ?? null,
         side: "both",
+        includeAlerts: true,
       });
       const bullHits = hits.filter((h) => h.side === "BULL");
       const bearHits = hits.filter((h) => h.side === "BEAR");
-      const firstBull = bullHits[0] || null;
-      const clearedBull = bullHits.find((h) => h.cleared1Pct) || null;
-      const firstBear = bearHits[0] || null;
-      const clearedBear = bearHits.find((h) => h.cleared1Pct) || null;
+      const confirmedBullHits = bullHits.filter((h) => h.confirmStatus === "confirmed");
+      const confirmedBearHits = bearHits.filter((h) => h.confirmStatus === "confirmed");
+      const firstBull = confirmedBullHits[0] || null;
+      const clearedBull = confirmedBullHits.find((h) => h.cleared1Pct) || null;
+      const firstBear = confirmedBearHits[0] || null;
+      const clearedBear = confirmedBearHits.find((h) => h.cleared1Pct) || null;
       const toSummaryHit = (h) => ({
-        ts: h.closeTime,
-        timeIst: formatIstAmPm(h.closeTime),
+        ts: h.confirmTime ?? null,
+        timeIst: h.confirmTime != null ? formatIstAmPm(h.confirmTime) : null,
+        alertTs: h.alertCloseTime ?? null,
+        alertTimeIst: h.alertCloseTime != null ? formatIstAmPm(h.alertCloseTime) : null,
+        confirmTs: h.confirmTime ?? null,
+        confirmTimeIst: h.confirmTime != null ? formatIstAmPm(h.confirmTime) : null,
+        confirmStatus: h.confirmStatus || "confirmed",
         cleared1Pct: !!h.cleared1Pct,
         within1PctCandle: !!h.within1PctCandle,
         emaTouch: !!h.emaTouch,
+        isAPlus: !!h.isAPlus,
         candlePct: h.candlePct ?? null,
         nextLevelDistPct: h.nextLevelDistPct ?? null,
         nextLevelLabel: h.nextLevelLabel ?? null,

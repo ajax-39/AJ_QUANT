@@ -116,7 +116,39 @@ export class MarketHub extends EventEmitter {
   }
 
   async requestRefresh({ force = false } = {}) {
-    if (force) return this.market.refresh();
+    if (force) {
+      const st = this.market.status?.();
+      if (
+        this.market.providerId === "upstox" &&
+        st?.liveFeed?.connected &&
+        st?.marketHours &&
+        st?.available > 0 &&
+        st?.sessionDate &&
+        st.sessionDate === st.fetchPolicy?.targetDate
+      ) {
+        const now = this.market.now?.() || Date.now();
+        const expectedMin = Math.floor(now / 60000) * 60000;
+        const gapSet = new Set(st.candleGaps?.symbols || []);
+        const missingOrStale = new Set();
+        for (const [symbol] of this.market.universe || []) {
+          const cached = this.market.stocks?.get(symbol);
+          const lastTime = cached?.bars?.at(-1)?.time || 0;
+          if (
+            !cached ||
+            cached.sessionDate !== st.sessionDate ||
+            cached.liveSeeded ||
+            gapSet.has(symbol) ||
+            (lastTime > 0 && expectedMin - lastTime >= 120000)
+          ) {
+            missingOrStale.add(symbol);
+          }
+        }
+        if (missingOrStale.size > 0 && missingOrStale.size < (this.market.universe?.length || 0)) {
+          return this.market.refresh({ symbols: missingOrStale });
+        }
+      }
+      return this.market.refresh();
+    }
     return this.market.ensureFresh();
   }
 

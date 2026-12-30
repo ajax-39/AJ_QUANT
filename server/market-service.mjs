@@ -77,18 +77,19 @@ export class MarketService{
     const historyGroups=new Map();
     await this.ready;const oldMembers=this.universe.map(d=>d.join('|')).join(';');if(this.universeService){await this.universeService.refresh();this.universe=this.universeService.manifest.stocks;const allowed=new Map(this.universe.map(d=>[d[0],d]));for(const [symbol,stock]of this.stocks){if(!allowed.has(symbol)){this.stocks.delete(symbol);this.contentKeys.delete(symbol);this.daily.delete(symbol);}else{const d=allowed.get(symbol);this.stocks.set(symbol,{...stock,name:d[1],sector:d[2]});}}}if(oldMembers!==this.universe.map(d=>d.join('|')).join(';'))this.revision++;let cursor=0;
     const prioritized=this.universe.filter(([symbol])=>!symbols||symbols.has(symbol)||!this.stocks.has(symbol)).sort((a,b)=>{const first=['SBIN','IREDA','RELIANCE','HDFCBANK','INFY','TCS','AXISBANK','FORTIS','TITAN','PAYTM'];const ai=first.indexOf(a[0]),bi=first.indexOf(b[0]);return(ai<0?999:ai)-(bi<0?999:bi);});
+    const stepPaceMs=this.providerId==='upstox'?Math.max(this.paceMs,260):this.paceMs;
     this.scanTotal=prioritized.length;const worker=async()=>{while(cursor<prioritized.length&&this.now()>=this.cooldownUntil){const definition=prioritized[cursor++],symbol=definition[0],cached=this.stocks.get(symbol);try{
       if(!symbols&&cached&&!cached.liveSeeded&&(cached.adapterVersion??cached.normalizationVersion)===(this.provider.cacheVersion||1)&&this.now()-cached.fetchedAt<50000){this.completed++;continue;}
-      const result=await this.provider.stock(definition,{daily:this.daily.get(symbol),now:this.now()});
+      const result=await this.provider.stock(definition,{daily:this.daily.get(symbol),cached,now:this.now()});
       for(const historic of result.history||[]){validateProviderStock(historic,definition);if(!historyGroups.has(historic.sessionDate))historyGroups.set(historic.sessionDate,[]);historyGroups.get(historic.sessionDate).push(historic);}
       if(result.daily)this.daily.set(symbol,result.daily);if(result.warning)this.failures.set(symbol,result.warning);
       const mergedBars=cached&&cached.sessionDate===result.stock.sessionDate?mergeCandleBars(cached.bars,result.stock.bars):result.stock.bars;
       const mergedResult={...result.stock,bars:mergedBars,lastCandleAt:mergedBars.at(-1)?.time??result.stock.lastCandleAt};
       const stock={...validateProviderStock(mergedResult,definition),source:this.providerId,adapterVersion:this.provider.cacheVersion||1,name:definition[1],sector:definition[2],fetchedAt:this.now()};this.stocks.set(symbol,stock);const contentKey=marketContentKey(stock);if(this.contentKeys.get(symbol)!==contentKey){this.contentKeys.set(symbol,contentKey);this.revision++;}
-    }catch(error){this.failures.set(symbol,error.message||'Provider data unavailable');if(error.status===429)this.cooldownUntil=this.now()+120000;}
-      this.completed++;if(this.completed%25===0)this._saveCache();if(this.paceMs)await new Promise(resolve=>setTimeout(resolve,this.paceMs));
+    }catch(error){this.failures.set(symbol,error.message||'Provider data unavailable');if(error.status===429)this.cooldownUntil=this.now()+(this.providerId==='upstox'?45000:120000);}
+      this.completed++;if(this.completed%25===0)this._saveCache();if(stepPaceMs)await new Promise(resolve=>setTimeout(resolve,stepPaceMs));
     }};
-    await Promise.all([worker(),worker()]);
+    await Promise.all(this.providerId==='upstox'?[worker()]:[worker(),worker()]);
     if(this.historical&&historyGroups.size)try{await this.historical.save(historyGroups,this.universe);}catch{this.cacheWarning='Historical candles could not be saved. The current board remains available.';}
     if(this.cooldownUntil>this.now())for(const definition of prioritized.slice(cursor))this.failures.set(definition[0],'Not requested: provider rate-limit cooldown.');
     await this._saveCache();

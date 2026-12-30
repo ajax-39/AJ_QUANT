@@ -30,6 +30,7 @@ export function createFilterState(overrides = {}) {
     obClearance: false,
     obMax1Pct: false,
     obEmaTouch: false,
+    multiLevel: false,
     orb: false,
     ema: false,
     emaAlign: "yes",
@@ -353,13 +354,14 @@ export function pickMatchingSmcObHit(row, f) {
   const wantEma = Boolean(f?.obEmaTouch);
   const hits = Array.isArray(row?.smcObHits) ? row.smcObHits : null;
   if (hits && hits.length) {
+    const matchesFilters = (h) =>
+      (!wantClear || h.cleared1Pct) &&
+      (!wantMax1 || h.within1PctCandle) &&
+      (!wantEma || h.emaTouch);
     return (
-      hits.find(
-        (h) =>
-          (!wantClear || h.cleared1Pct) &&
-          (!wantMax1 || h.within1PctCandle) &&
-          (!wantEma || h.emaTouch),
-      ) || null
+      hits.find((h) => (h.confirmStatus || "confirmed") === "confirmed" && matchesFilters(h)) ||
+      hits.find(matchesFilters) ||
+      null
     );
   }
   if (wantMax1 || wantEma) return null;
@@ -448,6 +450,9 @@ export function applyUniversalFilterRows(
   if (f.ema) {
     const want = f.emaAlign !== "no";
     list = list.filter((r) => r.dailyEmaAligned === want);
+  }
+  if (f.multiLevel) {
+    list = list.filter((r) => Array.isArray(r.smcObHits) && r.smcObHits.some((h) => h.isAPlus));
   }
   if (f.sector && f.sector !== "all") {
     list = list.filter((r) => String(getSector(r) || "") === f.sector);
@@ -553,6 +558,7 @@ export function countActiveUniversalFilters(f) {
     (isSmc && f.obEmaTouch ? 1 : 0) +
     (f.orb ? 1 : 0) +
     (f.ema ? 1 : 0) +
+    (f.multiLevel ? 1 : 0) +
     (f.sector && f.sector !== "all" ? 1 : 0)
   );
 }
@@ -632,6 +638,10 @@ export function renderUniversalFilterMenuHtml({
               </label>`
             : ""
         }
+        <label class="rl-ind-row" title="Multi-Level Breakout: OB yellow candle touched PDHL + formed 30M/1H levels (A+)">
+          <input type="checkbox" data-utf-key="multiLevel" ${f?.multiLevel ? "checked" : ""} />
+          <span>Multi-Level Breakout (A+)</span>
+        </label>
       </div>
     </details>
   `;

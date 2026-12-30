@@ -90,6 +90,8 @@ export function filterSmcObHits(hits, { obClearance = false, obMax1Pct = false, 
 
 /**
  * Detects SMC OB breakout candles on any timeframe matching AJAX_Engine_Filter.pine.
+ * When includeAlerts=true (for tfMinutes >= 2), also evaluates the provisional candle
+ * 1 minute before close (Alert OB) and emits pending/failed entries alongside confirmed hits.
  */
 export function detectSmcObHits({
   bars1m,
@@ -99,6 +101,7 @@ export function detectSmcObHits({
   pdl = null,
   pdc = null,
   side = "both",
+  includeAlerts = false,
 } = {}) {
   const resolvedTfMinutes = Math.max(1, Number(tfMinutes) || 10);
   if (!Array.isArray(bars1m) || !bars1m.length) return [];
@@ -126,6 +129,121 @@ export function detectSmcObHits({
   const pivots = pivotLevels.slice(0, 7).map((l) => l.price);
   const last1mEnd = (bars1m[bars1m.length - 1]?.time ?? 0) + 60000;
   const tfMs = resolvedTfMinutes * 60000;
+  const canAlertPreClose = resolvedTfMinutes >= 2;
+  const k9 = 2 / 10;
+  const k20 = 2 / 21;
+
+  // Group 1m bars by bucket start time for fast 1m-before-close provisional candle lookup
+  const bars1mByBucket = new Map();
+  if (canAlertPreClose) {
+    const anchor = bars1m[0].time || 0;
+    for (const m of bars1m) {
+      const bucketStart = anchor + Math.floor((m.time - anchor) / tfMs) * tfMs;
+      let arr = bars1mByBucket.get(bucketStart);
+      if (!arr) {
+        arr = [];
+        bars1mByBucket.set(bucketStart, arr);
+      }
+      arr.push(m);
+    }
+  }
+
+  const evalCandle = (b, i, prevHit, ema9Override = null, ema20Override = null) => {
+    const startMod = minuteOfDayIst(b.time);
+    const barCloseTs = b.time + tfMs;
+    const closeMod = minuteOfDayIst(barCloseTs);
+    if (startMod < 555 || closeMod > 780) return null;
+
+    const prev1 = i >= 1 ? bars[i - 1] : null;
+    const prev2 = i >= 2 ? bars[i - 2] : null;
+    const isBull = b._isBull;
+    const ob2 =
+      prev1 != null &&
+      (isBull
+        ? prev1.close <= prev1.open && b.close > b.open && b.close > prev1.high
+        : prev1.close >= prev1.open && b.close < b.open && b.close < prev1.low);
+    const ob3 =
+      !prevHit &&
+      prev2 != null &&
+      (isBull
+        ? prev2.close <= prev2.open && b.close > prev2.high
+        : prev2.close >= prev2.open && b.close < prev2.low);
+
+    if (!ob2 && !ob3) return null;
+    const outsideOrb =
+      startMod >= 585 &&
+      (isBull
+        ? pdh != null && h30 != null && b.close > pdh && b.close > h30
+        : pdl != null && l30 != null && b.close < pdl && b.close < l30);
+    if (!outsideOrb) return null;
+
+    const patLo = ob2 ? Math.min(b.low, prev1.low) : Math.min(b.low, prev1.low, prev2.low);
+    const patHi = ob2 ? Math.max(b.high, prev1.high) : Math.max(b.high, prev1.high, prev2.high);
+    const activeLevels = [pdh, pdl, ...pivots];
+    if (startMod >= 585) activeLevels.push(h30, l30);
+    if (startMod >= 615) activeLevels.push(h60, l60);
+    if (!touchesAnyLevel(patLo, patHi, activeLevels)) return null;
+
+    const aheadLevels = [];
+    if (Number.isFinite(pdh)) aheadLevels.push({ label: "PDH", price: pdh });
+    if (Number.isFinite(pdl)) aheadLevels.push({ label: "PDL", price: pdl });
+    if (Number.isFinite(h30)) aheadLevels.push({ label: "30M H", price: h30 });
+    if (Number.isFinite(l30)) aheadLevels.push({ label: "30M L", price: l30 });
+    if (closeMod >= 615) {
+      if (Number.isFinite(h60)) aheadLevels.push({ label: "1H H", price: h60 });
+      if (Number.isFinite(l60)) aheadLevels.push({ label: "1H L", price: l60 });
+    }
+    for (const piv of pivotLevels) {
+      if (Number.isFinite(piv?.price)) {
+        aheadLevels.push({ label: piv.label, price: piv.price });
+      }
+    }
+    let nextLevel = null;
+    for (const lvl of aheadLevels) {
+      if (isBull ? lvl.price > b.close : lvl.price < b.close) {
+        const distPct = b.close > 0
+          ? (isBull ? ((lvl.price - b.close) / b.close) * 100 : ((b.close - lvl.price) / b.close) * 100)
+          : 0;
+        if (!nextLevel || distPct < nextLevel.distPct) {
+          nextLevel = { label: lvl.label, price: lvl.price, distPct: Number(distPct.toFixed(2)) };
+        }
+      }
+    }
+    const candlePct = b.open > 0
+      ? Number((Math.abs((b.close - b.open) / b.open) * 100).toFixed(2))
+      : 0;
+    const within1PctCandle = candlePct <= 1.0;
+    const involvedIndices = ob2 ? [i - 1, i] : [i - 2, i - 1, i];
+    const emaTouch = involvedIndices.some((idx) => {
+      const cb = idx === i ? b : bars[idx];
+      if (!cb) return false;
+      const e9 = idx === i && ema9Override != null ? ema9Override : ema9Vals[idx];
+      const e20 = idx === i && ema20Override != null ? ema20Override : ema20Vals[idx];
+      return (
+        (Number.isFinite(e9) && cb.low <= e9 && e9 <= cb.high) ||
+        (Number.isFinite(e20) && cb.low <= e20 && e20 <= cb.high)
+      );
+    });
+    const pdhlLvl = isBull ? pdh : pdl;
+    const orb30Lvl = isBull ? h30 : l30;
+    const orb60Lvl = isBull ? h60 : l60;
+    const touchesPattern = (lvl) => Number.isFinite(lvl) && patLo <= lvl && lvl <= patHi;
+    const aPlusTouchCount =
+      (touchesPattern(pdhlLvl) ? 1 : 0) +
+      (closeMod >= 585 && touchesPattern(orb30Lvl) ? 1 : 0) +
+      (closeMod >= 615 && touchesPattern(orb60Lvl) ? 1 : 0);
+    return {
+      close: b.close,
+      candlePct,
+      within1PctCandle,
+      emaTouch,
+      isAPlus: aPlusTouchCount >= 2,
+      nextLevelDistPct: nextLevel ? nextLevel.distPct : null,
+      nextLevelLabel: nextLevel ? nextLevel.label : null,
+      nextLevelPrice: nextLevel ? nextLevel.price : null,
+      cleared1Pct: !nextLevel || nextLevel.distPct >= 1.0,
+    };
+  };
 
   const wantBull = side === "both" || side === "BULL" || side === "bullish";
   const wantBear = side === "both" || side === "BEAR" || side === "bearish";
@@ -141,7 +259,11 @@ export function detectSmcObHits({
     for (let i = 0; i < bars.length; i++) {
       const b = bars[i];
       const barCloseTs = b.time + tfMs;
-      if (barCloseTs > last1mEnd) break;
+      const alertCloseTs = barCloseTs - 60000;
+      const isClosed = barCloseTs <= last1mEnd;
+      const isAlertWindowOpen = canAlertPreClose && last1mEnd >= alertCloseTs;
+
+      if (!isClosed && !(includeAlerts && isAlertWindowOpen)) break;
 
       const startMod = minuteOfDayIst(b.time);
       const closeMod = minuteOfDayIst(barCloseTs);
@@ -150,102 +272,56 @@ export function detectSmcObHits({
         continue;
       }
 
-      const prev1 = i >= 1 ? bars[i - 1] : null;
-      const prev2 = i >= 2 ? bars[i - 2] : null;
-      const ob2 =
-        prev1 != null &&
-        (isBull
-          ? prev1.close <= prev1.open && b.close > b.open && b.close > prev1.high
-          : prev1.close >= prev1.open && b.close < b.open && b.close < prev1.low);
-      const ob3 =
-        !prevHit &&
-        prev2 != null &&
-        (isBull
-          ? prev2.close <= prev2.open && b.close > prev2.high
-          : prev2.close >= prev2.open && b.close < prev2.low);
-
-      const obMatch = ob2 || ob3;
-      const outsideOrb =
-        startMod >= 585 &&
-        (isBull
-          ? pdh != null && h30 != null && b.close > pdh && b.close > h30
-          : pdl != null && l30 != null && b.close < pdl && b.close < l30);
-
-      let hit = false;
-      if (obMatch && outsideOrb) {
-        const patLo = ob2 ? Math.min(b.low, prev1.low) : Math.min(b.low, prev1.low, prev2.low);
-        const patHi = ob2 ? Math.max(b.high, prev1.high) : Math.max(b.high, prev1.high, prev2.high);
-        const activeLevels = [pdh, pdl, ...pivots];
-        if (startMod >= 585) activeLevels.push(h30, l30);
-        if (startMod >= 615) activeLevels.push(h60, l60);
-        if (touchesAnyLevel(patLo, patHi, activeLevels)) {
-          hit = true;
-          // Evaluate next active level strictly ahead of candle close (PDHL, Pivots, 30M ORB, and 1H ORB once >= 10:15)
-          const aheadLevels = [];
-          if (Number.isFinite(pdh)) aheadLevels.push({ label: "PDH", price: pdh });
-          if (Number.isFinite(pdl)) aheadLevels.push({ label: "PDL", price: pdl });
-          if (Number.isFinite(h30)) aheadLevels.push({ label: "30M H", price: h30 });
-          if (Number.isFinite(l30)) aheadLevels.push({ label: "30M L", price: l30 });
-          if (closeMod >= 615) {
-            if (Number.isFinite(h60)) aheadLevels.push({ label: "1H H", price: h60 });
-            if (Number.isFinite(l60)) aheadLevels.push({ label: "1H L", price: l60 });
+      // Check 1 minute before close on 1m TF (provisional candle up to alertCloseTs)
+      let alertEval = null;
+      if (isAlertWindowOpen) {
+        const mBars = (bars1mByBucket.get(b.time) || []).filter((m) => m.time + 60000 <= alertCloseTs);
+        if (mBars.length) {
+          let provHi = -Infinity;
+          let provLo = Infinity;
+          for (const m of mBars) {
+            if (m.high > provHi) provHi = m.high;
+            if (m.low < provLo) provLo = m.low;
           }
-          for (const piv of pivotLevels) {
-            if (Number.isFinite(piv?.price)) {
-              aheadLevels.push({ label: piv.label, price: piv.price });
-            }
-          }
-          let nextLevel = null;
-          for (const lvl of aheadLevels) {
-            if (isBull ? lvl.price > b.close : lvl.price < b.close) {
-              const distPct = b.close > 0
-                ? (isBull ? ((lvl.price - b.close) / b.close) * 100 : ((b.close - lvl.price) / b.close) * 100)
-                : 0;
-              if (!nextLevel || distPct < nextLevel.distPct) {
-                nextLevel = { label: lvl.label, price: lvl.price, distPct: Number(distPct.toFixed(2)) };
-              }
-            }
-          }
-          const candlePct = b.open > 0
-            ? Number((Math.abs((b.close - b.open) / b.open) * 100).toFixed(2))
-            : 0;
-          const within1PctCandle = candlePct <= 1.0;
-          const involvedIndices = ob2 ? [i - 1, i] : [i - 2, i - 1, i];
-          const emaTouch = involvedIndices.some((idx) => {
-            const cb = bars[idx];
-            if (!cb) return false;
-            const e9 = ema9Vals[idx];
-            const e20 = ema20Vals[idx];
-            return (
-              (Number.isFinite(e9) && cb.low <= e9 && e9 <= cb.high) ||
-              (Number.isFinite(e20) && cb.low <= e20 && e20 <= cb.high)
-            );
-          });
-          const pdhlLvl = isBull ? pdh : pdl;
-          const orb30Lvl = isBull ? h30 : l30;
-          const orb60Lvl = isBull ? h60 : l60;
-          const touchesCandle = (lvl) => Number.isFinite(lvl) && b.low <= lvl && lvl <= b.high;
-          const isAPlus =
-            touchesCandle(pdhlLvl) &&
-            (closeMod < 585 || touchesCandle(orb30Lvl)) &&
-            (closeMod < 615 || touchesCandle(orb60Lvl));
-          hits.push({
+          const provBar = {
             time: b.time,
-            closeTime: barCloseTs,
-            side: dir,
-            close: b.close,
-            candlePct,
-            within1PctCandle,
-            emaTouch,
-            isAPlus,
-            nextLevelDistPct: nextLevel ? nextLevel.distPct : null,
-            nextLevelLabel: nextLevel ? nextLevel.label : null,
-            nextLevelPrice: nextLevel ? nextLevel.price : null,
-            cleared1Pct: !nextLevel || nextLevel.distPct >= 1.0,
-          });
+            open: mBars[0].open,
+            high: provHi,
+            low: provLo,
+            close: mBars[mBars.length - 1].close,
+            _isBull: isBull,
+          };
+          const provEma9 = i > 0 ? provBar.close * k9 + ema9Vals[i - 1] * (1 - k9) : provBar.close;
+          const provEma20 = i > 0 ? provBar.close * k20 + ema20Vals[i - 1] * (1 - k20) : provBar.close;
+          alertEval = evalCandle(provBar, i, prevHit, provEma9, provEma20);
         }
       }
-      prevHit = hit;
+
+      const confirmEval = isClosed ? evalCandle({ ...b, _isBull: isBull }, i, prevHit) : null;
+
+      if (confirmEval) {
+        hits.push({
+          time: b.time,
+          closeTime: barCloseTs,
+          alertCloseTime: alertEval ? alertCloseTs : null,
+          confirmTime: barCloseTs,
+          confirmStatus: "confirmed",
+          side: dir,
+          ...confirmEval,
+        });
+      } else if (includeAlerts && alertEval) {
+        hits.push({
+          time: b.time,
+          closeTime: barCloseTs,
+          alertCloseTime: alertCloseTs,
+          confirmTime: null,
+          confirmStatus: isClosed ? "failed" : "pending",
+          side: dir,
+          ...alertEval,
+        });
+      }
+
+      prevHit = Boolean(confirmEval);
     }
   }
 
@@ -474,7 +550,8 @@ export function evaluateChartRules({
     allRulesStatus,
     allRulesTime,
     allRulesTimeIst: formatRuleTimeIst(allRulesTime),
-    rows: [pdhlRule, orbRule, obRule, emaRule, multiLevelRule],
+    rows: [pdhlRule, orbRule, obRule, emaRule],
+    multiLevelRule,
   };
 }
 
@@ -514,16 +591,16 @@ export function scoreChartOrderBlocks({
       : last1mEnd;
   const closed1m = evalEnd > 0 ? raw1m.filter((b) => b.time + 60000 <= evalEnd) : [];
   const allTfBars = Array.isArray(tfBars) && tfBars.length ? tfBars : aggregateSessionBars(closed1m, tfMins);
-  const closedTfBars = evalEnd > 0 ? allTfBars.filter((b) => b.time + tfMs <= evalEnd) : [];
 
   const smcHits = detectSmcObHits({
     bars1m: closed1m,
-    tfBars: closedTfBars,
+    tfBars: allTfBars,
     tfMinutes: tfMins,
     pdh,
     pdl,
     pdc: previousClose,
     side,
+    includeAlerts: true,
   });
 
   const items = smcHits.map((h) => {
@@ -535,6 +612,11 @@ export function scoreChartOrderBlocks({
       time: h.time,
       closeTime: h.closeTime,
       timeIst: formatRuleTimeIst(h.closeTime),
+      alertCloseTime: h.alertCloseTime ?? null,
+      alertTimeIst: h.alertCloseTime != null ? formatRuleTimeIst(h.alertCloseTime) : "—",
+      confirmTime: h.confirmTime ?? null,
+      confirmTimeIst: h.confirmTime != null ? formatRuleTimeIst(h.confirmTime) : "—",
+      confirmStatus: h.confirmStatus || "confirmed",
       cleared1Pct,
       within1PctCandle,
       emaTouch,

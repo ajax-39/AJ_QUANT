@@ -26,11 +26,13 @@ export function startMarketScheduler(
     } finally {
       if (!stopped) {
         const current = now();
-        const nextFetch = market.status().fetchPolicy.nextCheckAt;
+        const status = market.status();
+        const nextFetch = status.fetchPolicy.nextCheckAt;
+        const marketCap = status.marketHours ? current + 15000 : nextFetch;
         const next =
           typeof market.rolloverIfDue === "function"
-            ? Math.min(nextFetch, nextPreopenRefresh(current))
-            : nextFetch;
+            ? Math.min(nextFetch, marketCap, nextPreopenRefresh(current))
+            : Math.min(nextFetch, marketCap);
         timer = setTimer(
           tick,
           Math.max(1000, Math.min(2147483647, next - current)),

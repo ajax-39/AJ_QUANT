@@ -1600,6 +1600,8 @@ export function createWorkspace({ getState, actions: A }) {
       const sortObj = alertsColSort[sideKey] || { sortKey: null, sortDir: "desc" };
       if (!sortObj.sortKey) return list;
       return sortNumericRows(list, sortObj, {
+        alertCloseTime: (r) => r.alertCloseTime,
+        confirmTime: (r) => r.confirmTime ?? r.closeTime,
         closeTime: (r) => r.closeTime,
         sectorRank: (r) => r.sectorRank,
         score: (r) => r.score,
@@ -1621,7 +1623,8 @@ export function createWorkspace({ getState, actions: A }) {
             <thead>
               <tr>
                 <th style="width:28px" title="Visited">&#10003;</th>
-                ${thBtn("Time", "closeTime", "OB confirmation time (10M)")}
+                ${thBtn("Alert OB", "alertCloseTime", "Pre-close alert time (1m before 10M candle close)")}
+                ${thBtn("Confirm OB", "confirmTime", "OB confirmation time (10M candle close)")}
                 <th>Symbol</th>
                 ${thBtn("Sector", "sectorRank", "Sector rank at OB formation time")}
                 ${thBtn("Score", "score", "OB Quality Score (0/3 to 3/3)")}
@@ -1639,13 +1642,20 @@ export function createWorkspace({ getState, actions: A }) {
                         const secCls = r.sectorPolarity === "bullish" ? "positive" : r.sectorPolarity === "bearish" ? "negative" : "rl-muted";
                         const secText = r.sectorRank != null ? `#${r.sectorRank}` : "—";
                         const secTitle = r.sector && r.sectorRank != null
-                          ? `${r.sector} · ${r.sectorPolarity === "bullish" ? "Bullish" : "Bearish"} #${r.sectorRank}/${r.sectorTotal} at ${r.timeIst}`
+                          ? `${r.sector} · ${r.sectorPolarity === "bullish" ? "Bullish" : "Bearish"} #${r.sectorRank}/${r.sectorTotal} at ${r.confirmTimeIst || r.timeIst}`
                           : (r.sector || "");
                         const chgCls = r.changePct >= 0 ? "positive" : "negative";
                         const chgTxt = `${r.changePct >= 0 ? "+" : ""}${Number(r.changePct || 0).toFixed(2)}%`;
+                        const alertTxt = r.alertTimeIst || "—";
+                        const confirmCellHtml = r.confirmStatus === "failed"
+                          ? `<span class="negative" style="font-weight:600" title="Alert OB did not hold at 10M close">Failed</span>`
+                          : r.confirmStatus === "pending"
+                            ? `<span class="rl-muted" title="10M candle still forming">Pending</span>`
+                            : esc(r.confirmTimeIst || r.timeIst || "—");
                         return `<tr class="ob-created-row ${r.side === "BULL" ? "bullish" : "bearish"}${visited ? " is-visited" : ""}">
                           <td><button type="button" class="ob-tick-btn${visited ? " is-on" : ""}" data-ob-visit-date="${esc(activeDate)}" data-ob-visit-key="${esc(entryKey)}" title="${visited ? "Mark as unvisited" : "Mark as visited"}">${visited ? "✓" : ""}</button></td>
-                          <td class="hr-time">${esc(r.timeIst)}</td>
+                          <td class="hr-time">${esc(alertTxt)}</td>
+                          <td class="hr-time">${confirmCellHtml}</td>
                           <td><button type="button" class="ob-created-open" data-open-stock="${esc(r.symbol)}" data-stock-date="${esc(activeDate)}" data-side="${esc(r.side)}"><b class="hr-sym">${esc(r.symbol)}</b></button></td>
                           <td><span class="ob-sec-cell ${secCls}" title="${esc(secTitle)}">${esc(secText)}</span></td>
                           <td><span class="ob-score-pill ${scoreCls}" title=">=1%: ${r.cleared1Pct ? "Yes" : "No"} · <=1%: ${r.within1PctCandle ? "Yes" : "No"} · EMA: ${r.emaTouch ? "Yes" : "No"}">${r.score}/${r.maxScore}</span></td>
@@ -1653,7 +1663,7 @@ export function createWorkspace({ getState, actions: A }) {
                         </tr>`;
                       })
                       .join("")
-                  : `<tr><td colspan="6" class="muted pick-none">No 10M OB matching filters (≤ 1:00 PM IST)…</td></tr>`
+                  : `<tr><td colspan="7" class="muted pick-none">No 10M OB matching filters (≤ 1:00 PM IST)…</td></tr>`
               }
             </tbody>
           </table>

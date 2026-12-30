@@ -1,6 +1,6 @@
 import { formatDisplayDate } from "./format.js";
 
-export const BOOKMARK_TAGS = ["EQ OB", "FnO Scalp"];
+export const BOOKMARK_TAGS = ["EQ OB", "FnO Scalp", "Mul lvl Brkout"];
 export const BOOKMARK_STORAGE_KEY = "ob_chart_bookmarks_v1";
 
 export function bookmarkKey(symbol, date) {

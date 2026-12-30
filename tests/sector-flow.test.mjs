@@ -905,7 +905,7 @@ test("bookmarks store multi-select EQ OB and FnO Scalp tags + remark per symbol+
     getItem: (k) => mem.get(k) ?? null,
     setItem: (k, v) => mem.set(k, String(v)),
   };
-  assert.deepEqual(BOOKMARK_TAGS, ["EQ OB", "FnO Scalp"]);
+  assert.deepEqual(BOOKMARK_TAGS, ["EQ OB", "FnO Scalp", "Mul lvl Brkout"]);
   assert.equal(isBookmarked("RELIANCE", "2026-12-24", mockStorage), false);
 
   saveBookmark(
@@ -922,4 +922,117 @@ test("bookmarks store multi-select EQ OB and FnO Scalp tags + remark per symbol+
 
   assert.equal(removeBookmark("RELIANCE", "2026-12-24", mockStorage), true);
   assert.equal(isBookmarked("RELIANCE", "2026-12-24", mockStorage), false);
+});
+
+test("Alert OB triggers 1m before close on 10M/15M, transitions Pending -> Confirmed/Failed, and handles late Confirm OB", () => {
+  const t0 = Date.parse("2026-12-18T03:45:00Z"); // 09:15 IST
+  const mk1m = (mins, o, h, l, c) => ({
+    time: t0 + mins * 60_000,
+    open: o,
+    high: h,
+    low: l,
+    close: c,
+    volume: 1000,
+  });
+
+  // 09:15-09:45 (30m ORB): H30 = 102, L30 = 99; PDH = 101
+  const baseBars = [];
+  for (let m = 0; m < 30; m++) {
+    baseBars.push(mk1m(m, 100, m === 10 ? 102 : 101, 99, 100));
+  }
+  // 09:45-09:55 (minutes 30..39): bearish/doji 10m candle? Wait: we need prev 10m candle (09:35-09:45) to be bearish (close<=open)!
+  // Let's set minute 20..29 (09:35-09:45) open=101, close=100, high=102, low=99.
+  baseBars[20].open = 101;
+  baseBars[29].close = 100;
+
+  // Case 1: 09:45-09:54 (minutes 30..38, 9th 1m closes at 09:54) breaks above 102 -> Pending Alert OB
+  const formingBars = [...baseBars];
+  for (let m = 30; m <= 38; m++) {
+    formingBars.push(mk1m(m, m === 30 ? 101.5 : 102.2, 103, 101.5, m === 38 ? 102.8 : 102.2));
+  }
+  const pendingHits = detectSmcObHits({
+    bars1m: formingBars,
+    tfMinutes: 10,
+    pdh: 101,
+    pdl: 98,
+    pdc: 100,
+    side: "BULL",
+    includeAlerts: true,
+  });
+  assert.equal(pendingHits.length, 1);
+  assert.equal(pendingHits[0].confirmStatus, "pending");
+  assert.equal(pendingHits[0].alertCloseTime, t0 + 39 * 60_000); // 09:54 IST
+  assert.equal(pendingHits[0].confirmTime, null);
+
+  // Case 2: Minute 39 (09:54-09:55) holds above 102 -> Confirmed OB with both Alert OB (09:54) and Confirm OB (09:55)
+  const confirmedBars = [...formingBars, mk1m(39, 102.8, 103.2, 102.5, 103.0)];
+  const confirmedHits = detectSmcObHits({
+    bars1m: confirmedBars,
+    tfMinutes: 10,
+    pdh: 101,
+    pdl: 98,
+    pdc: 100,
+    side: "BULL",
+    includeAlerts: true,
+  });
+  assert.equal(confirmedHits.length, 1);
+  assert.equal(confirmedHits[0].confirmStatus, "confirmed");
+  assert.equal(confirmedHits[0].alertCloseTime, t0 + 39 * 60_000);
+  assert.equal(confirmedHits[0].confirmTime, t0 + 40 * 60_000);
+
+  // Case 3: Minute 39 drops below 102 -> Alert OB (09:54) + Confirm OB = Failed
+  const failedBars = [...formingBars, mk1m(39, 102.8, 102.8, 101.0, 101.2)];
+  const failedHits = detectSmcObHits({
+    bars1m: failedBars,
+    tfMinutes: 10,
+    pdh: 101,
+    pdl: 98,
+    pdc: 100,
+    side: "BULL",
+    includeAlerts: true,
+  });
+  assert.equal(failedHits.length, 1);
+  assert.equal(failedHits[0].confirmStatus, "failed");
+  assert.equal(failedHits[0].alertCloseTime, t0 + 39 * 60_000);
+  assert.equal(failedHits[0].confirmTime, null);
+
+  // Case 4: No Alert OB at 09:54 (close=101.8 <= 102), but minute 39 pushes to 102.8 -> Alert OB = null, Confirm OB = 09:55
+  const lateBars = [...baseBars];
+  for (let m = 30; m <= 38; m++) {
+    lateBars.push(mk1m(m, 101.5, 102.0, 101.4, 101.8));
+  }
+  lateBars.push(mk1m(39, 101.8, 103.0, 101.8, 102.8));
+  const lateHits = detectSmcObHits({
+    bars1m: lateBars,
+    tfMinutes: 10,
+    pdh: 101,
+    pdl: 98,
+    pdc: 100,
+    side: "BULL",
+    includeAlerts: true,
+  });
+  assert.equal(lateHits.length, 1);
+  assert.equal(lateHits[0].confirmStatus, "confirmed");
+  assert.equal(lateHits[0].alertCloseTime, null);
+  assert.equal(lateHits[0].confirmTime, t0 + 40 * 60_000);
+
+  // Case 5: 15M Alert OB fires 1m before 10:00 (09:59)
+  const bars15Forming = [...baseBars];
+  bars15Forming[15].open = 101.5; // 09:30-09:45 15m candle bearish
+  bars15Forming[29].close = 100;
+  for (let m = 30; m <= 43; m++) {
+    bars15Forming.push(mk1m(m, m === 30 ? 101.5 : 102.2, 103, 101.5, m === 43 ? 102.6 : 102.1));
+  }
+  const hits15m = detectSmcObHits({
+    bars1m: bars15Forming,
+    tfMinutes: 15,
+    pdh: 101,
+    pdl: 98,
+    pdc: 100,
+    side: "BULL",
+    includeAlerts: true,
+  });
+  assert.equal(hits15m.length, 1);
+  assert.equal(hits15m[0].confirmStatus, "pending");
+  assert.equal(hits15m[0].alertCloseTime, t0 + 44 * 60_000); // 09:59 IST
 });

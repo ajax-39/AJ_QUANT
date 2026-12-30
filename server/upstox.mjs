@@ -155,7 +155,7 @@ export class UpstoxProvider {
     return parseUpstoxCandles(json?.data?.candles);
   }
 
-  async stock(definition, { daily, now = Date.now() } = {}) {
+  async stock(definition, { daily, cached = null, now = Date.now() } = {}) {
     await this.ensureReady([definition[0]]);
     const symbol = definition[0];
     const instrumentKey = this.mapSymbol(symbol);
@@ -163,8 +163,13 @@ export class UpstoxProvider {
     const fromDailyDate = formatIstOffsetDate(now, -90);
     const fromIntradayDate = formatIstOffsetDate(now, -7);
 
+    const ist = new Date(now + 19800000);
+    const istDay = ist.getUTCDay();
+    const istMin = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+    const isPreopenBeforeMarket = istDay >= 1 && istDay <= 5 && istMin >= 540 && istMin < 555;
+
     let warning = null;
-    if (!daily || now - daily.fetchedAt > 12 * 3600000) {
+    if (!daily || !daily.bars?.length || now - daily.fetchedAt > 24 * 3600000) {
       try {
         const bars = await this._fetchHistorical(instrumentKey, 'days', 1, toDate, fromDailyDate);
         daily = { bars, fetchedAt: now };
@@ -175,18 +180,29 @@ export class UpstoxProvider {
     }
 
     let intradayToday = [];
-    try {
-      intradayToday = await this._fetchIntraday(instrumentKey, 'minutes', 1);
-    } catch (error) {
-      if (error.status === 429 || error.status === 401) throw error;
+    if (!isPreopenBeforeMarket) {
+      try {
+        intradayToday = await this._fetchIntraday(instrumentKey, 'minutes', 1);
+      } catch (error) {
+        if (error.status === 429 || error.status === 401) throw error;
+      }
     }
 
+    const hasCachedSession =
+      cached &&
+      cached.sessionDate === toDate &&
+      Array.isArray(cached.bars) &&
+      cached.bars.length > 0 &&
+      !cached.liveSeeded;
+
     let historicalIntraday = [];
-    try {
-      historicalIntraday = await this._fetchHistorical(instrumentKey, 'minutes', 1, toDate, fromIntradayDate);
-    } catch (error) {
-      if (error.status === 429 || error.status === 401) throw error;
-      if (!intradayToday.length) throw error;
+    if (!hasCachedSession) {
+      try {
+        historicalIntraday = await this._fetchHistorical(instrumentKey, 'minutes', 1, toDate, fromIntradayDate);
+      } catch (error) {
+        if (error.status === 429 || error.status === 401) throw error;
+        if (!intradayToday.length) throw error;
+      }
     }
 
     const allIntraday = mergeUpstoxCandleLists(historicalIntraday, intradayToday);

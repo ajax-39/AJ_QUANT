@@ -76,11 +76,13 @@ export function computeObCreated({
       pdl,
       pdc,
       side: "both",
+      includeAlerts: true,
     });
 
     for (const h of hits) {
       const score = (h.cleared1Pct ? 1 : 0) + (h.within1PctCandle ? 1 : 0) + (h.emaTouch ? 1 : 0);
-      const secMeta = lookupSectorAtTime(rankedFrames, sector, h.closeTime);
+      const eventTime = h.confirmTime ?? h.alertCloseTime ?? h.closeTime;
+      const secMeta = lookupSectorAtTime(rankedFrames, sector, eventTime);
       const entry = {
         symbol: sym,
         sector,
@@ -88,6 +90,11 @@ export function computeObCreated({
         time: h.time,
         closeTime: h.closeTime,
         timeIst: formatTimeIst(h.closeTime),
+        alertCloseTime: h.alertCloseTime ?? null,
+        alertTimeIst: h.alertCloseTime != null ? formatTimeIst(h.alertCloseTime) : "—",
+        confirmTime: h.confirmTime ?? null,
+        confirmTimeIst: h.confirmTime != null ? formatTimeIst(h.confirmTime) : "—",
+        confirmStatus: h.confirmStatus || "confirmed",
         price: Number(h.close ?? lastPrice ?? 0),
         changePct,
         cleared1Pct: !!h.cleared1Pct,
@@ -105,7 +112,9 @@ export function computeObCreated({
     }
   }
 
-  const sortNewest = (a, b) => (b.closeTime - a.closeTime) || (Math.abs(b.changePct) - Math.abs(a.changePct));
+  const sortNewest = (a, b) =>
+    ((b.confirmTime ?? b.alertCloseTime ?? b.closeTime) - (a.confirmTime ?? a.alertCloseTime ?? a.closeTime)) ||
+    (Math.abs(b.changePct) - Math.abs(a.changePct));
   bullish.sort(sortNewest);
   bearish.sort(sortNewest);
 
