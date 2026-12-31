@@ -395,7 +395,15 @@ export function enrichRowsWithUniversalSignals(rows, signalsMap, { cutoffMs = nu
     const smcObClearedTs = r.smcObClearedTs ?? (atOrBefore(sig.smcObClearedTs) ? sig.smcObClearedTs : null);
     const smcObHits =
       r.smcObHits ??
-      (Array.isArray(sig.smcObHits) ? sig.smcObHits.filter((h) => atOrBefore(h.ts)) : undefined);
+      (Array.isArray(sig.smcObHits)
+        ? sig.smcObHits
+            .filter((h) => atOrBefore(h.ts ?? h.alertTs))
+            .map((h) =>
+              cutoffMs != null && h.alertTs != null && h.alertTs <= cutoffMs && (h.ts == null || h.ts > cutoffMs)
+                ? { ...h, ts: null, timeIst: null, confirmTs: null, confirmTimeIst: null, confirmStatus: "pending" }
+                : h,
+            )
+        : undefined);
     const orbBreakoutTs = r.orbBreakoutTs ?? (atOrBefore(sig.orbBreakoutTs) ? sig.orbBreakoutTs : null);
 
     return {

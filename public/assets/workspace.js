@@ -1585,15 +1585,17 @@ export function createWorkspace({ getState, actions: A }) {
 
     const filterObList = (rawList, sideKey) => {
       let list = Array.isArray(rawList) ? [...rawList] : [];
-      if (signalsRes?.map) {
-        list = enrichRowsWithUniversalSignals(list, signalsRes.map, activeDate);
+      if (signalsRes) {
+        list = enrichRowsWithUniversalSignals(list, signalsRes);
       }
+      if (af.ob) list = list.filter((r) => (r.confirmStatus || "confirmed") === "confirmed");
       if (af.obClearance) list = list.filter((r) => r.cleared1Pct);
       if (af.obMax1Pct) list = list.filter((r) => r.within1PctCandle);
       if (af.obEmaTouch) list = list.filter((r) => r.emaTouch);
-      if (af.pdhl && signalsRes?.map) list = list.filter((r) => r.pdhlBreakoutTs != null);
-      if (af.orb && signalsRes?.map) list = list.filter((r) => r.orbBreakoutTs != null);
-      if (af.ema && signalsRes?.map) list = list.filter((r) => r.dailyEmaAligned === true);
+      if (af.multiLevel) list = list.filter((r) => r.isAPlus === true);
+      if (af.pdhl && signalsRes) list = list.filter((r) => r.pdhlBreakoutTs != null);
+      if (af.orb && signalsRes) list = list.filter((r) => r.orbBreakoutTs != null);
+      if (af.ema && signalsRes) list = list.filter((r) => r.dailyEmaAligned === true);
       if (af.sector && af.sector !== "all") {
         list = list.filter((r) => (r.sector || "") === af.sector);
       }
@@ -1604,6 +1606,7 @@ export function createWorkspace({ getState, actions: A }) {
         confirmTime: (r) => r.confirmTime ?? r.closeTime,
         closeTime: (r) => r.closeTime,
         sectorRank: (r) => r.sectorRank,
+        qualityCount: (r) => (r.isAPlus ? 1 : 0) + (r.cleared1Pct ? 1 : 0) + (r.within1PctCandle ? 1 : 0) + (r.emaTouch ? 1 : 0),
         score: (r) => r.score,
         changePct: (r) => r.changePct,
       });
@@ -1616,7 +1619,13 @@ export function createWorkspace({ getState, actions: A }) {
     const renderObTable = (rows, sideKey) => {
       const sortObj = alertsColSort[sideKey] || { sortKey: null, sortDir: "desc" };
       const thBtn = (label, key, title = "") =>
-        renderSortableThHtml(label, key, sortObj, title).replace("<th ", `<th data-ob-sort-side="${sideKey}" `);
+        renderSortableThHtml({
+          label,
+          key,
+          activeKey: sortObj.sortKey,
+          sortDir: sortObj.sortDir,
+          title,
+        }).replace("<th ", `<th data-ob-sort-side="${sideKey}" `);
       return `
         <div class="sf-table-wrap">
           <table class="sf-table ob-created-table">
@@ -1627,6 +1636,7 @@ export function createWorkspace({ getState, actions: A }) {
                 ${thBtn("Confirm OB", "confirmTime", "OB confirmation time (10M candle close)")}
                 <th>Symbol</th>
                 ${thBtn("Sector", "sectorRank", "Sector rank at OB formation time")}
+                ${thBtn("OB Quality", "qualityCount", "Matching OB quality tags (A+, >1%, <1%, EMA)")}
                 ${thBtn("Score", "score", "OB Quality Score (0/3 to 3/3)")}
                 ${thBtn("% Chg", "changePct", "Session % Change")}
               </tr>
@@ -1652,18 +1662,41 @@ export function createWorkspace({ getState, actions: A }) {
                           : r.confirmStatus === "pending"
                             ? `<span class="rl-muted" title="10M candle still forming">Pending</span>`
                             : esc(r.confirmTimeIst || r.timeIst || "—");
+                        const qualTags = [];
+                        if (r.isAPlus) {
+                          qualTags.push(`<span class="ob-q-tag is-aplus" title="A+ Multi-Level Breakout: OB pattern touched 2+ key levels (PDHL + 30M/1H ORB)">A+</span>`);
+                        }
+                        if (r.cleared1Pct) {
+                          const roomTip = r.nextLevelLabel != null && r.nextLevelDistPct != null
+                            ? `Next Level >1%: Next level (${r.nextLevelLabel}) is ${r.nextLevelDistPct}% away`
+                            : "Next Level >1%: Open sky (>= 1% room ahead)";
+                          qualTags.push(`<span class="ob-q-tag is-room" title="${esc(roomTip)}">&gt;1%</span>`);
+                        }
+                        if (r.within1PctCandle) {
+                          const cTip = r.candlePct != null
+                            ? `OB Candle <1%: Candle body is ${r.candlePct}% (<= 1%)`
+                            : "OB Candle <1%: Compact candle body (<= 1%)";
+                          qualTags.push(`<span class="ob-q-tag is-tight" title="${esc(cTip)}">&lt;1%</span>`);
+                        }
+                        if (r.emaTouch) {
+                          qualTags.push(`<span class="ob-q-tag is-ema" title="EMA Touch: OB pattern touched 9 EMA or 20 EMA on 10M">EMA</span>`);
+                        }
+                        const qualHtml = qualTags.length
+                          ? `<div class="ob-qual-tags">${qualTags.join("")}</div>`
+                          : `<span class="rl-muted">—</span>`;
                         return `<tr class="ob-created-row ${r.side === "BULL" ? "bullish" : "bearish"}${visited ? " is-visited" : ""}">
                           <td><button type="button" class="ob-tick-btn${visited ? " is-on" : ""}" data-ob-visit-date="${esc(activeDate)}" data-ob-visit-key="${esc(entryKey)}" title="${visited ? "Mark as unvisited" : "Mark as visited"}">${visited ? "✓" : ""}</button></td>
                           <td class="hr-time">${esc(alertTxt)}</td>
                           <td class="hr-time">${confirmCellHtml}</td>
                           <td><button type="button" class="ob-created-open" data-open-stock="${esc(r.symbol)}" data-stock-date="${esc(activeDate)}" data-side="${esc(r.side)}"><b class="hr-sym">${esc(r.symbol)}</b></button></td>
                           <td><span class="ob-sec-cell ${secCls}" title="${esc(secTitle)}">${esc(secText)}</span></td>
+                          <td>${qualHtml}</td>
                           <td><span class="ob-score-pill ${scoreCls}" title=">=1%: ${r.cleared1Pct ? "Yes" : "No"} · <=1%: ${r.within1PctCandle ? "Yes" : "No"} · EMA: ${r.emaTouch ? "Yes" : "No"}">${r.score}/${r.maxScore}</span></td>
                           <td class="${chgCls}" style="font-weight:700">${esc(chgTxt)}</td>
                         </tr>`;
                       })
                       .join("")
-                  : `<tr><td colspan="7" class="muted pick-none">No 10M OB matching filters (≤ 1:00 PM IST)…</td></tr>`
+                  : `<tr><td colspan="8" class="muted pick-none">No 10M OB matching filters (≤ 1:00 PM IST)…</td></tr>`
               }
             </tbody>
           </table>

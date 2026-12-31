@@ -1587,7 +1587,7 @@ function renderGainersLosersView() {
                 <th>Sector</th>
                 ${rlTh(tblId, "% Chg", "changePct")}
                 ${rlTh(tblId, "Max Move", "maxMovePct", "Intraday peak excursion % vs prev close")}
-                ${isDet ? `${rlTh(tblId, "PDHL", "pdhlBreakoutTs")}${rlTh(tblId, "OB", "obTs")}${rlTh(tblId, "ORB", "orbBreakoutTs")}${rlTh(tblId, "All 4", "all4Ts")}` : ""}
+                ${isDet ? `${rlTh(tblId, "Alert OB", "alertObTs")}${rlTh(tblId, "Confirm OB", "obTs")}${rlTh(tblId, "All 4", "all4Ts")}` : ""}
               </tr>
             </thead>
             <tbody>
@@ -1599,6 +1599,16 @@ function renderGainersLosersView() {
                         const all4Info = getDayTopAll4(r, f);
                         const chgCls = r.changePct >= 0 ? "rl-pos" : "rl-neg";
                         const maxMvCls = r.maxMovePct == null ? "rl-muted" : r.maxMovePct > 0 ? "rl-pos" : r.maxMovePct < 0 ? "rl-neg" : "rl-muted";
+                        const alertObCell = obMode === "smc" && obInfo.alertTimeIst
+                          ? `<b>${obInfo.alertTimeIst}</b>`
+                          : '<span class="rl-muted">—</span>';
+                        const confirmObCell = obInfo.confirmStatus === "failed"
+                          ? '<span class="rl-neg">Failed</span>'
+                          : obInfo.confirmStatus === "pending"
+                            ? '<span class="rl-muted">Pending</span>'
+                            : obInfo.timeIst
+                              ? `<b>${obInfo.timeIst}</b>`
+                              : '<span class="rl-muted">—</span>';
                         return `
                   <tr>
                     <td class="rl-muted">${i + 1}</td>
@@ -1608,16 +1618,15 @@ function renderGainersLosersView() {
                     <td class="${maxMvCls}">${r.maxMovePct != null ? `<b>${formatSignedPctText(r.maxMovePct)}</b>` : "—"}</td>
                     ${
                       isDet
-                        ? `<td>${r.pdhlBreakoutTimeIst ? `<b>${r.pdhlBreakoutTimeIst}</b>` : '<span class="rl-muted">—</span>'}</td>
-                           <td>${obInfo.timeIst ? `<b>${obInfo.timeIst}</b>` : '<span class="rl-muted">—</span>'}</td>
-                           <td>${r.orbBreakoutTimeIst ? `<b>${r.orbBreakoutTimeIst}</b>` : '<span class="rl-muted">—</span>'}</td>
+                        ? `<td>${alertObCell}</td>
+                           <td>${confirmObCell}</td>
                            <td>${all4Info.timeIst ? `<span class="${chgCls}"><b>${all4Info.timeIst}</b></span>` : '<span class="rl-muted">—</span>'}</td>`
                         : ""
                     }
                   </tr>`;
                       })
                       .join("")
-                  : `<tr><td colspan="${isDet ? 9 : 5}" class="rl-empty">No ${isBull ? "gainers" : "losers"} matching filters on ${d?.date ? fmtDisplayDate(d.date) : "—"}.</td></tr>`
+                  : `<tr><td colspan="${isDet ? 8 : 5}" class="rl-empty">No ${isBull ? "gainers" : "losers"} matching filters on ${d?.date ? fmtDisplayDate(d.date) : "—"}.</td></tr>`
               }
             </tbody>
           </table>

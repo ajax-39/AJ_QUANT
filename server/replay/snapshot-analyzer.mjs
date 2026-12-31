@@ -1611,7 +1611,13 @@ export class SnapshotAnalyzer {
           ? (side === "BULL" ? (smcOb?.bullNextLevelLabel ?? null) : (smcOb?.bearNextLevelLabel ?? null))
           : null;
       const rawSmcHits = side === "BULL" ? (smcOb?.bullHits || []) : (smcOb?.bearHits || []);
-      const smcObHits = rawSmcHits.filter((h) => atOrBefore(h.ts));
+      const smcObHits = rawSmcHits
+        .filter((h) => atOrBefore(h.ts ?? h.alertTs))
+        .map((h) =>
+          cutoffMs != null && h.alertTs != null && h.alertTs <= cutoffMs && (h.ts == null || h.ts > cutoffMs)
+            ? { ...h, ts: null, timeIst: null, confirmTs: null, confirmTimeIst: null, confirmStatus: "pending" }
+            : h,
+        );
       const rawOrbTs = side === "BULL" ? (orb?.orbBullTs ?? null) : (orb?.orbBearTs ?? null);
       const orbBreakoutTs = atOrBefore(rawOrbTs) ? rawOrbTs : null;
       const orbBreakoutTimeIst = orbBreakoutTs != null
