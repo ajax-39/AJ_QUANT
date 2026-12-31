@@ -200,8 +200,8 @@ const headings = {
   ],
   journal: ["Trading journal", "Record the setup. Review the process."],
   alerts: [
-    "Engine Alerts",
-    "5-minute multi-engine filter signals (BUY / SELL & Pre-Alerts) matching AJAX_Engine_Filter.",
+    "INTRADAY",
+    "4/4 Confluence Leaders & 4-Engine Top 5 live summary.",
   ],
 };
 

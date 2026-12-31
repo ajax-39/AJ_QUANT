@@ -476,11 +476,12 @@ export function applyUniversalFilterRows(
  * Toggle column sort direction (first click -> desc, repeated click -> flips asc <-> desc).
  */
 export function toggleColumnSort(stateObj, key) {
+  const defaultDir = /^(symbol|sym|stock)$/i.test(String(key || "")) ? "asc" : "desc";
   if (stateObj.sortKey === key) {
     stateObj.sortDir = stateObj.sortDir === "desc" ? "asc" : "desc";
   } else {
     stateObj.sortKey = key;
-    stateObj.sortDir = "desc";
+    stateObj.sortDir = defaultDir;
   }
 }
 
@@ -776,4 +777,154 @@ export function bindUniversalTableInteractions(
       }
     });
   });
+}
+
+/**
+ * Render compact OB quality badge pills (A+, >1%, <1%, EMA) from either a direct
+ * OB row or an enriched universal row carrying `smcObHits`.
+ */
+export function renderObQualityTagsHtml(row) {
+  let src = row;
+  if (
+    row &&
+    row.isAPlus == null &&
+    row.cleared1Pct == null &&
+    row.within1PctCandle == null &&
+    row.emaTouch == null &&
+    Array.isArray(row.smcObHits) &&
+    row.smcObHits.length > 0
+  ) {
+    const confirmed = row.smcObHits.filter((h) => (h.confirmStatus || "confirmed") === "confirmed");
+    const pool = confirmed.length ? confirmed : row.smcObHits;
+    src = pool[pool.length - 1];
+  }
+  if (!src) return `<span class="rl-muted">—</span>`;
+
+  const qualTags = [];
+  if (src.isAPlus) {
+    qualTags.push(
+      `<span class="ob-q-tag is-aplus" title="A+ Multi-Level Breakout: OB pattern touched 2+ key levels (PDHL + 30M/1H ORB)">A+</span>`
+    );
+  }
+  if (src.cleared1Pct) {
+    const roomTip =
+      src.nextLevelLabel != null && src.nextLevelDistPct != null
+        ? `Next Level >1%: Next level (${src.nextLevelLabel}) is ${src.nextLevelDistPct}% away`
+        : "Next Level >1%: Open sky (>= 1% room ahead)";
+    qualTags.push(`<span class="ob-q-tag is-room" title="${esc(roomTip)}">&gt;1%</span>`);
+  }
+  if (src.within1PctCandle) {
+    const cTip =
+      src.candlePct != null
+        ? `OB Candle <1%: Candle body is ${src.candlePct}% (<= 1%)`
+        : "OB Candle <1%: Compact candle body (<= 1%)";
+    qualTags.push(`<span class="ob-q-tag is-tight" title="${esc(cTip)}">&lt;1%</span>`);
+  }
+  if (src.emaTouch) {
+    qualTags.push(`<span class="ob-q-tag is-ema" title="EMA Touch: OB pattern touched 9 EMA or 20 EMA on 10M">EMA</span>`);
+  }
+  return qualTags.length ? `<div class="ob-qual-tags">${qualTags.join("")}</div>` : `<span class="rl-muted">—</span>`;
+}
+
+/**
+ * Partition sector stocks into 4 mutually exclusive progressive buckets:
+ * OB (10M) -> ORB (30M/1H) -> PDHL -> All, sorted newest-first by stage time,
+ * and render clean 6-column tables (TIME | SYMBOL | QUALITY | LTP | % | NET FLOW).
+ */
+export function renderExclusiveSectorBucketsHtml({
+  rows = [],
+  filterState = null,
+  activeDate = "",
+  tableClass = "hsf-table",
+  rowAttr = () => "",
+  formatNet = (v) => String(Math.round(Number(v || 0))),
+  emptyText = "No stocks match the selected filters.",
+} = {}) {
+  const obBucket = [];
+  const orbBucket = [];
+  const pdhlBucket = [];
+  const allBucket = [];
+
+  for (const r of rows) {
+    const obTs = r.smcObTs ?? r.firstObTs ?? null;
+    if (obTs != null) {
+      obBucket.push({ ...r, _stageTime: r.smcObTimeIst || r.firstObTimeIst || "—", _stageTs: obTs });
+    } else if (r.orbBreakoutTs != null) {
+      orbBucket.push({ ...r, _stageTime: r.orbBreakoutTimeIst || "—", _stageTs: r.orbBreakoutTs });
+    } else if (r.pdhlBreakoutTs != null) {
+      pdhlBucket.push({ ...r, _stageTime: r.pdhlBreakoutTimeIst || "—", _stageTs: r.pdhlBreakoutTs });
+    } else {
+      allBucket.push({ ...r, _stageTime: "—", _stageTs: 0 });
+    }
+  }
+
+  const sortKey = filterState?.sortKey || null;
+  const sortDir = filterState?.sortDir || "desc";
+
+  // Default order inside each stage bucket: most recently seen at top, earliest at bottom
+  if (!sortKey) {
+    const byRecent = (a, b) => (b._stageTs || 0) - (a._stageTs || 0);
+    obBucket.sort(byRecent);
+    orbBucket.sort(byRecent);
+    pdhlBucket.sort(byRecent);
+  }
+
+  const buckets = [
+    { key: "ob", title: "OB (10M)", list: obBucket },
+    { key: "orb", title: "ORB (30M / 1H)", list: orbBucket },
+    { key: "pdhl", title: "PDHL", list: pdhlBucket },
+    { key: "all", title: "All", list: allBucket },
+  ];
+
+  if (!rows.length) {
+    return `<div class="sf-table-wrap"><div class="sf-empty">${esc(emptyText)}</div></div>`;
+  }
+
+  return buckets
+    .map((b) => {
+      const openByDefault = b.list.length > 0 ? " open" : "";
+      const bodyRows = b.list.length
+        ? b.list
+            .map((s) => {
+              const chg = Number(s.changePct ?? s.change ?? 0);
+              const chgCls = chg > 0 ? "sf-green" : chg < 0 ? "sf-red" : "sf-white";
+              const net = Number(s.netFlowCr || 0);
+              const netCls = net >= 0 ? "sf-green" : "sf-red";
+              const attrs = rowAttr(s) || "";
+              return `<tr${attrs ? " " + attrs : ""}>
+                <td class="hr-time">${esc(s._stageTime)}</td>
+                <td><button type="button" class="hsf-stock-btn" data-open-stock="${esc(s.symbol)}"${activeDate ? ` data-stock-date="${esc(activeDate)}"` : ""}>${esc(s.symbol)}</button></td>
+                <td>${renderObQualityTagsHtml(s)}</td>
+                <td class="num">₹${Number(s.price || 0).toFixed(2)}</td>
+                <td class="num ${chgCls}">${chg > 0 ? "+" : ""}${chg.toFixed(2)}%</td>
+                <td class="num ${netCls}">${esc(formatNet(net))}</td>
+              </tr>`;
+            })
+            .join("")
+        : `<tr><td colspan="6" class="sf-empty">No stocks in ${esc(b.title)}</td></tr>`;
+
+      return `
+        <details class="sf-bucket-details" data-sf-bucket="${esc(b.key)}"${openByDefault}>
+          <summary class="sf-bucket-summary">
+            <span class="sf-b-title"><span class="sf-b-caret" aria-hidden="true">\u25B8</span>${esc(b.title)}</span>
+            <span class="sf-b-count">${b.list.length}</span>
+          </summary>
+          <div class="sf-table-wrap">
+            <table class="${esc(tableClass)}">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  ${renderSortableThHtml({ label: "Symbol", key: "symbol", activeKey: sortKey, sortDir })}
+                  <th>Quality</th>
+                  ${renderSortableThHtml({ label: "LTP", key: "price", activeKey: sortKey, sortDir, align: "right" })}
+                  ${renderSortableThHtml({ label: "%", key: "changePct", activeKey: sortKey, sortDir, align: "right" })}
+                  ${renderSortableThHtml({ label: "Net Flow", key: "netFlowCr", activeKey: sortKey, sortDir, align: "right" })}
+                </tr>
+              </thead>
+              <tbody>${bodyRows}</tbody>
+            </table>
+          </div>
+        </details>`;
+    })
+    .join("");
 }

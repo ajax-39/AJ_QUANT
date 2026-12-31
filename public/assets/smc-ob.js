@@ -237,7 +237,7 @@ export function detectSmcObHits({
       candlePct,
       within1PctCandle,
       emaTouch,
-      isAPlus: aPlusTouchCount >= 2,
+      isAPlus: aPlusTouchCount >= 2 && within1PctCandle,
       nextLevelDistPct: nextLevel ? nextLevel.distPct : null,
       nextLevelLabel: nextLevel ? nextLevel.label : null,
       nextLevelPrice: nextLevel ? nextLevel.price : null,

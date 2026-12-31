@@ -17,6 +17,7 @@ import {
   sortNumericRows,
   renderSortableThHtml,
   renderUniversalFilterMenuHtml,
+  renderExclusiveSectorBucketsHtml,
   bindUniversalTableInteractions,
   formatSignedPctText,
 } from "./universal-table-filter.js";
@@ -485,29 +486,14 @@ function renderDrilldown(sec) {
   });
 
   const netClass = sec.netFlowCr >= 0 ? "sf-green" : "sf-red";
-  const rows = sortedStocks.length
-    ? sortedStocks
-        .map((s) => {
-          const chgClass = s.changePct > 0 ? "sf-green" : s.changePct < 0 ? "sf-red" : "sf-white";
-          const maxMv = s.maxMovePct;
-          const maxMvCls = maxMv == null ? "sf-white" : maxMv > 0 ? "sf-green" : maxMv < 0 ? "sf-red" : "sf-white";
-          const netCls = s.netFlowCr >= 0 ? "sf-green" : "sf-red";
-          return `<tr data-symbol="${escapeHtml(s.symbol)}" data-date="${escapeHtml(activeSessionDate)}">
-            <td>
-              <div class="sf-sym-cell">
-                <span>${escapeHtml(s.symbol)}</span>
-                ${s.surge ? `<span class="sf-surge-tag">⚡ SURGE</span>` : ""}
-              </div>
-            </td>
-            <td class="num">₹${Number(s.price || 0).toFixed(2)}</td>
-            <td class="num ${chgClass}">${s.changePct > 0 ? "+" : ""}${Number(s.changePct || 0).toFixed(2)}%</td>
-            <td class="num ${maxMvCls}">${escapeHtml(formatSignedPctText(maxMv))}</td>
-            <td class="num ${netCls}">${fmtShortCr(s.netFlowCr, true)}</td>
-            <td class="num sf-white">${Number(s.volumeIntensity || 1).toFixed(2)}x</td>
-          </tr>`;
-        })
-        .join("")
-    : `<tr><td colspan="6" class="sf-empty">No stocks match the selected filters.</td></tr>`;
+  const bucketsHtml = renderExclusiveSectorBucketsHtml({
+    rows: sortedStocks,
+    filterState: state.stockFilter,
+    activeDate: activeSessionDate,
+    tableClass: "sf-table",
+    rowAttr: (s) => `data-symbol="${escapeHtml(s.symbol)}" data-date="${escapeHtml(activeSessionDate)}"`,
+    formatNet: (v) => fmtShortCr(v, true),
+  });
 
   const filterHtml = renderUniversalFilterMenuHtml({
     f: state.stockFilter,
@@ -518,9 +504,7 @@ function renderDrilldown(sec) {
     sortOptions: [
       ["netFlowCr", "Net Flow"],
       ["changePct", "Chg %"],
-      ["maxMovePct", "Max Move"],
       ["price", "LTP"],
-      ["volumeIntensity", "Intensity"],
     ],
   });
 
@@ -547,21 +531,7 @@ function renderDrilldown(sec) {
         ${filterHtml}
       </div>
     </div>
-    <div class="sf-table-wrap">
-      <table class="sf-table">
-        <thead>
-          <tr>
-            <th>Stock</th>
-            ${renderSortableThHtml({ label: "LTP", key: "price", activeKey: state.stockFilter.sortKey, sortDir: state.stockFilter.sortDir, align: "right" })}
-            ${renderSortableThHtml({ label: "Chg %", key: "changePct", activeKey: state.stockFilter.sortKey, sortDir: state.stockFilter.sortDir, align: "right" })}
-            ${renderSortableThHtml({ label: "Max Move", key: "maxMovePct", activeKey: state.stockFilter.sortKey, sortDir: state.stockFilter.sortDir, align: "right" })}
-            ${renderSortableThHtml({ label: "Net Flow", key: "netFlowCr", activeKey: state.stockFilter.sortKey, sortDir: state.stockFilter.sortDir, align: "right" })}
-            ${renderSortableThHtml({ label: "Intensity", key: "volumeIntensity", activeKey: state.stockFilter.sortKey, sortDir: state.stockFilter.sortDir, align: "right" })}
-          </tr>
-        </thead>
-        <tbody>${rows}</tbody>
-      </table>
-    </div>
+    ${bucketsHtml}
   `;
 
   bindUniversalTableInteractions(

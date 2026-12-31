@@ -25,7 +25,12 @@ export async function fetchIndexSummary(date, sector = "NIFTY 50") {
 
 export { fetchIndexSummary as fetchNiftySummary };
 
-export function mountSideIndexChart(containerEl, sum, tipEl, prefs = getChartPrefs(), label = "NIFTY 50") {
+export function normalizeChartTitleSymbol(sym) {
+  const s = String(sym || "").trim();
+  return /^(NIFTY(\s*50)?|\^NSEI)$/i.test(s) ? "NIFTY 50" : s;
+}
+
+export function mountSideIndexChart(containerEl, sum, tipEl, prefs = getChartPrefs(), label = "NIFTY 50", { tfOverride = null } = {}) {
   if (!containerEl || !sum?.available || !sum.bars?.length) return null;
   const chart = createStockChart(containerEl, {
     onHover: (b) => {
@@ -46,14 +51,18 @@ export function mountSideIndexChart(containerEl, sum, tipEl, prefs = getChartPre
     pdl: sum.pdl ?? null,
     dailyEma: sum.dailyEma ?? null,
   };
+  const isNifty = /^(NIFTY(\s*50)?|\^NSEI)$/i.test(String(chartStock.symbol || label));
   chart.update(chartStock, {
-    timeframe: prefs.tf,
-    showVWAP: true,
+    timeframe: tfOverride ?? (isNifty ? 5 : prefs.tf),
+    showVWAP: prefs.showVWAP !== false,
+    niftyShowVWAP: !!prefs.niftyShowVWAP,
     showZones: false,
     showLevels: prefs.showSR,
     showOrb: prefs.showORB,
     showPivots: prefs.showPivots,
+    showCisd: prefs.showCisd,
     showEma: prefs.showEma,
+    niftyShowEma: !!prefs.niftyShowEma,
     showObScore: false,
     showRulesTable: false,
     showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
@@ -72,6 +81,8 @@ const modalState = {
   sideTarget: null,
   sideSummary: null,
   sideLoading: false,
+  sideTf: null,
+  niftyTf: 5,
   indMenuOpen: false,
   chart: null,
   sideChart: null,
@@ -146,30 +157,39 @@ function renderModal() {
   const sum = modalState.summary;
   const item = modalState.queue[modalState.index] || {};
   const prefs = getChartPrefs();
-  const titleSym = sum?.symbol || item.sym || "—";
+  const rawSym = sum?.symbol || item.sym || "—";
+  const titleSym = normalizeChartTitleSymbol(rawSym);
+  const isNiftyMain = titleSym === "NIFTY 50";
+  const activeTf = isNiftyMain ? (modalState.niftyTf || 5) : prefs.tf;
   const isSectorItem = item.kind === "sector";
   const badgeDate = sum?.date || modalState.date || "";
   const badgeSector = isSectorItem ? (item.sector || titleSym) : (sum?.sector || "");
   const badgeSym = isSectorItem ? "" : titleSym;
-  const sectorBadgeHtml = renderSectorRankBadgeHtml({
-    symbol: badgeSym,
-    sector: badgeSector,
-    date: badgeDate,
-    onReady: () => {
-      const el = document.getElementById("rl-home-sector-badge");
-      if (el && modalState.backdrop) {
-        const curItem = modalState.queue[modalState.index] || {};
-        const curSum = modalState.summary;
-        const curIsSector = curItem.kind === "sector";
-        const curSym = curSum?.symbol || curItem.sym || "";
-        el.innerHTML = renderSectorRankBadgeHtml({
-          symbol: curIsSector ? "" : curSym,
-          sector: curIsSector ? (curItem.sector || curSym) : (curSum?.sector || ""),
-          date: curSum?.date || modalState.date || "",
-        });
-      }
-    },
-  });
+  const sectorBadgeHtml = isNiftyMain
+    ? ""
+    : renderSectorRankBadgeHtml({
+        symbol: badgeSym,
+        sector: badgeSector,
+        date: badgeDate,
+        onReady: () => {
+          const el = document.getElementById("rl-home-sector-badge");
+          if (el && modalState.backdrop) {
+            const curItem = modalState.queue[modalState.index] || {};
+            const curSum = modalState.summary;
+            const curIsSector = curItem.kind === "sector";
+            const curSym = normalizeChartTitleSymbol(curSum?.symbol || curItem.sym || "");
+            if (curSym === "NIFTY 50") {
+              el.innerHTML = "";
+              return;
+            }
+            el.innerHTML = renderSectorRankBadgeHtml({
+              symbol: curIsSector ? "" : curSym,
+              sector: curIsSector ? (curItem.sector || curSym) : (curSum?.sector || ""),
+              date: curSum?.date || modalState.date || "",
+            });
+          }
+        },
+      });
 
   modalState.chart?.remove();
   modalState.chart = null;
@@ -199,14 +219,14 @@ function renderModal() {
               : ""
           }
           <span><b>${titleSym}</b></span>
-          <span id="rl-home-sector-badge" class="${!isSectorItem && sideTarget && !isNiftySide ? "is-side-active" : ""}">${sectorBadgeHtml}</span>
+          ${sectorBadgeHtml ? `<span id="rl-home-sector-badge" class="${!isSectorItem && sideTarget && !isNiftySide ? "is-side-active" : ""}">${sectorBadgeHtml}</span>` : ""}
           ${[1, 5, 10, 15, 30]
             .map(
               (tf) =>
-                `<button type="button" class="rl-btn ${prefs.tf === tf ? "active" : ""}" data-hm-tf="${tf}">${tf}M</button>`,
+                `<button type="button" class="rl-btn ${activeTf === tf ? "active" : ""}" data-hm-tf="${tf}">${tf}M</button>`,
             )
             .join("")}
-          ${renderIndicatorMenuHtml(prefs, { open: modalState.indMenuOpen })}
+          ${renderIndicatorMenuHtml(prefs, { open: modalState.indMenuOpen, isNifty: isNiftyMain })}
         </div>
         <div class="rl-group">
           <span id="rl-home-tooltip" class="rl-muted" style="font-size:11px;font-family:monospace">Hover chart for OHLC</span>
@@ -220,7 +240,7 @@ function renderModal() {
           ? `<div class="rl-chart-split">
                <div id="rl-home-chart" class="tradingview-chart rl-chart-main">${mainEmptyHtml}</div>
                <div class="rl-chart-nifty">
-                 <div class="rl-chart-nifty-head"><b>${sideTarget}</b><span id="rl-home-nifty-tip" class="rl-muted">Hover ${sideTarget}</span></div>
+                 <div class="rl-chart-nifty-head"><b>${sideTarget}</b><select id="rl-home-side-tf" class="rl-side-tf-select" title="Side chart timeframe">${[1, 5, 10, 15, 30].map((tf) => `<option value="${tf}" ${(modalState.sideTf ?? (isNiftySide ? 5 : prefs.tf)) === tf ? "selected" : ""}>${tf}M</option>`).join("")}</select><span id="rl-home-nifty-tip" class="rl-muted">Hover ${sideTarget}</span></div>
                  <div id="rl-home-nifty-chart" class="tradingview-chart rl-chart-nifty-canvas">${
                    modalState.sideLoading
                      ? `<div class="rl-empty">Loading ${sideTarget}…</div>`
@@ -239,6 +259,9 @@ function renderModal() {
   const toggleSideChart = async (targetName) => {
     if (!targetName) return;
     modalState.sideTarget = modalState.sideTarget === targetName ? null : targetName;
+    if (modalState.sideTarget) {
+      modalState.sideTf = modalState.sideTarget === "NIFTY 50" ? 5 : null;
+    }
     if (
       modalState.sideTarget &&
       modalState.date &&
@@ -276,10 +299,19 @@ function renderModal() {
   el.querySelector("#rl-home-next")?.addEventListener("click", () => stepQueue(1));
   el.querySelectorAll("[data-hm-tf]").forEach((btn) =>
     btn.addEventListener("click", () => {
-      setChartPrefs({ tf: Number(btn.dataset.hmTf) || 10 });
+      const nextTf = Number(btn.dataset.hmTf) || 10;
+      if (isNiftyMain) {
+        modalState.niftyTf = nextTf;
+      } else {
+        setChartPrefs({ tf: nextTf });
+      }
       renderModal();
     }),
   );
+  el.querySelector("#rl-home-side-tf")?.addEventListener("change", (e) => {
+    modalState.sideTf = Number(e.target.value) || 5;
+    renderModal();
+  });
   const indMenu = el.querySelector(".rl-ind-menu");
   indMenu?.addEventListener("toggle", () => {
     modalState.indMenuOpen = indMenu.open;
@@ -317,8 +349,9 @@ function renderModal() {
       allFourMarker: sum.allFourMarker || null,
     };
     chart.update(chartStock, {
-      timeframe: prefs.tf,
-      showVWAP: true,
+      timeframe: activeTf,
+      showVWAP: prefs.showVWAP !== false,
+      niftyShowVWAP: !!prefs.niftyShowVWAP,
       showZones: prefs.showOB,
       obMode: prefs.obMode,
       filterObBySide: prefs.filterObBySide,
@@ -328,7 +361,9 @@ function renderModal() {
       showLevels: prefs.showSR,
       showOrb: prefs.showORB,
       showPivots: prefs.showPivots,
+      showCisd: prefs.showCisd,
       showEma: prefs.showEma,
+      niftyShowEma: !!prefs.niftyShowEma,
       showObScore: prefs.showObScore,
       showRulesTable: !isSectorItem,
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
@@ -342,6 +377,7 @@ function renderModal() {
       el.querySelector("#rl-home-nifty-tip"),
       prefs,
       sideTarget,
+      { tfOverride: modalState.sideTf ?? (isNiftySide ? 5 : prefs.tf) },
     );
   }
 }
@@ -376,5 +412,6 @@ export function openStockChartModal({ date, queue = [], index = 0 } = {}) {
   modalState.date = date;
   modalState.queue = queue;
   modalState.index = Math.max(0, Math.min(queue.length - 1, index));
+  modalState.niftyTf = 5;
   loadAndRender(modalState.queue[modalState.index]);
 }

@@ -2,7 +2,7 @@ import { createStockChart } from "./chart-loader.js";
 import { getChartPrefs, setChartPrefs, renderIndicatorMenuHtml, bindIndicatorMenu, formatHoverOhlc } from "./chart-prefs.js";
 import { exchangeSession, istDate, latestTradingSession } from "./exchange-calendar.js";
 import { renderDateCalendarHtml, bindDateCalendar } from "./date-calendar.js";
-import { fetchIndexSummary, mountSideIndexChart, openStockChartModal } from "./stock-chart-modal.js";
+import { fetchIndexSummary, mountSideIndexChart, openStockChartModal, normalizeChartTitleSymbol } from "./stock-chart-modal.js";
 import { renderBookmarkBtnHtml, openBookmarkDialog } from "./bookmarks.js";
 import {
   toggleColumnSort,
@@ -62,6 +62,8 @@ const state = {
   indMenuOpen: false,
   popupSummary: null,
   popupSideTarget: null,
+  popupSideTf: null,
+  popupNiftyTf: 5,
   popupSideSummary: null,
   popupSideLoading: false,
   popupQueue: [],
@@ -458,7 +460,7 @@ function renderBoardColumn(rawRows, side, total) {
             <tr>
               ${rlTh(tblId, "#", "rank")}
               ${rlTh(tblId, "Δ", "rankDelta")}
-              <th>Symbol</th>
+              ${rlTh(tblId, "Symbol", "symbol")}
               <th>Sector</th>
               ${isSimp ? "" : rlTh(tblId, "Score", "score")}
               ${rlTh(tblId, "Price", "price")}
@@ -500,7 +502,10 @@ function renderBoardColumn(rawRows, side, total) {
 function renderCrossEngineView() {
   const data = state.crossData;
   if (!data) return `<div class="rl-empty">Select a date to view Cross-Engine Matrix.</div>`;
-  const conf = data.confluence || [];
+  const tblId = "cross-engine";
+  const conf = applyRlTableSort(tblId, data.confluence || [], {
+    symbol: (c) => c.symbol,
+  });
   const isSimp = state.mode === "simplified";
   return `
     <div class="rl-card">
@@ -515,7 +520,7 @@ function renderCrossEngineView() {
         <table class="rl-table">
           <thead>
             <tr>
-              <th>Symbol</th>
+              ${rlTh(tblId, "Symbol", "symbol")}
               <th>Sector</th>
               <th>Side</th>
               <th>Engines</th>
@@ -1405,11 +1410,11 @@ function renderDayTopView() {
                 ${showArrival ? rlTh(tblId, "1st Arrival", "firstTs") : ""}
                 ${showExit ? rlTh(tblId, "1st Exit", "firstExitTs") : ""}
                 ${showPdhl ? rlTh(tblId, "PDHL Breakout", "pdhlBreakoutTs") : ""}
-                ${showOb ? rlTh(tblId, "Alert OB", "alertObTs") : ""}
-                ${showOb ? rlTh(tblId, "Confirm OB", "obTs") : ""}
+                ${showOb ? rlTh(tblId, "Alert", "alertObTs") : ""}
+                ${showOb ? rlTh(tblId, "Confirm", "obTs") : ""}
                 ${showOrb ? rlTh(tblId, "30M/1H ORB", "orbBreakoutTs") : ""}
                 ${showAll4 ? rlTh(tblId, "All 4 Time", "all4Ts") : ""}
-                <th>Symbol</th>
+                ${rlTh(tblId, "Symbol", "symbol")}
                 <th>Sector</th>
                 ${rlTh(tblId, "OB Score", "obScore", "Score of 1st matching OB (0/3 to 3/3)")}
                 ${rlTh(tblId, "Engines", "engineCount")}
@@ -1583,7 +1588,7 @@ function renderGainersLosersView() {
             <thead>
               <tr>
                 <th>#</th>
-                <th>Symbol</th>
+                ${rlTh(tblId, "Symbol", "symbol")}
                 <th>Sector</th>
                 ${rlTh(tblId, "% Chg", "changePct")}
                 ${rlTh(tblId, "Max Move", "maxMovePct", "Intraday peak excursion % vs prev close")}
@@ -1730,9 +1735,9 @@ function renderBacktestView() {
             state.backtestSubTab === "signals"
               ? `
             <table class="rl-table">
-              <thead><tr><th>Time</th><th>Symbol</th><th>Sector</th><th>Side</th><th>#</th><th>Score</th><th>Entry</th><th>+5m</th><th>+15m</th><th>+30m</th><th>+60m</th><th>End</th><th>MFE</th><th>MAE</th></tr></thead>
+              <thead><tr><th>Time</th>${rlTh("bt-signals", "Symbol", "symbol")}<th>Sector</th><th>Side</th><th>#</th><th>Score</th><th>Entry</th><th>+5m</th><th>+15m</th><th>+30m</th><th>+60m</th><th>End</th><th>MFE</th><th>MAE</th></tr></thead>
               <tbody>
-                ${(bt.signals || [])
+                ${applyRlTableSort("bt-signals", bt.signals || [], { symbol: (x) => x.symbol })
                   .map(
                     (x) => `
                   <tr>
@@ -1758,9 +1763,9 @@ function renderBacktestView() {
               : state.backtestSubTab === "persistence"
                 ? `
             <table class="rl-table">
-              <thead><tr><th>Symbol</th><th>Sector</th><th>Side</th><th>Minutes in Top ${bt.topN}</th><th>Best Rank</th><th>First Seen</th><th>Last Seen</th></tr></thead>
+              <thead><tr>${rlTh("bt-persistence", "Symbol", "symbol")}<th>Sector</th><th>Side</th><th>Minutes in Top ${bt.topN}</th><th>Best Rank</th><th>First Seen</th><th>Last Seen</th></tr></thead>
               <tbody>
-                ${(bt.persistence || [])
+                ${applyRlTableSort("bt-persistence", bt.persistence || [], { symbol: (p) => p.symbol })
                   .map(
                     (p) => `
                   <tr>
@@ -2007,22 +2012,23 @@ function render() {
                            <button type="button" id="rl-popup-next" class="rl-btn" ${state.popupIndex >= state.popupQueue.length - 1 ? "disabled" : ""} title="Next stock">›</button>`
                         : ""
                     }
-                    <span><b>${state.popupSummary.symbol}</b></span>
-                    <span id="rl-popup-sector-badge" class="${state.popupSideTarget && state.popupSideTarget !== "NIFTY 50" ? "is-side-active" : ""}">${(() => {
+                    <span><b>${normalizeChartTitleSymbol(state.popupSummary.symbol)}</b></span>
+                    ${(() => {
                       const popItem = state.popupQueue[state.popupIndex] || {};
                       const isSecPop = popItem.kind === "sector";
-                      const popSym = state.popupSummary.symbol;
+                      const popSym = normalizeChartTitleSymbol(state.popupSummary.symbol);
+                      if (popSym === "NIFTY 50") return "";
                       const popSec = isSecPop
                         ? (popItem.sector || popSym)
                         : (state.sectorBySymbol?.[popSym] || state.popupSummary.sector || "");
                       const popDate = state.popupSummary.date || state.selectedDate || "";
-                      return renderSectorRankBadgeHtml({
+                      return `<span id="rl-popup-sector-badge" class="${state.popupSideTarget && state.popupSideTarget !== "NIFTY 50" ? "is-side-active" : ""}">${renderSectorRankBadgeHtml({
                         symbol: isSecPop ? "" : popSym,
                         sector: popSec,
                         date: popDate,
                         onReady: () => {
                           const el = document.getElementById("rl-popup-sector-badge");
-                          if (el && state.popupSummary?.symbol === popSym) {
+                          if (el && normalizeChartTitleSymbol(state.popupSummary?.symbol) === popSym) {
                             el.innerHTML = renderSectorRankBadgeHtml({
                               symbol: isSecPop ? "" : popSym,
                               sector: popSec,
@@ -2030,16 +2036,18 @@ function render() {
                             });
                           }
                         },
-                      });
-                    })()}</span>
+                      })}</span>`;
+                    })()}
                     ${(() => {
                       const prefs = getChartPrefs();
+                      const isNiftyPop = normalizeChartTitleSymbol(state.popupSummary.symbol) === "NIFTY 50";
+                      const activePopTf = isNiftyPop ? (state.popupNiftyTf || 5) : prefs.tf;
                       return `${[1, 5, 10, 15, 30]
                         .map(
                           (tf) =>
-                            `<button class="rl-btn ${prefs.tf === tf ? "active" : ""}" data-sum-tf="${tf}">${tf}M</button>`,
+                            `<button class="rl-btn ${activePopTf === tf ? "active" : ""}" data-sum-tf="${tf}">${tf}M</button>`,
                         )
-                        .join("")}${renderIndicatorMenuHtml(prefs, { open: state.indMenuOpen })}`;
+                        .join("")}${renderIndicatorMenuHtml(prefs, { open: state.indMenuOpen, isNifty: isNiftyPop })}`;
                     })()}
                   </div>
                   <div class="rl-group">
@@ -2055,7 +2063,7 @@ function render() {
                     ? `<div class="rl-chart-split">
                          <div id="rl-popup-chart" class="tradingview-chart rl-chart-main"></div>
                          <div class="rl-chart-nifty">
-                           <div class="rl-chart-nifty-head"><b>${state.popupSideTarget}</b><span id="rl-popup-nifty-tip" class="rl-muted">Hover ${state.popupSideTarget}</span></div>
+                           <div class="rl-chart-nifty-head"><b>${state.popupSideTarget}</b><select id="rl-popup-side-tf" class="rl-side-tf-select" title="Side chart timeframe">${[1, 5, 10, 15, 30].map((tf) => `<option value="${tf}" ${(state.popupSideTf ?? (state.popupSideTarget === "NIFTY 50" ? 5 : getChartPrefs().tf)) === tf ? "selected" : ""}>${tf}M</option>`).join("")}</select><span id="rl-popup-nifty-tip" class="rl-muted">Hover ${state.popupSideTarget}</span></div>
                            <div id="rl-popup-nifty-chart" class="tradingview-chart rl-chart-nifty-canvas">${
                              state.popupSideLoading
                                ? `<div class="rl-empty">Loading ${state.popupSideTarget}…</div>`
@@ -2559,8 +2567,15 @@ function bindEvents(root) {
     btn.addEventListener("click", () => {
       const kind = btn.dataset.copyTable;
       let syms = [];
-      if (kind === "board-BULL") syms = (state.boardData?.bullish || []).map((r) => r.symbol);
-      else if (kind === "board-BEAR") syms = (state.boardData?.bearish || []).map((r) => r.symbol);
+      if (kind === "board-BULL") {
+        syms = applyUniversalFilterRows(state.boardData?.bullish || [], state.boardFilters, {
+          getSector: (r) => r.sector || state.sectorBySymbol?.[r.symbol] || "",
+        }).map((r) => r.symbol);
+      } else if (kind === "board-BEAR") {
+        syms = applyUniversalFilterRows(state.boardData?.bearish || [], state.boardFilters, {
+          getSector: (r) => r.sector || state.sectorBySymbol?.[r.symbol] || "",
+        }).map((r) => r.symbol);
+      }
       else if (kind.startsWith("daytop-")) {
         const m = kind.match(/^daytop-(.+)-(BULL|BEAR)$/);
         if (m) {
@@ -2738,8 +2753,9 @@ function bindEvents(root) {
     };
     const prefs = getChartPrefs();
     const af = activeFilters();
+    const isNiftyPop = normalizeChartTitleSymbol(sum.symbol) === "NIFTY 50";
     chart.update(chartStock, {
-      timeframe: prefs.tf,
+      timeframe: isNiftyPop ? (state.popupNiftyTf || 5) : prefs.tf,
       showVWAP: true,
       showZones: prefs.showOB,
       obMode: prefs.obMode,
@@ -2799,8 +2815,9 @@ function bindEvents(root) {
     };
     const prefs = getChartPrefs();
     const af = activeFilters();
+    const isNiftyPop = normalizeChartTitleSymbol(sum.symbol) === "NIFTY 50";
     chart.update(chartStock, {
-      timeframe: prefs.tf,
+      timeframe: isNiftyPop ? (state.popupNiftyTf || 5) : prefs.tf,
       showVWAP: true,
       showZones: prefs.showOB,
       obMode: prefs.obMode,
@@ -2824,16 +2841,26 @@ function bindEvents(root) {
         root.querySelector("#rl-popup-nifty-tip"),
         prefs,
         state.popupSideTarget,
+        { tfOverride: state.popupSideTf ?? (state.popupSideTarget === "NIFTY 50" ? 5 : prefs.tf) },
       );
     }
   }
 
   root.querySelectorAll("[data-sum-tf]").forEach((btn) =>
     btn.addEventListener("click", () => {
-      setChartPrefs({ tf: Number(btn.dataset.sumTf) || 10 });
+      const nextTf = Number(btn.dataset.sumTf) || 10;
+      if (state.popupSummary && normalizeChartTitleSymbol(state.popupSummary.symbol) === "NIFTY 50") {
+        state.popupNiftyTf = nextTf;
+      } else {
+        setChartPrefs({ tf: nextTf });
+      }
       render();
     }),
   );
+  root.querySelector("#rl-popup-side-tf")?.addEventListener("change", (e) => {
+    state.popupSideTf = Number(e.target.value) || 5;
+    render();
+  });
   root.querySelectorAll(".rl-ind-menu").forEach((menu) => {
     menu.addEventListener("toggle", () => {
       state.indMenuOpen = menu.open;

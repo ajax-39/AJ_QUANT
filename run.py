@@ -118,6 +118,31 @@ def check_tests(skip):
     return f"{m.group(1)} passed" if m else "passed"
 
 
+def free_port(port):
+    """Terminate any existing process listening on `port` before starting."""
+    if os.name == "nt":
+        res = run_silent(["netstat", "-ano", "-p", "TCP"])
+        pids = set()
+        for line in (res.stdout or "").splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[3].upper() == "LISTENING":
+                addr = parts[1]
+                if addr.endswith(f":{port}") and parts[4].isdigit() and int(parts[4]) > 0:
+                    pids.add(parts[4])
+        for pid in pids:
+            print(f"  Freeing port {port} (killing PID {pid})...", flush=True)
+            run_silent(["taskkill", "/F", "/PID", pid])
+        if pids:
+            time.sleep(0.5)
+    else:
+        res = run_silent(["lsof", "-ti", f"tcp:{port}"])
+        for pid in (res.stdout or "").split():
+            if pid.isdigit():
+                print(f"  Freeing port {port} (killing PID {pid})...", flush=True)
+                run_silent(["kill", "-9", pid])
+                time.sleep(0.3)
+
+
 # ── browser + tunnel ─────────────────────────────────────────────────────────
 
 def open_browser_when_ready(port):
@@ -160,6 +185,8 @@ def main():
     print("  -------------------------------------", flush=True)
     print("  Starting... (Ctrl+C to stop)", flush=True)
     print(flush=True)
+
+    free_port(args.port)
 
     if not args.no_browser:
         threading.Thread(target=open_browser_when_ready,

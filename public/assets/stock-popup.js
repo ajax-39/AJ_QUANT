@@ -1,7 +1,7 @@
 import { createStockChart } from "./chart-loader.js";
 import { formatDisplayDate } from "./format.js";
 import { renderSectorRankBadgeHtml, ensureUniversalStockSignals } from "./universal-table-filter.js";
-import { fetchIndexSummary, mountSideIndexChart } from "./stock-chart-modal.js";
+import { fetchIndexSummary, mountSideIndexChart, normalizeChartTitleSymbol } from "./stock-chart-modal.js";
 import { renderBookmarkBtnHtml, openBookmarkDialog } from "./bookmarks.js";
 import {
   getChartPrefs,
@@ -23,6 +23,8 @@ const popupState = {
   sideSummary: null,
   sideLoading: false,
   sideChart: null,
+  sideTf: null,
+  niftyTf: 5,
   queue: [],
   index: 0,
   indMenuOpen: false,
@@ -178,27 +180,32 @@ function renderPopup() {
   backdrop.hidden = false;
 
   const prefs = getChartPrefs();
-  const sym = popupState.symbol;
+  const rawSym = popupState.symbol;
+  const sym = normalizeChartTitleSymbol(rawSym);
+  const isNiftyMain = sym === "NIFTY 50";
+  const activeTf = isNiftyMain ? (popupState.niftyTf || 5) : prefs.tf;
   const qLen = popupState.queue.length;
   const idx = popupState.index;
   const sum = popupState.summary;
   const badgeDate = sum?.date || popupState.date || "";
   const badgeSector = popupState.stock?.sector || sum?.sector || "";
-  const sectorBadgeHtml = renderSectorRankBadgeHtml({
-    symbol: sym,
-    sector: badgeSector,
-    date: badgeDate,
-    onReady: () => {
-      const el = document.getElementById("sp-sector-badge");
-      if (el && popupState.symbol === sym) {
-        el.innerHTML = renderSectorRankBadgeHtml({
-          symbol: sym,
-          sector: popupState.stock?.sector || popupState.summary?.sector || "",
-          date: popupState.summary?.date || popupState.date || "",
-        });
-      }
-    },
-  });
+  const sectorBadgeHtml = isNiftyMain
+    ? ""
+    : renderSectorRankBadgeHtml({
+        symbol: sym,
+        sector: badgeSector,
+        date: badgeDate,
+        onReady: () => {
+          const el = document.getElementById("sp-sector-badge");
+          if (el && normalizeChartTitleSymbol(popupState.symbol) === sym) {
+            el.innerHTML = renderSectorRankBadgeHtml({
+              symbol: sym,
+              sector: popupState.stock?.sector || popupState.summary?.sector || "",
+              date: popupState.summary?.date || popupState.date || "",
+            });
+          }
+        },
+      });
 
   const sideTarget = sym === "NIFTY 50" ? null : popupState.sideTarget;
   const isSplit = Boolean(sideTarget);
@@ -222,15 +229,15 @@ function renderPopup() {
               : ""
           }
           <span><b>${esc(sym)}</b></span>
-          <span id="sp-sector-badge" class="${sideTarget && !isNiftySide ? "is-side-active" : ""}">${sectorBadgeHtml}</span>
+          ${sectorBadgeHtml ? `<span id="sp-sector-badge" class="${sideTarget && !isNiftySide ? "is-side-active" : ""}">${sectorBadgeHtml}</span>` : ""}
           ${sum?.date ? `<span class="rl-muted" style="font-size:11px">${esc(formatDisplayDate(sum.date))}</span>` : ""}
           ${[1, 5, 10, 15, 30]
             .map(
               (tf) =>
-                `<button type="button" class="rl-btn ${prefs.tf === tf ? "active" : ""}" data-sp-tf="${tf}">${tf}M</button>`,
+                `<button type="button" class="rl-btn ${activeTf === tf ? "active" : ""}" data-sp-tf="${tf}">${tf}M</button>`,
             )
             .join("")}
-          ${renderIndicatorMenuHtml(prefs, { open: popupState.indMenuOpen })}
+          ${renderIndicatorMenuHtml(prefs, { open: popupState.indMenuOpen, isNifty: isNiftyMain })}
         </div>
         <div class="rl-group">
           <span id="sp-popup-tooltip" class="rl-muted" style="font-size:12px">Hover chart for OHLC</span>
@@ -245,7 +252,7 @@ function renderPopup() {
           ? `<div class="rl-chart-split">
                <div id="sp-popup-chart" class="tradingview-chart rl-chart-main">${mainBodyHtml}</div>
                <div class="rl-chart-nifty">
-                 <div class="rl-chart-nifty-head"><b>${esc(sideTarget)}</b><span id="sp-popup-nifty-tip" class="rl-muted">Hover ${esc(sideTarget)}</span></div>
+                 <div class="rl-chart-nifty-head"><b>${esc(sideTarget)}</b><select id="sp-popup-side-tf" class="rl-side-tf-select" title="Side chart timeframe">${[1, 5, 10, 15, 30].map((tf) => `<option value="${tf}" ${(popupState.sideTf ?? (isNiftySide ? 5 : prefs.tf)) === tf ? "selected" : ""}>${tf}M</option>`).join("")}</select><span id="sp-popup-nifty-tip" class="rl-muted">Hover ${esc(sideTarget)}</span></div>
                  <div id="sp-popup-nifty-chart" class="tradingview-chart rl-chart-nifty-canvas">${
                    popupState.sideLoading
                      ? `<div class="rl-empty">Loading ${esc(sideTarget)}…</div>`
@@ -297,8 +304,9 @@ function renderPopup() {
       allFourMarker: sum.allFourMarker || null,
     };
     chart.update(chartStock, {
-      timeframe: prefs.tf,
-      showVWAP: true,
+      timeframe: activeTf,
+      showVWAP: prefs.showVWAP !== false,
+      niftyShowVWAP: !!prefs.niftyShowVWAP,
       showZones: prefs.showOB,
       obMode: prefs.obMode,
       filterObBySide: prefs.filterObBySide,
@@ -308,7 +316,9 @@ function renderPopup() {
       showLevels: prefs.showSR,
       showOrb: prefs.showORB,
       showPivots: prefs.showPivots,
+      showCisd: prefs.showCisd,
       showEma: prefs.showEma,
+      niftyShowEma: !!prefs.niftyShowEma,
       showObScore: prefs.showObScore,
       showRulesTable: sum.symbol !== "NIFTY 50",
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
@@ -324,15 +334,25 @@ function renderPopup() {
       backdrop.querySelector("#sp-popup-nifty-tip"),
       prefs,
       sideTarget,
+      { tfOverride: popupState.sideTf ?? (isNiftySide ? 5 : prefs.tf) },
     );
   }
 
   backdrop.querySelectorAll("[data-sp-tf]").forEach((btn) =>
     btn.addEventListener("click", () => {
-      setChartPrefs({ tf: Number(btn.dataset.spTf) || 10 });
+      const nextTf = Number(btn.dataset.spTf) || 10;
+      if (isNiftyMain) {
+        popupState.niftyTf = nextTf;
+      } else {
+        setChartPrefs({ tf: nextTf });
+      }
       renderPopup();
     }),
   );
+  backdrop.querySelector("#sp-popup-side-tf")?.addEventListener("change", (e) => {
+    popupState.sideTf = Number(e.target.value) || 5;
+    renderPopup();
+  });
 
   backdrop.querySelectorAll(".rl-ind-menu").forEach((menu) => {
     menu.addEventListener("toggle", () => {
@@ -366,6 +386,9 @@ function renderPopup() {
   const toggleSideChart = async (targetName) => {
     if (!targetName) return;
     popupState.sideTarget = popupState.sideTarget === targetName ? null : targetName;
+    if (popupState.sideTarget) {
+      popupState.sideTf = popupState.sideTarget === "NIFTY 50" ? 5 : null;
+    }
     const d = popupState.summary?.date || popupState.stock?.sessionDate || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
     if (
       popupState.sideTarget &&
@@ -449,6 +472,7 @@ window.OrderbookStockPopup = {
     popupState.index = Math.max(0, Math.min(popupState.queue.length - 1, index));
     popupState.onOpenDetail = onOpenDetail;
     popupState.summary = null;
+    popupState.niftyTf = 5;
     fetchSummaryIfNeeded();
   },
   close: closePopup,

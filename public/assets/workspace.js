@@ -38,6 +38,8 @@ import {
   sortNumericRows,
   renderSortableThHtml,
   renderUniversalFilterMenuHtml,
+  renderExclusiveSectorBucketsHtml,
+  renderObQualityTagsHtml,
   bindUniversalTableInteractions,
   formatSignedPctText,
 } from "./universal-table-filter.js";
@@ -188,23 +190,27 @@ export function createWorkspace({ getState, actions: A }) {
   }
   function captureHomePositions() {
     const map = new Map();
-    if (!homeRoot) return map;
-    for (const el of homeRoot.querySelectorAll(".home-rank-card[data-open-stock]")) {
-      const panel = el.closest("[data-engine-card]");
-      const col = el.classList.contains("bullish") ? "bull" : "bear";
-      const key = `eng|${panel?.dataset.engineCard || ""}|${col}|${el.dataset.openStock}`;
-      const r = el.getBoundingClientRect();
-      map.set(key, { top: r.top, left: r.left, rank: Number(el.dataset.rank || 0) });
-    }
-    for (const el of homeRoot.querySelectorAll("[data-home-flow-sector]")) {
-      const key = `sec|${el.dataset.homeFlowSector}`;
-      const r = el.getBoundingClientRect();
-      map.set(key, { top: r.top, left: r.left, rank: Number(el.dataset.rank || 0) });
+    const alertsRoot = $("alerts-view");
+    for (const container of [homeRoot, alertsRoot].filter(Boolean)) {
+      for (const el of container.querySelectorAll(".home-rank-card[data-open-stock]")) {
+        const panel = el.closest("[data-engine-card]");
+        const col = el.classList.contains("bullish") ? "bull" : "bear";
+        const key = `eng|${panel?.dataset.engineCard || ""}|${col}|${el.dataset.openStock}`;
+        const r = el.getBoundingClientRect();
+        map.set(key, { top: r.top, left: r.left, rank: Number(el.dataset.rank || 0) });
+      }
+      for (const el of container.querySelectorAll("[data-home-flow-sector]")) {
+        const key = `sec|${el.dataset.homeFlowSector}`;
+        const r = el.getBoundingClientRect();
+        map.set(key, { top: r.top, left: r.left, rank: Number(el.dataset.rank || 0) });
+      }
     }
     return map;
   }
   function playHomeFlipAnimations(prevMap) {
-    if (!homeRoot || !prevMap?.size) return;
+    const alertsRoot = $("alerts-view");
+    const containers = [homeRoot, alertsRoot].filter(Boolean);
+    if (!containers.length || !prevMap?.size) return;
     const animateEl = (el, prev, rankDelta) => {
       if (prev) {
         const r = el.getBoundingClientRect();
@@ -226,25 +232,27 @@ export function createWorkspace({ getState, actions: A }) {
         setTimeout(() => el.classList.remove(cls), 2700);
       }
     };
-    for (const el of homeRoot.querySelectorAll(".home-rank-card[data-open-stock]")) {
-      const panel = el.closest("[data-engine-card]");
-      const col = el.classList.contains("bullish") ? "bull" : "bear";
-      const key = `eng|${panel?.dataset.engineCard || ""}|${col}|${el.dataset.openStock}`;
-      const prev = prevMap.get(key);
-      const curRank = Number(el.dataset.rank || 0);
-      const rankDelta = prev && curRank && prev.rank !== curRank ? prev.rank - curRank : 0;
-      animateEl(el, prev, rankDelta);
-    }
-    for (const el of homeRoot.querySelectorAll("[data-home-flow-sector]")) {
-      const key = `sec|${el.dataset.homeFlowSector}`;
-      const prev = prevMap.get(key);
-      const curRank = Number(el.dataset.rank || 0);
-      const rankDelta = prev && curRank && prev.rank !== curRank ? prev.rank - curRank : 0;
-      animateEl(el, prev, rankDelta);
+    for (const container of containers) {
+      for (const el of container.querySelectorAll(".home-rank-card[data-open-stock]")) {
+        const panel = el.closest("[data-engine-card]");
+        const col = el.classList.contains("bullish") ? "bull" : "bear";
+        const key = `eng|${panel?.dataset.engineCard || ""}|${col}|${el.dataset.openStock}`;
+        const prev = prevMap.get(key);
+        const curRank = Number(el.dataset.rank || 0);
+        const rankDelta = prev && curRank && prev.rank !== curRank ? prev.rank - curRank : 0;
+        animateEl(el, prev, rankDelta);
+      }
+      for (const el of container.querySelectorAll("[data-home-flow-sector]")) {
+        const key = `sec|${el.dataset.homeFlowSector}`;
+        const prev = prevMap.get(key);
+        const curRank = Number(el.dataset.rank || 0);
+        const rankDelta = prev && curRank && prev.rank !== curRank ? prev.rank - curRank : 0;
+        animateEl(el, prev, rankDelta);
+      }
     }
   }
   function commitHomeMinuteUpdate(forceFetch = false) {
-    const prevPositions = active === "home" ? captureHomePositions() : null;
+    const prevPositions = (active === "home" || active === "alerts") ? captureHomePositions() : null;
     if (homeSummaryLatest) {
       homeSummaryData = homeSummaryLatest;
       updateHomeRankTracker(homeSummaryData);
@@ -253,12 +261,18 @@ export function createWorkspace({ getState, actions: A }) {
     if (latestFlow) homeFlowDisplayed = latestFlow;
     if (active === "home") {
       if (forceFetch) {
+        homeFlowStore.fetchFlow();
+        loadAlerts(alertsDate || latestTradingSession(Date.now()).date, false);
+      }
+      renderHome();
+      if (prevPositions?.size) requestAnimationFrame(() => playHomeFlipAnimations(prevPositions));
+    } else if (active === "alerts") {
+      if (forceFetch) {
         loadHomeSummary(true).then(() => {
           if (prevPositions?.size) requestAnimationFrame(() => playHomeFlipAnimations(prevPositions));
         });
-        homeFlowStore.fetchFlow();
       } else {
-        renderHome();
+        renderAlerts();
         if (prevPositions?.size) requestAnimationFrame(() => playHomeFlipAnimations(prevPositions));
       }
     }
@@ -273,7 +287,7 @@ export function createWorkspace({ getState, actions: A }) {
         if (force || !homeSummaryData) {
           homeSummaryData = data;
           updateHomeRankTracker(data);
-          if (active === "home") renderHome();
+          if (active === "alerts") renderAlerts();
         }
       }
     } catch {
@@ -547,27 +561,14 @@ export function createWorkspace({ getState, actions: A }) {
     });
 
     const secNet = Number(sectorObj.netFlowCr || 0);
-    const rows = sortedStocks.length
-      ? sortedStocks
-          .map((st) => {
-            const chg = Number(st.changePct || 0);
-            const maxMv = st.maxMovePct;
-            const maxMvCls = maxMv == null ? "muted" : maxMv > 0 ? "positive" : maxMv < 0 ? "negative" : "muted";
-            const net = Number(st.netFlowCr || 0);
-            const inten = Number(st.volumeIntensity || 0);
-            return `
-              <tr class="hsf-row" data-hsf-row="${esc(st.symbol)}">
-                <td><button type="button" class="hsf-stock-btn" data-open-stock="${esc(st.symbol)}" data-stock-date="${esc(activeSessionDate)}">${esc(st.symbol)}</button></td>
-                <td class="num">\u20B9${Number(st.price || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                <td class="num ${chg > 0 ? "positive" : chg < 0 ? "negative" : "muted"}">${chg > 0 ? "+" : ""}${chg.toFixed(2)}%</td>
-                <td class="num ${maxMvCls}">${esc(formatSignedPctText(maxMv))}</td>
-                <td class="num ${net >= 0 ? "positive" : "negative"}">${fmtFlowCr(net, true)}</td>
-                <td class="num muted">${inten.toFixed(2)}\u00D7</td>
-                <td class="center">${st.surge ? '<span class="hsf-surge-badge">\u26A1 SURGE</span>' : '<span class="muted">\u2014</span>'}</td>
-              </tr>`;
-          })
-          .join("")
-      : '<tr><td colspan="7" class="hsf-empty muted">No stocks match the selected filters.</td></tr>';
+    const bucketsHtml = renderExclusiveSectorBucketsHtml({
+      rows: sortedStocks,
+      filterState: homeStockFilter,
+      activeDate: activeSessionDate,
+      tableClass: "hsf-table",
+      rowAttr: (st) => `class="hsf-row" data-hsf-row="${esc(st.symbol)}"`,
+      formatNet: (v) => fmtFlowCr(v, true),
+    });
 
     const filterHtml = renderUniversalFilterMenuHtml({
       f: homeStockFilter,
@@ -578,10 +579,7 @@ export function createWorkspace({ getState, actions: A }) {
       sortOptions: [
         ["netFlowCr", "Net Flow"],
         ["changePct", "Chg %"],
-        ["maxMovePct", "Max Move"],
         ["price", "LTP"],
-        ["volumeIntensity", "Intensity"],
-        ["surge", "Surge"],
       ],
     });
 
@@ -610,22 +608,7 @@ export function createWorkspace({ getState, actions: A }) {
             }
           </div>
         </div>
-        <div class="hsf-table-wrap">
-          <table class="hsf-table">
-            <thead>
-              <tr>
-                <th>Stock</th>
-                ${renderSortableThHtml({ label: "LTP", key: "price", activeKey: homeStockFilter.sortKey, sortDir: homeStockFilter.sortDir, align: "right" })}
-                ${renderSortableThHtml({ label: "Chg %", key: "changePct", activeKey: homeStockFilter.sortKey, sortDir: homeStockFilter.sortDir, align: "right" })}
-                ${renderSortableThHtml({ label: "Max Move", key: "maxMovePct", activeKey: homeStockFilter.sortKey, sortDir: homeStockFilter.sortDir, align: "right" })}
-                ${renderSortableThHtml({ label: "Net Flow", key: "netFlowCr", activeKey: homeStockFilter.sortKey, sortDir: homeStockFilter.sortDir, align: "right" })}
-                ${renderSortableThHtml({ label: "Intensity", key: "volumeIntensity", activeKey: homeStockFilter.sortKey, sortDir: homeStockFilter.sortDir, align: "right" })}
-                ${renderSortableThHtml({ label: "SURGE", key: "surge", activeKey: homeStockFilter.sortKey, sortDir: homeStockFilter.sortDir, align: "center" })}
-              </tr>
-            </thead>
-            <tbody>${rows}</tbody>
-          </table>
-        </div>
+        ${bucketsHtml}
       </div>`;
   }
 
@@ -1178,7 +1161,7 @@ export function createWorkspace({ getState, actions: A }) {
       </section>`;
 
     const sectorFlowSection = buildHomeSectorFlowSection();
-    const markup = `<div class="home-heading"></div><div class="home home-v2">${conf4Section}<section class="home-engines-grid" id="home-engines-grid" aria-label="4-Engine Live Top 5 Summary">${engineOrder.map(renderEngineCard).join("")}</section>${sectorFlowSection}</div>`;
+    const markup = `<div class="home-heading"></div><div class="home home-v2"><div id="home-aplus-ob-host"></div>${sectorFlowSection}</div>`;
     const heading = homeRoot.querySelector(":scope > .home-heading"),
       current = homeRoot.querySelector(":scope > .home");
     if (heading && current) {
@@ -1187,20 +1170,18 @@ export function createWorkspace({ getState, actions: A }) {
       const nextHeading = fragment.content.querySelector(".home-heading");
       if (heading.innerHTML !== nextHeading.innerHTML)
         heading.innerHTML = nextHeading.innerHTML;
-      patchMarkup(current, fragment.content.querySelector(".home").innerHTML);
+      const nextHome = fragment.content.querySelector(".home");
+      const curFlow = current.querySelector("#home-sector-flow-card");
+      const nextFlow = nextHome.querySelector("#home-sector-flow-card");
+      if (curFlow && nextFlow) {
+        patchMarkup(curFlow, nextFlow.innerHTML);
+      } else {
+        patchMarkup(current, nextHome.innerHTML);
+      }
     } else homeRoot.innerHTML = markup;
+    renderAPlusObSection(homeRoot.querySelector("#home-aplus-ob-host"));
     for (const detail of homeRoot.querySelectorAll("details.home-sector"))
       detail.open = expanded.has(detail.dataset.sectorName);
-    for (const detail of homeRoot.querySelectorAll("details.home-conf4-sub")) {
-      const id = detail.dataset.conf4Bucket;
-      if (id && conf4BucketOpen.has(id)) detail.open = conf4BucketOpen.get(id);
-      if (!detail.dataset.toggleBound) {
-        detail.dataset.toggleBound = "1";
-        detail.addEventListener("toggle", () => {
-          if (detail.dataset.conf4Bucket) conf4BucketOpen.set(detail.dataset.conf4Bucket, detail.open);
-        });
-      }
-    }
     const flowCardEl = homeRoot.querySelector("#home-sector-flow-card");
     if (flowCardEl) {
       const secSel = flowCardEl.querySelector("[data-home-flow-select]");
@@ -1502,7 +1483,7 @@ export function createWorkspace({ getState, actions: A }) {
     }
     const targetDate = date || latestTradingSession(Date.now()).date;
     alertsDate = targetDate;
-    if (active === "alerts") renderAlerts();
+    if (active === "home") renderHome();
 
     alertsPollTimer = setInterval(async () => {
       if (reqSeq !== alertsRequestSeq) return;
@@ -1515,7 +1496,7 @@ export function createWorkspace({ getState, actions: A }) {
         const st = await stRes.json();
         if (!st.cached && st.status === "fetching") {
           alertsProgress = st;
-          if (active === "alerts") updateAlertsProgressDom();
+          if (active === "home") updateAlertsProgressDom();
         }
       } catch {}
     }, 450);
@@ -1551,18 +1532,18 @@ export function createWorkspace({ getState, actions: A }) {
         }
         alertsProgress = null;
         alertsFetching = false;
-        if (active === "alerts") renderAlerts();
+        if (active === "home") renderHome();
       }
     }
   }
 
-  function renderAlerts() {
-    const viewEl = $("alerts-view");
+  function renderAPlusObSection(viewEl) {
     if (!viewEl) return;
     if (!alertsData && !alertsFetching) {
       loadAlerts(alertsDate || latestTradingSession(Date.now()).date);
     }
-    const defaultDate = latestTradingSession(Date.now()).date;
+    const sess = latestTradingSession(Date.now());
+    const defaultDate = sess.date;
     const d = alertsData || {
       date: alertsDate || defaultDate,
       cachedHistoricalDates: [],
@@ -1570,6 +1551,8 @@ export function createWorkspace({ getState, actions: A }) {
       bearish: [],
     };
     const activeDate = d.date || alertsDate || defaultDate;
+    const isLiveMarket = Boolean(sess.live && activeDate === sess.date);
+    const nowMs = Date.now();
     const updStr = d.updatedAt ? formatRankTime(d.updatedAt) : "—";
     const visitedMap = loadObVisitedMap()[activeDate] || {};
     const af = alertsFilterState;
@@ -1578,13 +1561,20 @@ export function createWorkspace({ getState, actions: A }) {
       ? ensureUniversalStockSignals(activeDate, {
           smcObTf: 10,
           onReady: () => {
-            if (active === "alerts") renderAlerts();
+            if (active === "home") renderAPlusObSection(viewEl);
           },
         })
       : null;
 
     const filterObList = (rawList, sideKey) => {
       let list = Array.isArray(rawList) ? [...rawList] : [];
+      if (isLiveMarket) {
+        list = list.filter((r) => {
+          if (r.confirmStatus !== "failed") return true;
+          const failTs = Number(r.confirmTime ?? r.closeTime ?? 0);
+          return !failTs || nowMs - failTs < 15 * 60 * 1000;
+        });
+      }
       if (signalsRes) {
         list = enrichRowsWithUniversalSignals(list, signalsRes);
       }
@@ -1605,6 +1595,7 @@ export function createWorkspace({ getState, actions: A }) {
         alertCloseTime: (r) => r.alertCloseTime,
         confirmTime: (r) => r.confirmTime ?? r.closeTime,
         closeTime: (r) => r.closeTime,
+        symbol: (r) => r.symbol,
         sectorRank: (r) => r.sectorRank,
         qualityCount: (r) => (r.isAPlus ? 1 : 0) + (r.cleared1Pct ? 1 : 0) + (r.within1PctCandle ? 1 : 0) + (r.emaTouch ? 1 : 0),
         score: (r) => r.score,
@@ -1627,16 +1618,16 @@ export function createWorkspace({ getState, actions: A }) {
           title,
         }).replace("<th ", `<th data-ob-sort-side="${sideKey}" `);
       return `
-        <div class="sf-table-wrap">
+        <div class="sf-table-wrap ob-created-scroll">
           <table class="sf-table ob-created-table">
             <thead>
               <tr>
                 <th style="width:28px" title="Visited">&#10003;</th>
-                ${thBtn("Alert OB", "alertCloseTime", "Pre-close alert time (1m before 10M candle close)")}
-                ${thBtn("Confirm OB", "confirmTime", "OB confirmation time (10M candle close)")}
-                <th>Symbol</th>
+                ${thBtn("Alert", "alertCloseTime", "Pre-close alert time (1m before 10M candle close)")}
+                ${thBtn("Confirm", "confirmTime", "OB confirmation time (10M candle close)")}
+                ${thBtn("Symbol", "symbol", "Sort alphabetically by Symbol")}
                 ${thBtn("Sector", "sectorRank", "Sector rank at OB formation time")}
-                ${thBtn("OB Quality", "qualityCount", "Matching OB quality tags (A+, >1%, <1%, EMA)")}
+                ${thBtn("Quality", "qualityCount", "Matching OB quality tags (A+, >1%, <1%, EMA)")}
                 ${thBtn("Score", "score", "OB Quality Score (0/3 to 3/3)")}
                 ${thBtn("% Chg", "changePct", "Session % Change")}
               </tr>
@@ -1662,28 +1653,7 @@ export function createWorkspace({ getState, actions: A }) {
                           : r.confirmStatus === "pending"
                             ? `<span class="rl-muted" title="10M candle still forming">Pending</span>`
                             : esc(r.confirmTimeIst || r.timeIst || "—");
-                        const qualTags = [];
-                        if (r.isAPlus) {
-                          qualTags.push(`<span class="ob-q-tag is-aplus" title="A+ Multi-Level Breakout: OB pattern touched 2+ key levels (PDHL + 30M/1H ORB)">A+</span>`);
-                        }
-                        if (r.cleared1Pct) {
-                          const roomTip = r.nextLevelLabel != null && r.nextLevelDistPct != null
-                            ? `Next Level >1%: Next level (${r.nextLevelLabel}) is ${r.nextLevelDistPct}% away`
-                            : "Next Level >1%: Open sky (>= 1% room ahead)";
-                          qualTags.push(`<span class="ob-q-tag is-room" title="${esc(roomTip)}">&gt;1%</span>`);
-                        }
-                        if (r.within1PctCandle) {
-                          const cTip = r.candlePct != null
-                            ? `OB Candle <1%: Candle body is ${r.candlePct}% (<= 1%)`
-                            : "OB Candle <1%: Compact candle body (<= 1%)";
-                          qualTags.push(`<span class="ob-q-tag is-tight" title="${esc(cTip)}">&lt;1%</span>`);
-                        }
-                        if (r.emaTouch) {
-                          qualTags.push(`<span class="ob-q-tag is-ema" title="EMA Touch: OB pattern touched 9 EMA or 20 EMA on 10M">EMA</span>`);
-                        }
-                        const qualHtml = qualTags.length
-                          ? `<div class="ob-qual-tags">${qualTags.join("")}</div>`
-                          : `<span class="rl-muted">—</span>`;
+                        const qualHtml = renderObQualityTagsHtml(r);
                         return `<tr class="ob-created-row ${r.side === "BULL" ? "bullish" : "bearish"}${visited ? " is-visited" : ""}">
                           <td><button type="button" class="ob-tick-btn${visited ? " is-on" : ""}" data-ob-visit-date="${esc(activeDate)}" data-ob-visit-key="${esc(entryKey)}" title="${visited ? "Mark as unvisited" : "Mark as visited"}">${visited ? "✓" : ""}</button></td>
                           <td class="hr-time">${esc(alertTxt)}</td>
@@ -1722,7 +1692,7 @@ export function createWorkspace({ getState, actions: A }) {
               showStatusPill: true,
             })}
             <button type="button" id="alerts-scan-btn" class="button primary" ${alertsFetching ? "disabled" : ""}>${alertsFetching ? "Refreshing..." : "Refresh"}</button>
-            ${renderUniversalFilterMenuHtml(af, { sectors: allSectors })}
+            ${renderUniversalFilterMenuHtml({ f: af, sectors: allSectors })}
           </div>
           <div class="muted" style="font-size:12px">
             10M Unfiltered OB (≤ 1:00 PM IST) · Newest first · Last update: <b>${esc(updStr)}</b>
@@ -1738,9 +1708,9 @@ export function createWorkspace({ getState, actions: A }) {
         }</div>
       </section>
 
-      <section class="workspace-card home-tracker-panel" aria-label="OB Created">
+      <section class="workspace-card home-tracker-panel" aria-label="A+ OB">
         <header class="home-engine-head">
-          <h3>OB Created <small class="muted">(All 10M OBs · No Subfilters · Sector &amp; Score)</small></h3>
+          <h3>A+ OB <small class="muted">(All 10M OBs · Sector &amp; Score)</small></h3>
         </header>
         <div class="home-engine-cols">
           <div class="home-engine-col bull">
@@ -1764,16 +1734,15 @@ export function createWorkspace({ getState, actions: A }) {
     bindDateCalendar(viewEl, {
       id: "alerts-ob-date",
       date: activeDate,
-      onRefresh: () => renderAlerts(),
+      onRefresh: () => renderAPlusObSection(viewEl),
       onSelectDate: (picked) => {
         alertsData = null;
         alertsDate = picked;
         loadAlerts(picked, false);
       },
     });
-    bindUniversalTableInteractions(viewEl, af, {
-      onFilterChange: () => renderAlerts(),
-      onSortChange: () => renderAlerts(),
+    bindUniversalTableInteractions(viewEl, () => alertsFilterState, {
+      onUpdate: () => renderAPlusObSection(viewEl),
     });
     viewEl.querySelectorAll("[data-ob-sort-side][data-utf-sort]").forEach((th) => {
       th.addEventListener("click", (ev) => {
@@ -1782,10 +1751,122 @@ export function createWorkspace({ getState, actions: A }) {
         const key = th.dataset.utfSort;
         if (alertsColSort[sideKey] && key) {
           toggleColumnSort(alertsColSort[sideKey], key);
-          renderAlerts();
+          renderAPlusObSection(viewEl);
         }
       });
     });
+  }
+
+  function renderAlerts() {
+    const viewEl = $("alerts-view");
+    if (!viewEl) return;
+    const { snapshot, status } = getState();
+    const rev = status?.revision ?? snapshot[0]?.lastCandleAt ?? 0;
+    if (A.getHomeSummary && (!homeSummaryData || homeSummaryData.revision !== rev)) {
+      loadHomeSummary(false);
+    }
+    const engineOrder = ["orderblock", "tredye", "blockradar", "market-lab"];
+    const fallbackOb = {
+      id: "orderblock",
+      name: "OrderBlock",
+      view: "terminal",
+      scoreLabel: "Conviction",
+      bullish: snapshot.filter((s) => s.direction === "bullish" && s.rank > 0).sort((a, b) => a.rank - b.rank).slice(0, 5),
+      bearish: snapshot.filter((s) => s.direction === "bearish" && s.rank > 0).sort((a, b) => a.rank - b.rank).slice(0, 5),
+    };
+    const renderEngineCard = (engId) => {
+      const eng =
+        homeSummaryData?.engines?.[engId] ||
+        (engId === "orderblock"
+          ? fallbackOb
+          : {
+              id: engId,
+              name: engId === "tredye" ? "Tredye" : engId === "blockradar" ? "BlockRadar" : "Market Lab",
+              view: engId === "market-lab" ? "marketlab" : engId,
+              scoreLabel: "Score",
+              bullish: [],
+              bearish: [],
+            });
+      const renderRows = (rows, side) =>
+        rows.length
+          ? rows
+              .map((r) => {
+                const tr = homeRankState.get(`${engId}|${side}|${r.symbol}`);
+                const delta = tr?.delta;
+                const moveDir = delta == null || delta === 0 ? "flat" : delta > 0 ? "up" : "down";
+                const moveBadge =
+                  moveDir === "flat"
+                    ? '<span class="hr-move flat">—</span>'
+                    : moveDir === "up"
+                      ? `<span class="hr-move up">▲${delta}</span>`
+                      : `<span class="hr-move down">▼${Math.abs(delta)}</span>`;
+                const timeStr = formatRankTime(tr?.updatedAt || r.lastCandleAt || homeSummaryData?.asOf);
+                return `<button type="button" class="home-rank-card ${side}" data-open-stock="${esc(r.symbol)}" data-rank-move="${moveDir}" data-rank="${r.rank}"><span class="hr-rank">#${r.rank}</span>${moveBadge}<b class="hr-sym">${esc(r.symbol)}</b><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong><span class="hr-time">${esc(timeStr)}</span></button>`;
+              })
+              .join("")
+          : '<p class="muted pick-none">Waiting…</p>';
+      return `<article class="workspace-card home-engine-panel" data-engine-card="${esc(engId)}"><header class="home-engine-head"><h3>${esc(eng.name)}</h3><button type="button" class="text-button hr-open-btn" data-navigate="${esc(eng.view)}">Open ↗</button></header><div class="home-engine-cols"><div class="home-engine-col bull"><div class="home-col-head"><h4>Bullish (${(eng.bullish || []).length})</h4><button type="button" class="home-copy-btn" data-home-copy="engine:${esc(engId)}:bullish" title="Copy Bullish Top 5 symbols for TradingView">📋</button></div><div class="home-rank-list">${renderRows(eng.bullish || [], "bullish")}</div></div><div class="home-engine-col bear"><div class="home-col-head"><h4>Bearish (${(eng.bearish || []).length})</h4><button type="button" class="home-copy-btn" data-home-copy="engine:${esc(engId)}:bearish" title="Copy Bearish Top 5 symbols for TradingView">📋</button></div><div class="home-rank-list">${renderRows(eng.bearish || [], "bearish")}</div></div></div></article>`;
+    };
+    const conf4 = homeSummaryData?.confluence4 || { bullish: [], bearish: [] };
+    const renderConf4Rows = (list, side, timeField, emptyMsg) =>
+      list.length
+        ? list
+            .map(
+              (r) =>
+                `<button type="button" class="home-conf4-row ${side}" data-open-stock="${esc(r.symbol)}" data-all4-ts="${r.allFourTs ?? ""}" data-side="${side === "bullish" ? "BULL" : "BEAR"}"><span class="hr-time">${esc(r[timeField] || "—")}</span><b class="hr-sym">${esc(r.symbol)}</b><span class="home-sec-col" data-open-sector="${esc(r.sector || "")}" title="Open ${esc(r.sector || "")} index chart">${esc(r.sector || "—")}</span><strong class="hr-chg ${cls(r.change)}">${pct(r.change)}</strong></button>`,
+            )
+            .join("")
+        : `<p class="muted pick-none">${emptyMsg}</p>`;
+    const renderConf4Buckets = (list, side) => {
+      const ob10mRows = list
+        .filter((r) => (r.smcObTs ?? r.firstObTs) != null)
+        .map((r) => ({ ...r, obDisplayTimeIst: r.smcObTimeIst || r.firstObTimeIst || "—", obDisplayTs: r.smcObTs ?? r.firstObTs }))
+        .sort((a, b) => b.obDisplayTs - a.obDisplayTs || a.symbol.localeCompare(b.symbol));
+      const orbRows = list.filter((r) => r.orbBreakoutTs != null).sort((a, b) => b.orbBreakoutTs - a.orbBreakoutTs || a.symbol.localeCompare(b.symbol));
+      const pdhlRows = list.filter((r) => r.pdhlBreakoutTs != null).sort((a, b) => b.pdhlBreakoutTs - a.pdhlBreakoutTs || a.symbol.localeCompare(b.symbol));
+      const buckets = [
+        { key: "ob10m", title: "OB (10M)", rows: ob10mRows, timeField: "obDisplayTimeIst", empty: "No 10M OB detected yet…" },
+        { key: "orb", title: "30M / 1H ORB Breakout (≤ 1PM)", rows: orbRows, timeField: "orbBreakoutTimeIst", empty: "No ORB breakouts yet…" },
+        { key: "pdhl", title: "PDHL Breakout (≤ 1PM)", rows: pdhlRows, timeField: "pdhlBreakoutTimeIst", empty: "No PDHL breakouts yet…" },
+        { key: "all", title: "All 4/4 Stocks", rows: list, timeField: "firstTimeIst", empty: "No 4/4 Confluence yet…" },
+      ];
+      return buckets
+        .map((b) => {
+          const bucketId = `${side}:${b.key}`;
+          const isOpen = conf4BucketOpen.get(bucketId) ?? (b.key === "ob10m" || b.key === "orb");
+          return `<details class="home-conf4-sub" data-conf4-bucket="${esc(bucketId)}"${isOpen ? " open" : ""}><summary class="home-conf4-subhead"><span class="home-conf4-title"><span class="home-conf4-caret" aria-hidden="true">\u25B8</span>${b.title}</span><span class="home-conf4-submeta"><span>${b.rows.length}</span><button type="button" class="home-copy-btn" data-home-copy="conf4:${side}:${b.key}" title="Copy ${esc(b.title)} symbols for TradingView">📋</button></span></summary><div class="home-rank-list home-scroll-5">${renderConf4Rows(b.rows, side, b.timeField, b.empty)}</div></details>`;
+        })
+        .join("");
+    };
+    const conf4Section = `
+      <section class="workspace-card home-tracker-panel" aria-label="4/4 Confluence Leaders">
+        <header class="home-engine-head">
+          <h3>4/4 Confluence Leaders <small class="muted">(Top 10 in All 4 Engines · 1m)</small></h3>
+        </header>
+        <div class="home-engine-cols">
+          <div class="home-engine-col bull"><div class="home-col-head"><h4>Bullish Leaders (${conf4.bullish.length})</h4></div>${renderConf4Buckets(conf4.bullish, "bullish")}</div>
+          <div class="home-engine-col bear"><div class="home-col-head"><h4>Bearish Leaders (${conf4.bearish.length})</h4></div>${renderConf4Buckets(conf4.bearish, "bearish")}</div>
+        </div>
+      </section>`;
+    viewEl.innerHTML = `<div class="home home-v2">${conf4Section}<section class="home-engines-grid" id="home-engines-grid" aria-label="4-Engine Live Top 5 Summary">${engineOrder.map(renderEngineCard).join("")}</section></div>`;
+    for (const detail of viewEl.querySelectorAll("details.home-conf4-sub")) {
+      const id = detail.dataset.conf4Bucket;
+      if (id && conf4BucketOpen.has(id)) detail.open = conf4BucketOpen.get(id);
+      if (!detail.dataset.toggleBound) {
+        detail.dataset.toggleBound = "1";
+        detail.addEventListener("toggle", () => {
+          if (detail.dataset.conf4Bucket) conf4BucketOpen.set(detail.dataset.conf4Bucket, detail.open);
+        });
+      }
+    }
+    if (!viewEl.dataset.intradayBound) {
+      viewEl.dataset.intradayBound = "1";
+      viewEl.addEventListener("click", (e) => {
+        if (e.target.closest("details.home-conf4-sub > summary [data-home-copy]")) {
+          e.preventDefault();
+        }
+      });
+    }
   }
 
   let bmFilterTag = "all";
@@ -2029,7 +2110,14 @@ export function createWorkspace({ getState, actions: A }) {
     const alertsCopy = e.target.closest("[data-alerts-copy]");
     if (alertsCopy) {
       const side = alertsCopy.dataset.alertsCopy;
-      const list = [...new Set((alertsData?.[side] || []).map((r) => r.symbol))];
+      const scope = alertsCopy.closest(".home-engine-col") || homeRoot;
+      const list = [
+        ...new Set(
+          [...scope.querySelectorAll("[data-open-stock]")]
+            .map((el) => el.dataset.openStock)
+            .filter(Boolean),
+        ),
+      ];
       if (!list.length) {
         A.toast?.("No symbols to copy yet");
         return;
