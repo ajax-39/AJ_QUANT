@@ -32,7 +32,7 @@ import { SnapshotAnalyzer, computeDailyEmaPair } from "./replay/snapshot-analyze
 import { EngineFilterScanner } from "./alerts/engine-filter-scanner.mjs";
 import { computeObCreated } from "./alerts/ob-created.mjs";
 import { ensureFullSessionCached, loadCachedSessionSnapshot } from "./chart-session-cache.mjs";
-import { exchangeSession, latestTradingSession } from "../public/assets/exchange-calendar.js";
+import { exchangeSession, latestTradingSession, activeCalendarSessionDate, istDate, minuteOfDay } from "../public/assets/exchange-calendar.js";
 import { HomeConfluenceTracker } from "./replay/home-confluence-tracker.mjs";
 import { SectorFlowService } from "./sector-flow-service.mjs";
 import { sendJson, sendBytes } from "./http-response.mjs";
@@ -443,12 +443,15 @@ export function createUtilityApi(
         return true;
       }
       if (p === "/api/alerts/ob-created") {
-        const liveDate = market.snapshot?.()?.sessionDate || latestTradingSession(Date.now()).date;
+        const calDate = activeCalendarSessionDate(Date.now());
+        const snapDate = market.snapshot?.()?.sessionDate;
+        const liveDate = snapDate === calDate ? snapDate : calDate;
         const requested = q.get("date") || "";
         const date = requested && /^\d{4}-\d{2}-\d{2}$/.test(requested) ? requested : liveDate;
         let snap = await loadCachedSessionSnapshot(market, date);
         const minThreshold = Math.min(50, Math.max(1, Math.floor((market?.universe?.length || 200) * 0.5)));
-        if ((!snap || !Array.isArray(snap.stocks) || snap.stocks.length < minThreshold) && exchangeSession(date).trading) {
+        const sessionOpened = date !== istDate(Date.now()) || minuteOfDay(Date.now()) >= 555;
+        if (sessionOpened && (!snap || !Array.isArray(snap.stocks) || snap.stocks.length < minThreshold) && exchangeSession(date).trading) {
           try {
             const backfill = await ensureFullSessionCached({ date, market, fallbackProvider: yahooProvider });
             snap = backfill?.snapshot || snap;
@@ -731,7 +734,16 @@ export function createUtilityApi(
             marketHours: !!st?.marketHours,
           });
         };
-        const onTicks = () => {
+        const onTicks = (updates) => {
+          if (Array.isArray(updates) && updates.length) {
+            sendEvent("tick", {
+              updates: updates.map((u) => ({
+                symbol: u.isIndex ? (u.symbol === "NIFTY" ? "NIFTY 50" : u.symbol) : u.symbol,
+                isIndex: !!u.isIndex,
+                bar: u.bar,
+              })),
+            });
+          }
           if (tickTimer) return;
           tickTimer = setTimeout(() => {
             tickTimer = null;

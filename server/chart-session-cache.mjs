@@ -55,7 +55,7 @@ export async function ensureStockSessionCached({ date, symbol, market, now = Dat
   const bounds = expectedSessionBounds(date, marketSession(now), now);
   const existingBars = marketMatch?.bars || [];
   const barGaps = bounds
-    ? findBarGaps(existingBars, bounds.startMs, bounds.endMs, { minRun: 3 })
+    ? findBarGaps(existingBars, bounds.startMs, bounds.endMs, { minRun: 1 })
     : { hasGaps: false };
 
   const repairKey = `${date}|${sym}`;
@@ -64,7 +64,7 @@ export async function ensureStockSessionCached({ date, symbol, market, now = Dat
   const canFetchFallback = typeof market?.provider?.stock === "function";
 
   let dailyLevels = null;
-  if ((!existingBars.length || barGaps.hasGaps) && now - lastRepair > 60_000 && (canFetchExact || canFetchFallback)) {
+  if ((!existingBars.length || barGaps.hasGaps) && now - lastRepair > 15_000 && (canFetchExact || canFetchFallback)) {
     if (!inflightByStock.has(repairKey)) {
       const job = (async () => {
         stockRepairCooldown.set(repairKey, now);

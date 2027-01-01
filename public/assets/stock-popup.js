@@ -1,7 +1,13 @@
 import { createStockChart } from "./chart-loader.js";
 import { formatDisplayDate } from "./format.js";
 import { renderSectorRankBadgeHtml, ensureUniversalStockSignals } from "./universal-table-filter.js";
-import { fetchIndexSummary, mountSideIndexChart, normalizeChartTitleSymbol } from "./stock-chart-modal.js";
+import {
+  fetchIndexSummary,
+  mountSideIndexChart,
+  normalizeChartTitleSymbol,
+  mergeLiveBarIntoBars,
+  isTickForChartSymbol,
+} from "./stock-chart-modal.js";
 import { renderBookmarkBtnHtml, openBookmarkDialog } from "./bookmarks.js";
 import {
   getChartPrefs,
@@ -22,7 +28,11 @@ const popupState = {
   sideTarget: null,
   sideSummary: null,
   sideLoading: false,
+  chart: null,
+  chartStock: null,
+  chartOpts: null,
   sideChart: null,
+  gapHealCooldown: new Map(),
   sideTf: null,
   niftyTf: 5,
   queue: [],
@@ -303,7 +313,7 @@ function renderPopup() {
       confluenceMarkers: sum.confluence4Events || [],
       allFourMarker: sum.allFourMarker || null,
     };
-    chart.update(chartStock, {
+    const chartOpts = {
       timeframe: activeTf,
       showVWAP: prefs.showVWAP !== false,
       niftyShowVWAP: !!prefs.niftyShowVWAP,
@@ -323,7 +333,11 @@ function renderPopup() {
       showRulesTable: sum.symbol !== "NIFTY 50",
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
       volMode: prefs.volMode,
-    });
+    };
+    popupState.chart = chart;
+    popupState.chartStock = chartStock;
+    popupState.chartOpts = chartOpts;
+    chart.update(chartStock, chartOpts);
   }
   popupState.sideChart?.remove?.();
   popupState.sideChart = null;
@@ -458,6 +472,53 @@ if (!window.__spPopupKeyBound) {
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
       document.getElementById("sp-popup-next")?.click();
+    }
+  });
+  window.addEventListener("orderbook-live-tick", (e) => {
+    if (!popupState.symbol || !popupState.summary?.available) return;
+    const updates = e.detail?.updates;
+    if (!Array.isArray(updates) || !updates.length) return;
+    const todayIst = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    const activeDate = popupState.summary.date || popupState.date || todayIst;
+    if (activeDate !== todayIst) return;
+
+    const mainSym = popupState.summary.symbol || popupState.symbol;
+    for (const u of updates) {
+      if (u.bar?.sessionDate && u.bar.sessionDate !== todayIst) continue;
+      if (popupState.chart && popupState.chartStock && popupState.chartOpts && isTickForChartSymbol(u, mainSym)) {
+        const res = mergeLiveBarIntoBars(popupState.summary.bars, u.bar);
+        if (res.changed) {
+          popupState.summary.bars = res.bars;
+          if (popupState.summary.orderblockStock) popupState.summary.orderblockStock.bars = res.bars;
+          popupState.chartStock = { ...popupState.chartStock, bars: res.bars, lastCandleAt: res.bars.at(-1)?.time };
+          popupState.chart.update(popupState.chartStock, popupState.chartOpts);
+          if (res.hasGap) {
+            const lastHeal = popupState.gapHealCooldown.get(mainSym) || 0;
+            if (Date.now() - lastHeal > 15000) {
+              popupState.gapHealCooldown.set(mainSym, Date.now());
+              fetch(`/api/replay/summary?date=${encodeURIComponent(activeDate)}&symbol=${encodeURIComponent(mainSym)}`)
+                .then((r) => r.json())
+                .then((fresh) => {
+                  if (fresh?.available && fresh.bars?.length && popupState.symbol && normalizeChartTitleSymbol(popupState.symbol) === normalizeChartTitleSymbol(mainSym)) {
+                    popupState.summary.bars = fresh.bars;
+                    if (popupState.summary.orderblockStock) popupState.summary.orderblockStock.bars = fresh.bars;
+                    popupState.chartStock = { ...popupState.chartStock, bars: fresh.bars, lastCandleAt: fresh.bars.at(-1)?.time };
+                    popupState.chart?.update(popupState.chartStock, popupState.chartOpts);
+                  }
+                })
+                .catch(() => {});
+            }
+          }
+        }
+      }
+      if (popupState.sideChart && popupState.sideSummary?.available && isTickForChartSymbol(u, popupState.sideTarget)) {
+        const res = mergeLiveBarIntoBars(popupState.sideSummary.bars, u.bar);
+        if (res.changed && popupState.sideChart.__liveStockBase && popupState.sideChart.__liveOpts) {
+          popupState.sideSummary.bars = res.bars;
+          popupState.sideChart.__liveStockBase = { ...popupState.sideChart.__liveStockBase, bars: res.bars, lastCandleAt: res.bars.at(-1)?.time };
+          popupState.sideChart.update(popupState.sideChart.__liveStockBase, popupState.sideChart.__liveOpts);
+        }
+      }
     }
   });
 }

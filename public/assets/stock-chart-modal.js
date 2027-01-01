@@ -30,6 +30,43 @@ export function normalizeChartTitleSymbol(sym) {
   return /^(NIFTY(\s*50)?|\^NSEI)$/i.test(s) ? "NIFTY 50" : s;
 }
 
+export function mergeLiveBarIntoBars(bars, bar) {
+  if (!bar || !Number.isFinite(bar.time) || !Number.isFinite(bar.close)) {
+    return { bars: bars || [], changed: false, hasGap: false };
+  }
+  const list = Array.isArray(bars) ? bars : [];
+  if (!list.length) {
+    return { bars: [{ ...bar }], changed: true, hasGap: false };
+  }
+  const last = list[list.length - 1];
+  if (last.time === bar.time) {
+    const nextBar = {
+      ...last,
+      time: bar.time,
+      open: last.open,
+      high: Math.max(last.high, bar.high ?? bar.close),
+      low: Math.min(last.low, bar.low ?? bar.close),
+      close: bar.close,
+      volume: Math.max(last.volume || 0, bar.volume || 0),
+    };
+    const next = list.slice();
+    next[next.length - 1] = nextBar;
+    return { bars: next, changed: true, hasGap: false };
+  }
+  if (bar.time > last.time) {
+    const hasGap = bar.time - last.time > 60000;
+    return { bars: [...list, { ...bar }], changed: true, hasGap };
+  }
+  return { bars: list, changed: false, hasGap: false };
+}
+
+export function isTickForChartSymbol(update, targetSym) {
+  if (!update || !targetSym) return false;
+  const uSym = normalizeChartTitleSymbol(update.symbol).toUpperCase();
+  const tSym = normalizeChartTitleSymbol(targetSym).toUpperCase();
+  return uSym === tSym;
+}
+
 export function mountSideIndexChart(containerEl, sum, tipEl, prefs = getChartPrefs(), label = "NIFTY 50", { tfOverride = null } = {}) {
   if (!containerEl || !sum?.available || !sum.bars?.length) return null;
   const chart = createStockChart(containerEl, {
@@ -52,7 +89,7 @@ export function mountSideIndexChart(containerEl, sum, tipEl, prefs = getChartPre
     dailyEma: sum.dailyEma ?? null,
   };
   const isNifty = /^(NIFTY(\s*50)?|\^NSEI)$/i.test(String(chartStock.symbol || label));
-  chart.update(chartStock, {
+  const chartOpts = {
     timeframe: tfOverride ?? (isNifty ? 5 : prefs.tf),
     showVWAP: prefs.showVWAP !== false,
     niftyShowVWAP: !!prefs.niftyShowVWAP,
@@ -67,7 +104,11 @@ export function mountSideIndexChart(containerEl, sum, tipEl, prefs = getChartPre
     showRulesTable: false,
     showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
     volMode: prefs.volMode,
-  });
+    isSideChart: true,
+  };
+  chart.update(chartStock, chartOpts);
+  chart.__liveOpts = chartOpts;
+  chart.__liveStockBase = chartStock;
   return chart;
 }
 
@@ -86,8 +127,11 @@ const modalState = {
   indMenuOpen: false,
   chart: null,
   sideChart: null,
+  chartStock: null,
+  chartOpts: null,
   backdrop: null,
   keyBound: false,
+  gapHealCooldown: new Map(),
 };
 
 function ensureReplayCss() {
@@ -128,6 +172,53 @@ function bindGlobalKeys() {
     } else if (e.key === "Escape") {
       e.preventDefault();
       closeModal();
+    }
+  });
+  window.addEventListener("orderbook-live-tick", (e) => {
+    if (!modalState.backdrop || !modalState.summary?.available) return;
+    const updates = e.detail?.updates;
+    if (!Array.isArray(updates) || !updates.length) return;
+    const todayIst = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    if (modalState.date && modalState.date !== todayIst) return;
+
+    const mainSym = modalState.summary.symbol;
+    for (const u of updates) {
+      if (u.bar?.sessionDate && u.bar.sessionDate !== todayIst) continue;
+      if (modalState.chart && modalState.chartStock && modalState.chartOpts && isTickForChartSymbol(u, mainSym)) {
+        const res = mergeLiveBarIntoBars(modalState.summary.bars, u.bar);
+        if (res.changed) {
+          modalState.summary.bars = res.bars;
+          if (modalState.summary.orderblockStock) modalState.summary.orderblockStock.bars = res.bars;
+          modalState.chartStock = { ...modalState.chartStock, bars: res.bars, lastCandleAt: res.bars.at(-1)?.time };
+          modalState.chart.update(modalState.chartStock, modalState.chartOpts);
+          if (res.hasGap) {
+            const lastHeal = modalState.gapHealCooldown.get(mainSym) || 0;
+            if (Date.now() - lastHeal > 15000) {
+              modalState.gapHealCooldown.set(mainSym, Date.now());
+              const item = modalState.queue[modalState.index];
+              const healUrl = item?.kind === "sector"
+                ? `/api/replay/sector-chart?date=${encodeURIComponent(modalState.date)}&sector=${encodeURIComponent(item.sector || item.sym)}`
+                : `/api/replay/summary?date=${encodeURIComponent(modalState.date)}&symbol=${encodeURIComponent(mainSym)}`;
+              fetch(healUrl).then((r) => r.json()).then((fresh) => {
+                if (fresh?.available && fresh.bars?.length && modalState.backdrop && modalState.summary?.symbol === mainSym) {
+                  modalState.summary.bars = fresh.bars;
+                  if (modalState.summary.orderblockStock) modalState.summary.orderblockStock.bars = fresh.bars;
+                  modalState.chartStock = { ...modalState.chartStock, bars: fresh.bars, lastCandleAt: fresh.bars.at(-1)?.time };
+                  modalState.chart?.update(modalState.chartStock, modalState.chartOpts);
+                }
+              }).catch(() => {});
+            }
+          }
+        }
+      }
+      if (modalState.sideChart && modalState.sideSummary?.available && isTickForChartSymbol(u, modalState.sideTarget)) {
+        const res = mergeLiveBarIntoBars(modalState.sideSummary.bars, u.bar);
+        if (res.changed && modalState.sideChart.__liveStockBase && modalState.sideChart.__liveOpts) {
+          modalState.sideSummary.bars = res.bars;
+          modalState.sideChart.__liveStockBase = { ...modalState.sideChart.__liveStockBase, bars: res.bars, lastCandleAt: res.bars.at(-1)?.time };
+          modalState.sideChart.update(modalState.sideChart.__liveStockBase, modalState.sideChart.__liveOpts);
+        }
+      }
     }
   });
 }
@@ -348,7 +439,7 @@ function renderModal() {
       confluenceMarkers: sum.confluence4Events || [],
       allFourMarker: sum.allFourMarker || null,
     };
-    chart.update(chartStock, {
+    const chartOpts = {
       timeframe: activeTf,
       showVWAP: prefs.showVWAP !== false,
       niftyShowVWAP: !!prefs.niftyShowVWAP,
@@ -368,7 +459,10 @@ function renderModal() {
       showRulesTable: !isSectorItem,
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
       volMode: prefs.volMode,
-    });
+    };
+    modalState.chartStock = chartStock;
+    modalState.chartOpts = chartOpts;
+    chart.update(chartStock, chartOpts);
   }
   if (isSplit && sSum?.available && sSum.bars?.length) {
     modalState.sideChart = mountSideIndexChart(

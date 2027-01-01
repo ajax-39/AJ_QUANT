@@ -1,6 +1,6 @@
 import { inspectionAttributes } from "./chart-inspection.js";
 import { rankPositions, rankPositionNote } from "./rank-position.js";
-import { istDate, istGreeting, latestTradingSession } from "./exchange-calendar.js";
+import { istDate, istGreeting, latestTradingSession, activeCalendarSessionDate } from "./exchange-calendar.js";
 import { formatDisplayDate } from "./format.js";
 import { patchMarkup } from "./render-utils.js";
 import { derivativePanel } from "./derivative-panel.js";
@@ -251,7 +251,25 @@ export function createWorkspace({ getState, actions: A }) {
       }
     }
   }
+  let knownLiveCalDate = activeCalendarSessionDate(Date.now());
+  let alertsDatePinned = false;
+  function syncRolloverCalendarDate() {
+    const curCalDate = activeCalendarSessionDate(Date.now());
+    if (curCalDate !== knownLiveCalDate) {
+      knownLiveCalDate = curCalDate;
+      alertsDatePinned = false;
+      alertsDate = curCalDate;
+      alertsData = null;
+      const fs = homeFlowStore.getState();
+      if (fs.selectedDate) {
+        homeFlowStore.setDate("");
+      }
+      return true;
+    }
+    return false;
+  }
   function commitHomeMinuteUpdate(forceFetch = false) {
+    const rolled = syncRolloverCalendarDate();
     const prevPositions = (active === "home" || active === "alerts") ? captureHomePositions() : null;
     if (homeSummaryLatest) {
       homeSummaryData = homeSummaryLatest;
@@ -260,9 +278,9 @@ export function createWorkspace({ getState, actions: A }) {
     const latestFlow = homeFlowStore.activeSnapshot();
     if (latestFlow) homeFlowDisplayed = latestFlow;
     if (active === "home") {
-      if (forceFetch) {
+      if (forceFetch || rolled) {
         homeFlowStore.fetchFlow();
-        loadAlerts(alertsDate || latestTradingSession(Date.now()).date, false);
+        loadAlerts(alertsDate || activeCalendarSessionDate(Date.now()), false);
       }
       renderHome();
       if (prevPositions?.size) requestAnimationFrame(() => playHomeFlipAnimations(prevPositions));
@@ -1418,7 +1436,7 @@ export function createWorkspace({ getState, actions: A }) {
   }
 
   const OB_VISITED_KEY = "ob_created_visited_v1";
-  const alertsFilterState = createFilterState();
+  const alertsFilterState = { ...createFilterState(), multiLevel: true };
   const alertsColSort = {
     bull: { sortKey: null, sortDir: "desc" },
     bear: { sortKey: null, sortDir: "desc" },
@@ -1465,7 +1483,7 @@ export function createWorkspace({ getState, actions: A }) {
       return;
     }
     const pct = prog.total > 0 ? Math.min(100, Math.round((prog.completed / prog.total) * 100)) : 0;
-    const activeDate = alertsDate || latestTradingSession(Date.now()).date;
+    const activeDate = alertsDate || activeCalendarSessionDate(Date.now());
     slot.innerHTML = `<div class="rl-progress-card" style="margin-top:10px"><div class="rl-progress-text">Fetching ${prog.completed} / ${prog.total} stocks for ${esc(formatDisplayDate(activeDate))} (${pct}%)...</div><div class="rl-progress-track"><div class="rl-progress-fill" style="width:${pct}%"></div></div></div>`;
   }
 
@@ -1481,7 +1499,7 @@ export function createWorkspace({ getState, actions: A }) {
       clearInterval(alertsPollTimer);
       alertsPollTimer = null;
     }
-    const targetDate = date || latestTradingSession(Date.now()).date;
+    const targetDate = date || activeCalendarSessionDate(Date.now());
     alertsDate = targetDate;
     if (active === "home") renderHome();
 
@@ -1539,11 +1557,12 @@ export function createWorkspace({ getState, actions: A }) {
 
   function renderAPlusObSection(viewEl) {
     if (!viewEl) return;
+    syncRolloverCalendarDate();
     if (!alertsData && !alertsFetching) {
-      loadAlerts(alertsDate || latestTradingSession(Date.now()).date);
+      loadAlerts(alertsDate || activeCalendarSessionDate(Date.now()));
     }
     const sess = latestTradingSession(Date.now());
-    const defaultDate = sess.date;
+    const defaultDate = activeCalendarSessionDate(Date.now());
     const d = alertsData || {
       date: alertsDate || defaultDate,
       cachedHistoricalDates: [],
@@ -1582,7 +1601,7 @@ export function createWorkspace({ getState, actions: A }) {
       if (af.obClearance) list = list.filter((r) => r.cleared1Pct);
       if (af.obMax1Pct) list = list.filter((r) => r.within1PctCandle);
       if (af.obEmaTouch) list = list.filter((r) => r.emaTouch);
-      if (af.multiLevel) list = list.filter((r) => r.isAPlus === true);
+      if (af.multiLevel) list = list.filter((r) => r.isAPlus === true && (r.confirmStatus || "confirmed") === "confirmed");
       if (af.pdhl && signalsRes) list = list.filter((r) => r.pdhlBreakoutTs != null);
       if (af.orb && signalsRes) list = list.filter((r) => r.orbBreakoutTs != null);
       if (af.ema && signalsRes) list = list.filter((r) => r.dailyEmaAligned === true);
@@ -1736,8 +1755,9 @@ export function createWorkspace({ getState, actions: A }) {
       date: activeDate,
       onRefresh: () => renderAPlusObSection(viewEl),
       onSelectDate: (picked) => {
-        alertsData = null;
         alertsDate = picked;
+        alertsDatePinned = picked !== activeCalendarSessionDate(Date.now());
+        alertsData = null;
         loadAlerts(picked, false);
       },
     });

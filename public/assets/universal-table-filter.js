@@ -583,6 +583,7 @@ export function renderUniversalFilterMenuHtml({
 } = {}) {
   const activeCount = countActiveUniversalFilters(f);
   const isSmc = (f?.obMode || "smc") === "smc";
+  const obSubCount = (f?.obClearance ? 1 : 0) + (f?.obMax1Pct ? 1 : 0) + (f?.obEmaTouch ? 1 : 0);
   return `
     <details class="rl-ind-menu utf-filter-menu"${f?.menuOpen ? " open" : ""}>
       <summary class="rl-btn ${activeCount ? "active" : ""}">Filters${activeCount ? ` (${activeCount})` : ""} ▾</summary>
@@ -600,33 +601,36 @@ export function renderUniversalFilterMenuHtml({
             <input type="checkbox" data-utf-key="ob" ${f?.ob ? "checked" : ""} />
             <span>OB</span>
           </label>
-          <div class="rl-ind-sub">
-            <label class="rl-ind-subrow" title="Order Block detection mode">
-              <span>Type</span>
-              <select class="rl-select rl-ind-sel" data-utf-key="obMode">
-                <option value="smc" ${isSmc ? "selected" : ""}>SMC OB</option>
-                <option value="engine" ${f?.obMode === "engine" ? "selected" : ""}>Engine OB</option>
-              </select>
-            </label>
-            <label class="rl-ind-subrow" title="Timeframe for SMC Order Block evaluation">
-              <span>TF</span>
-              <select class="rl-select rl-ind-sel" data-utf-key="smcObTf" ${isSmc ? "" : "disabled"}>
-                ${[1, 5, 10, 15, 30].map((tf) => `<option value="${tf}" ${Number(f?.smcObTf || 10) === tf ? "selected" : ""}>${tf}M</option>`).join("")}
-              </select>
-            </label>
-            <label class="rl-ind-subrow" title="Keep stocks where after an OB candle closes, the next level (PDHL, 30M/1H ORB, Pivot) ahead is at least 1% away">
-              <input type="checkbox" data-utf-key="obClearance" ${f?.obClearance ? "checked" : ""} ${isSmc ? "" : "disabled"} />
-              <span>Next Level ≥ 1%</span>
-            </label>
-            <label class="rl-ind-subrow" title="Keep only OB candles whose candle % change is ≤ 1% (avoids oversized >1% OB candles)">
-              <input type="checkbox" data-utf-key="obMax1Pct" ${f?.obMax1Pct ? "checked" : ""} ${isSmc ? "" : "disabled"} />
-              <span>OB Candle ≤ 1%</span>
-            </label>
-            <label class="rl-ind-subrow" title="Require any candle in the OB pattern to touch 9 EMA or 20 EMA (body or wick)">
-              <input type="checkbox" data-utf-key="obEmaTouch" ${f?.obEmaTouch ? "checked" : ""} ${isSmc ? "" : "disabled"} />
-              <span>EMA (9/20) Touch</span>
-            </label>
-          </div>
+          <details class="rl-ind-sub-details utf-ob-sub-details"${f?.obSubOpen ? " open" : ""}>
+            <summary class="rl-ind-sub-summary">OB Subfilter${obSubCount ? ` (${obSubCount})` : ""} ▾</summary>
+            <div class="rl-ind-sub">
+              <label class="rl-ind-subrow" title="Order Block detection mode">
+                <span>Type</span>
+                <select class="rl-select rl-ind-sel" data-utf-key="obMode">
+                  <option value="smc" ${isSmc ? "selected" : ""}>SMC OB</option>
+                  <option value="engine" ${f?.obMode === "engine" ? "selected" : ""}>Engine OB</option>
+                </select>
+              </label>
+              <label class="rl-ind-subrow" title="Timeframe for SMC Order Block evaluation">
+                <span>TF</span>
+                <select class="rl-select rl-ind-sel" data-utf-key="smcObTf" ${isSmc ? "" : "disabled"}>
+                  ${[1, 5, 10, 15, 30].map((tf) => `<option value="${tf}" ${Number(f?.smcObTf || 10) === tf ? "selected" : ""}>${tf}M</option>`).join("")}
+                </select>
+              </label>
+              <label class="rl-ind-subrow" title="Keep stocks where after an OB candle closes, the next level (PDHL, 30M/1H ORB, Pivot) ahead is at least 1% away">
+                <input type="checkbox" data-utf-key="obClearance" ${f?.obClearance ? "checked" : ""} ${isSmc ? "" : "disabled"} />
+                <span>Next Level ≥ 1%</span>
+              </label>
+              <label class="rl-ind-subrow" title="Keep only OB candles whose candle % change is ≤ 1% (avoids oversized >1% OB candles)">
+                <input type="checkbox" data-utf-key="obMax1Pct" ${f?.obMax1Pct ? "checked" : ""} ${isSmc ? "" : "disabled"} />
+                <span>OB Candle ≤ 1%</span>
+              </label>
+              <label class="rl-ind-subrow" title="Require any candle in the OB pattern to touch 9 EMA or 20 EMA (body or wick)">
+                <input type="checkbox" data-utf-key="obEmaTouch" ${f?.obEmaTouch ? "checked" : ""} ${isSmc ? "" : "disabled"} />
+                <span>EMA (9/20) Touch</span>
+              </label>
+            </div>
+          </details>
         </div>
         <label class="rl-ind-row" title="30M / 1H ORB Breakout (≤ 1:00 PM IST)">
           <input type="checkbox" data-utf-key="orb" ${f?.orb ? "checked" : ""} />
@@ -670,6 +674,12 @@ export function bindUniversalTableInteractions(
   hostEl.addEventListener(
     "toggle",
     (e) => {
+      const sub = e.target.closest(".utf-ob-sub-details");
+      if (sub) {
+        const f = getFilterState();
+        if (f) f.obSubOpen = sub.open;
+        return;
+      }
       const menu = e.target.closest(".utf-filter-menu");
       if (!menu) return;
       const f = getFilterState();
@@ -801,7 +811,7 @@ export function renderObQualityTagsHtml(row) {
   if (!src) return `<span class="rl-muted">—</span>`;
 
   const qualTags = [];
-  if (src.isAPlus) {
+  if (src.isAPlus && (src.confirmStatus || "confirmed") === "confirmed") {
     qualTags.push(
       `<span class="ob-q-tag is-aplus" title="A+ Multi-Level Breakout: OB pattern touched 2+ key levels (PDHL + 30M/1H ORB)">A+</span>`
     );

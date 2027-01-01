@@ -275,7 +275,7 @@ class SetupPrimitive{
       if(!foreground){
         const ts=this.chart.timeScale();
         const rawStart=ts.timeToCoordinate(this.bars[0].time),rawEnd=ts.timeToCoordinate(this.bars.at(-1).time);
-        const xStart=Math.max(0,rawStart??0),xEnd=Math.min(right,rawEnd??right);
+        const xStart=Math.max(0,rawStart??0),xEnd=this.bars.length<38?right:Math.max(xStart+40,Math.min(right,rawEnd??right));
         if(xEnd>xStart){
           const placeOutside=xStart>24;
           ctx.textAlign=placeOutside?'right':'left';
@@ -357,7 +357,32 @@ export function createStockChart(container,{onHover}={}){
   let current=null,options={},previousKey='',previousSeriesKey='',previousStyle='',previousRaw=[],rawByChartTime=new Map(),rulerBars=[],firstChartBarTime=null;
   const c=colors();
   const chart=createChart(container,{autoSize:true,layout:{background:{type:ColorType.Solid,color:c.background},textColor:c.light?c.text:'#ffffff',fontFamily:'JetBrains Mono, monospace',fontSize:10,attributionLogo:true},grid:{vertLines:{visible:false,color:c.grid},horzLines:{visible:false,color:c.grid}},rightPriceScale:{visible:true,borderVisible:true,borderColor:'#1a1a1a',scaleMargins:{top:.13,bottom:.08}},leftPriceScale:{visible:false},timeScale:{timeVisible:true,secondsVisible:false,borderColor:'#1a1a1a',rightOffset:5,barSpacing:7,minBarSpacing:1,fixLeftEdge:false,fixRightEdge:false,tickMarkFormatter:time=>{if(firstChartBarTime!=null&&Number(time)===Number(firstChartBarTime)&&current?.sessionDate){return formatDisplayDate(current.sessionDate);}return new Date(Number(time)*1000).toISOString().slice(11,16);}},localization:{timeFormatter:time=>new Date(Number(time)*1000).toISOString().slice(11,16),priceFormatter:number},crosshair:{mode:CrosshairMode.Normal,vertLine:{visible:true,labelVisible:true,color:'#71819180',style:LineStyle.Dashed,labelBackgroundColor:'#263441'},horzLine:{visible:true,labelVisible:true,color:'#71819180',style:LineStyle.Dashed,labelBackgroundColor:'#263441'}},handleScroll:{mouseWheel:true,pressedMouseMove:true,horzTouchDrag:true,vertTouchDrag:false},handleScale:{axisPressedMouseMove:true,mouseWheel:true,pinch:true},kineticScroll:{touch:true,mouse:false}});
-  const candles=chart.addSeries(CandlestickSeries,{borderVisible:false,priceLineVisible:false,lastValueVisible:false,upColor:c.green,downColor:c.red,wickUpColor:c.green,wickDownColor:c.red});
+  const candles=chart.addSeries(CandlestickSeries,{borderVisible:false,priceLineVisible:true,priceLineStyle:LineStyle.Dotted,priceLineWidth:1,priceLineColor:c.green,lastValueVisible:false,upColor:c.green,downColor:c.red,wickUpColor:c.green,wickDownColor:c.red});
+  const priceTagEl=document.createElement('div');
+  priceTagEl.style.cssText='position:absolute;right:0;top:0;pointer-events:none;z-index:18;display:none;min-width:52px;padding:2px 5px;border-radius:3px 0 0 3px;color:#ffffff;font:700 10px/1.2 "JetBrains Mono",monospace;text-align:right;font-variant-numeric:tabular-nums;box-shadow:0 2px 6px rgba(0,0,0,0.4)';
+  container.appendChild(priceTagEl);
+  let lastPriceTagArgs=null;
+  const formatCountdown=ms=>{const s=Math.max(0,Math.floor(ms/1000));return `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;};
+  const renderPriceCountdownTag=()=>{
+    if(!lastPriceTagArgs||!lastPriceTagArgs.bar){priceTagEl.style.display='none';return;}
+    const {bar,tfMs,sessionDate,palette}=lastPriceTagArgs;
+    const y=candles.priceToCoordinate(bar.close);
+    const paneH=container.clientHeight||0;
+    if(y==null||!Number.isFinite(y)||y<6||y>Math.max(20,paneH-24)){priceTagEl.style.display='none';return;}
+    const isUp=bar.close>=bar.open;
+    const bg=isUp?palette.green:palette.red;
+    const nowMs=Date.now();
+    const todayIst=new Date(nowMs+19800000).toISOString().slice(0,10);
+    const barEndMs=bar.rawTime+tfMs;
+    const showCd=sessionDate===todayIst&&nowMs>=bar.rawTime&&nowMs<barEndMs;
+    priceTagEl.style.background=bg;
+    priceTagEl.innerHTML=showCd?`<div>${number(bar.close)}</div><div style="font-size:9px;opacity:.92">${formatCountdown(barEndMs-nowMs)}</div>`:`<div>${number(bar.close)}</div>`;
+    priceTagEl.style.display='block';
+    const tagH=priceTagEl.offsetHeight||22;
+    priceTagEl.style.transform=`translate3d(0, ${Math.round(y-tagH/2)}px, 0)`;
+  };
+  const priceTagTimer=setInterval(renderPriceCountdownTag,1000);
+  chart.timeScale().subscribeVisibleLogicalRangeChange(()=>requestAnimationFrame(renderPriceCountdownTag));
   const seriesMarkers=createSeriesMarkers(candles,[]);
   const rulerPill=document.createElement('div');
   rulerPill.style.cssText='position:absolute;top:0;left:0;pointer-events:none;z-index:21;display:none;border-radius:6px;padding:7px 12px;color:#ffffff;font:600 12px/1.42 "JetBrains Mono",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;text-align:center;box-shadow:0 8px 20px rgba(0,0,0,0.45);white-space:nowrap;font-variant-numeric:tabular-nums';
@@ -583,7 +608,19 @@ export function createStockChart(container,{onHover}={}){
       if(from==null){candles.setData(bars.map(candle));vwap.setData(vwapValues.map((value,i)=>({time:bars[i].time,value})));ema9.setData(ema9Points);ema20.setData(ema20Points);volume.setData(bars.map(vol));volDelta.setData(deltaBars);}
       else{for(let i=from;i<bars.length;i++){candles.update(candle(bars[i]));vwap.update({time:bars[i].time,value:vwapValues[i]});volume.update(vol(bars[i]));}ema9.setData(ema9Points);ema20.setData(ema20Points);volDelta.setData(deltaBars);}
       previousRaw=raw;
-      if(seriesKey!==previousSeriesKey){const gutter=Math.min(130,container.clientWidth*.28),extra=bars.length*gutter/Math.max(100,container.clientWidth-gutter);chart.timeScale().setVisibleLogicalRange({from:-1,to:bars.length+extra});}
+      if(seriesKey!==previousSeriesKey){
+        const minBars=38;
+        if(!isNiftyChart&&!options.isSideChart){
+          const pad=Math.max(Math.round(bars.length*0.35),Math.ceil((minBars-bars.length)/2));
+          chart.timeScale().setVisibleLogicalRange({from:-pad,to:bars.length-1+pad});
+        }else if(bars.length<minBars){
+          const pad=Math.ceil((minBars-bars.length)/2);
+          chart.timeScale().setVisibleLogicalRange({from:-pad,to:bars.length-1+pad});
+        }else{
+          const gutter=Math.min(130,container.clientWidth*.28),extra=bars.length*gutter/Math.max(100,container.clientWidth-gutter);
+          chart.timeScale().setVisibleLogicalRange({from:-1,to:bars.length+extra});
+        }
+      }
       else if(visibleRange)chart.timeScale().setVisibleLogicalRange(visibleRange);
       previousKey=key;previousSeriesKey=seriesKey;
     }
@@ -617,9 +654,18 @@ export function createStockChart(container,{onHover}={}){
     }else{seriesMarkers.setMarkers([]);}
     const chain=stock.derivatives?.optionChains?.find(c=>c.available&&c.expiry===options.oiExpiry),optionLevels=options.showOptionOI&&chain?[...chain.putSupportStrikes.map(price=>({price,side:'put',label:'PUT OI '+chain.expiry})),...chain.callResistanceStrikes.map(price=>({price,side:'call',label:'CALL OI '+chain.expiry}))]:[];
     setups.update(stock,bars,showObZones&&obMode!=='smc',optionLevels,options.showLevels!==false,filterBySide,!!options.showPivots,options.showOrb!==false);indicators.update(raw,tf,options.indicators,options.asOf??Math.min(Date.now(),(stock.lastCandleAt??stock.bars.at(-1).time)+60000));for(const line of annotationLines)candles.removePriceLine(line);annotationLines=(options.annotations||[]).map(note=>candles.createPriceLine({price:note.price,color:'#b39450',lineWidth:1,lineStyle:LineStyle.Dashed,axisLabelVisible:false,title:''}));
+    const lastBar=bars.at(-1)||null;
+    if(lastBar){
+      candles.applyOptions({priceLineColor:lastBar.close>=lastBar.open?palette.green:palette.red});
+      lastPriceTagArgs={bar:lastBar,tfMs,sessionDate:stock.sessionDate||'',palette};
+      requestAnimationFrame(renderPriceCountdownTag);
+    }else{
+      lastPriceTagArgs=null;
+      priceTagEl.style.display='none';
+    }
     const evalAsOf=options.asOf??(stock.lastCandleAt!=null?stock.lastCandleAt+60000:undefined);renderRulesOverlay({shown:!!options.showRulesTable&&bars.length>0,stock,raw,tf,obMode,showVol,evalAsOf});renderObScoreOverlay({shown:!!options.showObScore&&!!options.showRulesTable&&bars.length>0,stock,raw,tf,showVol,evalAsOf});container.dataset.indicatorBars=String(indicators.data?.bars.length||0);container.dataset.indicatorVolumeAvailable=String(!!indicators.data?.volumeAvailable);container.dispatchEvent(new Event('orderbook-indicators'));container.dataset.optionOiLevels=String(optionLevels.length);
     container.dataset.theme=palette.light?'light':'dark';container.dataset.background=palette.background;container.dataset.symbol=stock.symbol;container.dataset.timeframe=String(tf);container.dataset.candles=String(bars.length);container.dataset.engine='TradingView Lightweight Charts 5.3.0';
     container.dataset.orderBlocks=String(displayedOrderBlocks(stock).length);container.dataset.activeOrderBlock=stock.zone?stock.zone.low+'–'+stock.zone.high:'';container.setAttribute('aria-label',stock.symbol+' price chart'+(stock.zone?', '+stock.zone.direction+' order block '+number(stock.zone.low)+' to '+number(stock.zone.high):', no active order block'));container.removeAttribute('title');
   }
-  return {update,flush(){if(container.clientWidth&&container.clientHeight)chart.takeScreenshot(false,true);},fit(){if(!current)return;chart.priceScale('right').applyOptions({autoScale:true});const n=aggregateBars(current.bars,options.timeframe??5).length,gutter=Math.min(130,container.clientWidth*.28);chart.timeScale().setVisibleLogicalRange({from:-1,to:n+n*gutter/Math.max(100,container.clientWidth-gutter)});},remove(){inspectionEvents.abort();candleReadout?.remove();candleReadout=null;rulerPill.remove();rulesBox.remove();obScoreBox.remove();candles.detachPrimitive(ruler);candles.detachPrimitive(setups);candles.detachPrimitive(indicators);chart.remove();},chart,candles};
+  return {update,flush(){if(container.clientWidth&&container.clientHeight)chart.takeScreenshot(false,true);},fit(){if(!current)return;chart.priceScale('right').applyOptions({autoScale:true});const n=aggregateBars(current.bars,options.timeframe??5).length,gutter=Math.min(130,container.clientWidth*.28);chart.timeScale().setVisibleLogicalRange({from:-1,to:n+n*gutter/Math.max(100,container.clientWidth-gutter)});},remove(){clearInterval(priceTagTimer);inspectionEvents.abort();candleReadout?.remove();candleReadout=null;priceTagEl.remove();rulerPill.remove();rulesBox.remove();obScoreBox.remove();candles.detachPrimitive(ruler);candles.detachPrimitive(setups);candles.detachPrimitive(indicators);chart.remove();},chart,candles};
 }

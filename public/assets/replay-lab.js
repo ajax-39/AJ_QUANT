@@ -1,6 +1,6 @@
 import { createStockChart } from "./chart-loader.js";
 import { getChartPrefs, setChartPrefs, renderIndicatorMenuHtml, bindIndicatorMenu, formatHoverOhlc } from "./chart-prefs.js";
-import { exchangeSession, istDate, latestTradingSession } from "./exchange-calendar.js";
+import { exchangeSession, istDate, latestTradingSession, activeCalendarSessionDate } from "./exchange-calendar.js";
 import { renderDateCalendarHtml, bindDateCalendar } from "./date-calendar.js";
 import { fetchIndexSummary, mountSideIndexChart, openStockChartModal, normalizeChartTitleSymbol } from "./stock-chart-modal.js";
 import { renderBookmarkBtnHtml, openBookmarkDialog } from "./bookmarks.js";
@@ -39,7 +39,7 @@ const state = {
   metricsCatalog: {},
   sectorBySymbol: {},
   selectedDate: "",
-  activeTab: "daytop", // "daytop" | "gainers" | "timeline" | "board"
+  activeTab: "gainers", // "gainers" | "daytop" | "timeline" | "board"
   engine: "orderblock",
   mode: "simplified", // "simplified" | "detailed"
   stepMinutes: 5, // 1 | 5
@@ -252,12 +252,28 @@ async function refreshMetadata() {
     }
   }
 
-  const liveSessionDate = latestTradingSession(Date.now()).date;
+  let knownLiveCalDate = activeCalendarSessionDate(Date.now());
+  const liveSessionDate = knownLiveCalDate;
   if (!state.selectedDate) {
-    state.selectedDate = state.dates.includes(liveSessionDate) ? liveSessionDate : (state.dates[0] || liveSessionDate);
+    state.selectedDate = liveSessionDate;
   }
   if (!state.gainersDate) {
     state.gainersDate = liveSessionDate;
+  }
+  if (!window.__rlCalRolloverBound) {
+    window.__rlCalRolloverBound = true;
+    window.addEventListener("orderbook-minute-tick", () => {
+      const curCalDate = activeCalendarSessionDate(Date.now());
+      if (curCalDate !== knownLiveCalDate) {
+        knownLiveCalDate = curCalDate;
+        state.gainersDate = curCalDate;
+        state.selectedDate = curCalDate;
+        state.gainersData = null;
+        if (root && !root.hidden) {
+          loadCurrentViewData();
+        }
+      }
+    });
   }
 }
 
@@ -1855,8 +1871,8 @@ function render() {
     <div class="rl-shell">
       <div class="rl-bar rl-bar-compact">
         <div class="rl-tabs">
-          <button class="rl-btn ${state.activeTab === "daytop" ? "active" : ""}" data-tab="daytop">Day Top-N</button>
           <button class="rl-btn ${state.activeTab === "gainers" ? "active" : ""}" data-tab="gainers">Gainers / Losers</button>
+          <button class="rl-btn ${state.activeTab === "daytop" ? "active" : ""}" data-tab="daytop">Day Top-N</button>
           <button class="rl-btn ${state.activeTab === "timeline" ? "active" : ""}" data-tab="timeline">Stock Timeline</button>
           <button class="rl-btn ${state.activeTab === "board" ? "active" : ""}" data-tab="board">Replay Board</button>
         </div>

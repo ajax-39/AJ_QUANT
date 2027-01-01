@@ -97,7 +97,7 @@ export function computeObCreated({
         confirmStatus: h.confirmStatus || "confirmed",
         price: Number(h.close ?? lastPrice ?? 0),
         changePct,
-        isAPlus: !!h.isAPlus,
+        isAPlus: (h.confirmStatus || "confirmed") === "confirmed" && !!h.isAPlus,
         cleared1Pct: !!h.cleared1Pct,
         within1PctCandle: !!h.within1PctCandle,
         emaTouch: !!h.emaTouch,

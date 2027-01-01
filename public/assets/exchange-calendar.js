@@ -43,6 +43,13 @@ export function latestTradingSession(now=Date.now()){
  let date=istDate(now),session=exchangeSession(date);if(!session.trading||now<sessionTimestamp(date,session.open))do{date=new Date(sessionTimestamp(date)-86400000+43200000).toISOString().slice(0,10);session=exchangeSession(date);}while(!session.trading);
  return {...session,openAt:sessionTimestamp(date,session.open),closeAt:sessionTimestamp(date,session.close)};
 }
+export function activeCalendarSessionDate(now=Date.now()){
+ let date=istDate(now),session=exchangeSession(date);
+ if(!session.trading||now<sessionTimestamp(date,PREOPEN_REFRESH_MINUTE)){
+  do{date=new Date(sessionTimestamp(date)-86400000+43200000).toISOString().slice(0,10);session=exchangeSession(date);}while(!session.trading);
+ }
+ return date;
+}
 export function nextTradingOpen(now=Date.now()){
  let date=istDate(now),session=exchangeSession(date);while(!session.trading||sessionTimestamp(date,session.open)<=now){date=new Date(sessionTimestamp(date)+86400000+43200000).toISOString().slice(0,10);session=exchangeSession(date);}return sessionTimestamp(date,session.open);
 }

@@ -201,6 +201,13 @@ class DataHub extends EventTarget {
       return;
     }
 
+    if (msg.type === "live-tick" && !this.isLeader) {
+      if (msg.payload) {
+        window.dispatchEvent(new CustomEvent("orderbook-live-tick", { detail: msg.payload }));
+      }
+      return;
+    }
+
     if (msg.type === "board" && !this.isLeader) {
       if (msg.window && msg.window !== this.window) return;
       this.board = msg.data;
@@ -243,6 +250,16 @@ class DataHub extends EventTarget {
           ) {
             this.homeSummaryRevision = -1;
             this.pollNow();
+          }
+        } catch {}
+      });
+      es.addEventListener("tick", (event) => {
+        if (!this.active) return;
+        try {
+          const payload = JSON.parse(event.data);
+          if (payload?.updates?.length) {
+            window.dispatchEvent(new CustomEvent("orderbook-live-tick", { detail: payload }));
+            this.channel?.postMessage({ type: "live-tick", payload });
           }
         } catch {}
       });

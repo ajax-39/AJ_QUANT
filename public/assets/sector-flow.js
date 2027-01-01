@@ -1,4 +1,5 @@
 import { formatDisplayDate } from "./format.js";
+import { activeCalendarSessionDate } from "./exchange-calendar.js";
 import { openStockChartModal, fetchIndexSummary, mountSideIndexChart } from "./stock-chart-modal.js";
 import {
   createSectorFlowStore,
@@ -49,6 +50,7 @@ const flowStore = createSectorFlowStore({
   onDateChanged: () => {
     state.topRankState.clear();
     state.lastTopSnapshotKey = "";
+    state.displayedSnapshot = null;
   },
   onUpdate: (reason) => {
     const fs = flowStore.getState();
@@ -1406,8 +1408,25 @@ function animateSectorMinuteCommit(prevBars) {
   }
 }
 
+let knownLiveCalDate = activeCalendarSessionDate(Date.now());
+function syncSectorRolloverDate() {
+  const curCalDate = activeCalendarSessionDate(Date.now());
+  if (curCalDate !== knownLiveCalDate) {
+    knownLiveCalDate = curCalDate;
+    if (flowStore.getState().selectedDate) {
+      flowStore.setDate("");
+      return true;
+    }
+  }
+  return false;
+}
+
 window.addEventListener("orderbook-minute-tick", () => {
+  const rolled = syncSectorRolloverDate();
   if (isSectorViewActive() && flowStore.getState().replayIdx < 0) {
+    if (rolled) {
+      flowStore.fetchFlow();
+    }
     const prevBars = new Map();
     for (const col of viewEl?.querySelectorAll("[data-home-flow-sector]") || []) {
       prevBars.set(col.dataset.homeFlowSector, {
