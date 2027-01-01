@@ -1,4 +1,4 @@
-import { detectSmcObHits } from "../../public/assets/smc-ob.js";
+import { detectSmcObHits, evaluateTurnoverRule } from "../../public/assets/smc-ob.js";
 import { getSectorForSymbol } from "../sector-indices.mjs";
 
 function formatTimeIst(ms) {
@@ -78,11 +78,14 @@ export function computeObCreated({
       side: "both",
       includeAlerts: true,
     });
+    const bullTurnover = evaluateTurnoverRule({ bars1m: s.bars, direction: "BULL", previousClose: pdc });
+    const bearTurnover = evaluateTurnoverRule({ bars1m: s.bars, direction: "BEAR", previousClose: pdc });
 
     for (const h of hits) {
       const score = (h.cleared1Pct ? 1 : 0) + (h.within1PctCandle ? 1 : 0) + (h.emaTouch ? 1 : 0);
       const eventTime = h.confirmTime ?? h.alertCloseTime ?? h.closeTime;
       const secMeta = lookupSectorAtTime(rankedFrames, sector, eventTime);
+      const tr = h.side === "BULL" ? bullTurnover : bearTurnover;
       const entry = {
         symbol: sym,
         sector,
@@ -98,6 +101,8 @@ export function computeObCreated({
         price: Number(h.close ?? lastPrice ?? 0),
         changePct,
         isAPlus: (h.confirmStatus || "confirmed") === "confirmed" && !!h.isAPlus,
+        turnoverPass: tr.status === "pass",
+        turnoverWindow: tr.window || null,
         cleared1Pct: !!h.cleared1Pct,
         within1PctCandle: !!h.within1PctCandle,
         emaTouch: !!h.emaTouch,

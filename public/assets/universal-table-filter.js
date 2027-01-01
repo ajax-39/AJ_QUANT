@@ -31,6 +31,7 @@ export function createFilterState(overrides = {}) {
     obMax1Pct: false,
     obEmaTouch: false,
     multiLevel: false,
+    turnover: false,
     orb: false,
     ema: false,
     emaAlign: "yes",
@@ -424,6 +425,8 @@ export function enrichRowsWithUniversalSignals(rows, signalsMap, { cutoffMs = nu
       orbBreakoutTimeIst: r.orbBreakoutTimeIst ?? (orbBreakoutTs != null ? sig.orbBreakoutTimeIst : null),
       dailyEmaBias: r.dailyEmaBias ?? sig.dailyEmaBias ?? null,
       dailyEmaAligned: r.dailyEmaAligned ?? sig.dailyEmaAligned ?? null,
+      turnoverPass: r.turnoverPass ?? sig.turnoverPass ?? null,
+      turnoverWindow: r.turnoverWindow ?? sig.turnoverWindow ?? null,
     };
   });
 }
@@ -461,6 +464,9 @@ export function applyUniversalFilterRows(
   }
   if (f.multiLevel) {
     list = list.filter((r) => Array.isArray(r.smcObHits) && r.smcObHits.some((h) => h.isAPlus));
+  }
+  if (f.turnover) {
+    list = list.filter((r) => r.turnoverPass === true);
   }
   if (f.sector && f.sector !== "all") {
     list = list.filter((r) => String(getSector(r) || "") === f.sector);
@@ -568,6 +574,7 @@ export function countActiveUniversalFilters(f) {
     (f.orb ? 1 : 0) +
     (f.ema ? 1 : 0) +
     (f.multiLevel ? 1 : 0) +
+    (f.turnover ? 1 : 0) +
     (f.sector && f.sector !== "all" ? 1 : 0)
   );
 }
@@ -655,6 +662,10 @@ export function renderUniversalFilterMenuHtml({
           <input type="checkbox" data-utf-key="multiLevel" ${f?.multiLevel ? "checked" : ""} />
           <span>Multi-Level Breakout (A+)</span>
         </label>
+        <label class="rl-ind-row" title="Bullish: 1st 15M or 30M Turnover > ₹15 Cr · Bearish: Always True">
+          <input type="checkbox" data-utf-key="turnover" ${f?.turnover ? "checked" : ""} />
+          <span>Turnover (&gt; ₹15 Cr)</span>
+        </label>
       </div>
     </details>
   `;
@@ -725,6 +736,8 @@ export function bindUniversalTableInteractions(
         f.obClearance = false;
         f.obMax1Pct = false;
         f.obEmaTouch = false;
+        f.multiLevel = false;
+        f.turnover = false;
         f.orb = false;
         f.ema = false;
         f.sector = "all";

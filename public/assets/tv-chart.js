@@ -429,8 +429,9 @@ export function createStockChart(container,{onHover}={}){
       return '';
     })();
     const rowStCls=st=>st==='pass'?'is-pass':st==='fail'?'is-fail':st==='pending'?'is-pend':'is-na';
-    const rawLabelMap={pdhl:'PDHL',orb:'ORB',ob:'OB',ema:'EMA',multiLevel:'A+'};
-    const allTableRows=[...evaluated.rows,evaluated.multiLevelRule].filter(Boolean);
+    const rawLabelMap={pdhl:'PDHL',orb:'ORB',ob:'OB',ema:'EMA',multiLevel:'A+',turnover:'Turnover'};
+    const [pdhlR,orbR,obR,emaR]=evaluated.rows;
+    const allTableRows=[pdhlR,orbR,obR,evaluated.multiLevelRule,evaluated.turnoverRule,emaR].filter(Boolean);
     const bodyHtml=rulesCollapsed?'':`<table class="tv-rules-tbl"><thead><tr><th>Rule</th><th>Status</th><th>Time</th></tr></thead><tbody>${allTableRows.map(r=>{const sc=rowStCls(r.status);const opt=r.optional||r.key==='obClearance'?' is-optional':'';const lbl=rawLabelMap[r.key]||r.label;return `<tr class="${sc}${opt}"${r.title?` title="${escHtml(r.title)}"`:''}><td class="r">${escHtml(lbl)}</td><td class="c ${sc}">${statusCell(r)}</td><td class="t ${sc}">${escHtml(r.timeIst)}</td></tr>`;}).join('')}</tbody></table>`;
     const html=`<div class="tv-rules-head"><span class="tv-rules-title">RULES &middot; <b class="${dirCls}">${evaluated.side}</b> &middot; ${evaluated.tfMinutes}M${allBadgeHtml}</span><button type="button" class="tv-rules-toggle" data-tv-rules-toggle title="${rulesCollapsed?'Expand rules table':'Collapse rules table'}">${rulesCollapsed?'+':'&minus;'}</button></div>${bodyHtml}`;
     if(html!==prevRulesHtml){rulesBox.innerHTML=html;prevRulesHtml=html;}

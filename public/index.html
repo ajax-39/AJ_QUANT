@@ -245,6 +245,23 @@
           </svg>
           <span class="refresh-ring-text" id="refresh-ring-text">60</span>
         </button>
+        <details class="alert-mode-menu" id="ob-alert-menu">
+          <summary title="Configure A+ OB Alert Mode (Sound &amp; Popup)">
+            <span aria-hidden="true">🔔</span>
+            <span>Alert</span>
+            <span class="alert-mode-badge" id="ob-alert-badge">ON</span>
+          </summary>
+          <div class="alert-mode-panel">
+            <label class="alert-mode-row">
+              <input type="checkbox" id="ob-alert-sound" checked />
+              <span>Sound</span>
+            </label>
+            <label class="alert-mode-row">
+              <input type="checkbox" id="ob-alert-popup-toggle" checked />
+              <span>Popup</span>
+            </label>
+          </div>
+        </details>
         <details class="data-status-panel" id="data-status-panel">
           <summary>
             <i id="data-health-dot" aria-hidden="true"></i

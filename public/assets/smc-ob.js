@@ -338,6 +338,104 @@ function formatRuleTimeIst(ms) {
   return `${String(h).padStart(2, "0")}:${m} ${ap}`;
 }
 
+export const TURNOVER_THRESHOLD_RS = 150_000_000;
+
+/**
+ * Evaluate the Turnover (> ₹15 Cr) rule:
+ * - Bearish: always passes with "15M".
+ * - Bullish: checks 1st 15M (09:15-09:30) turnover sum(close * volume) > ₹15 Cr -> "15M";
+ *   otherwise checks 1st 30M (09:15-09:45) cumulative turnover > ₹15 Cr -> "30M";
+ *   otherwise pending before 09:45 AM or fail after 09:45 AM.
+ */
+export function evaluateTurnoverRule({
+  bars1m = [],
+  direction = "bullish",
+  previousClose = null,
+  asOfMs = null,
+} = {}) {
+  const raw1m = Array.isArray(bars1m) ? bars1m : [];
+  let isBull;
+  if (direction === "BULL" || direction === "bullish") isBull = true;
+  else if (direction === "BEAR" || direction === "bearish") isBull = false;
+  else {
+    const refOpen = Number.isFinite(previousClose) ? previousClose : raw1m[0]?.open;
+    const lastC = raw1m.at(-1)?.close;
+    isBull = !(Number.isFinite(lastC) && Number.isFinite(refOpen) && lastC < refOpen);
+  }
+
+  if (!isBull) {
+    return {
+      key: "turnover",
+      label: "Turnover",
+      optional: true,
+      status: "pass",
+      window: "15M",
+      time: null,
+      timeIst: "15M",
+      title: "Bearish: Turnover rule always passes (15M)",
+    };
+  }
+
+  let sum15 = 0;
+  let sum30 = 0;
+  let maxBarMod = -1;
+  for (const b of raw1m) {
+    if (!b || !Number.isFinite(b.time)) continue;
+    if (asOfMs != null && b.time >= asOfMs) continue;
+    const mod = minuteOfDayIst(b.time);
+    if (mod > maxBarMod) maxBarMod = mod;
+    if (mod < 555 || mod >= 585) continue;
+    const px = Number(b.close ?? b.c ?? 0);
+    const vol = Number(b.volume ?? b.v ?? 0);
+    if (px > 0 && vol > 0) {
+      const val = px * vol;
+      sum30 += val;
+      if (mod < 570) sum15 += val;
+    }
+  }
+
+  const cr15 = (sum15 / 1e7).toFixed(2);
+  const cr30 = (sum30 / 1e7).toFixed(2);
+
+  if (sum15 > TURNOVER_THRESHOLD_RS) {
+    return {
+      key: "turnover",
+      label: "Turnover",
+      optional: true,
+      status: "pass",
+      window: "15M",
+      time: null,
+      timeIst: "15M",
+      title: `1st 15M Turnover: ₹${cr15} Cr (> ₹15 Cr)`,
+    };
+  }
+  if (sum30 > TURNOVER_THRESHOLD_RS) {
+    return {
+      key: "turnover",
+      label: "Turnover",
+      optional: true,
+      status: "pass",
+      window: "30M",
+      time: null,
+      timeIst: "30M",
+      title: `1st 30M Turnover: ₹${cr30} Cr (> ₹15 Cr; 15M was ₹${cr15} Cr)`,
+    };
+  }
+
+  const asOfMod = asOfMs != null ? minuteOfDayIst(asOfMs) : -1;
+  const closed30m = maxBarMod >= 584 || asOfMod >= 585;
+  return {
+    key: "turnover",
+    label: "Turnover",
+    optional: true,
+    status: !raw1m.length ? "na" : closed30m ? "fail" : "pending",
+    window: null,
+    time: null,
+    timeIst: "—",
+    title: `15M: ₹${cr15} Cr · 30M: ₹${cr30} Cr (Target > ₹15 Cr)`,
+  };
+}
+
 /**
  * Evaluate the 5 bottom-left chart rules (PDHL, ORB, OB, OB >= 1%, Daily EMA 9/20)
  * on closed bars up to asOfMs with permanent <= 1:00 PM IST locking per timeframe.
@@ -543,6 +641,13 @@ export function evaluateChartRules({
       : "No OB yellow candle touched PDHL + formed 30M/1H levels",
   };
 
+  const turnoverRule = evaluateTurnoverRule({
+    bars1m: closed1m,
+    direction,
+    previousClose,
+    asOfMs: evalEnd,
+  });
+
   return {
     side,
     tfMinutes: tfMins,
@@ -552,6 +657,7 @@ export function evaluateChartRules({
     allRulesTimeIst: formatRuleTimeIst(allRulesTime),
     rows: [pdhlRule, orbRule, obRule, emaRule],
     multiLevelRule,
+    turnoverRule,
   };
 }
 

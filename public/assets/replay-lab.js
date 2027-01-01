@@ -1150,6 +1150,9 @@ function applyUniversalFilters(rows, sortMode, defaultSideOrder = 1, f = activeF
   if (f.multiLevel) {
     list = list.filter((r) => Array.isArray(r.smcObHits) && r.smcObHits.some((h) => h.isAPlus));
   }
+  if (f.turnover) {
+    list = list.filter((r) => r.turnoverPass === true);
+  }
   if (f.sector && f.sector !== "all") {
     list = list.filter((r) => (r.sector || sectorOf(r.symbol) || "") === f.sector);
   }
@@ -1234,6 +1237,7 @@ function renderUniversalFilterMenuHtml({ sectors = [], f = activeFilters() }) {
     (f.orb ? 1 : 0) +
     (f.ema ? 1 : 0) +
     (f.multiLevel ? 1 : 0) +
+    (f.turnover ? 1 : 0) +
     (f.sector !== "all" ? 1 : 0);
   return `
     <details class="rl-ind-menu rl-filter-menu" ${state.filterMenuOpen ? "open" : ""}>
@@ -1250,6 +1254,10 @@ function renderUniversalFilterMenuHtml({ sectors = [], f = activeFilters() }) {
         <label class="rl-ind-row" title="Multi-Level Breakout: OB yellow candle touched PDHL + formed 30M/1H levels (A+)">
           <input type="checkbox" data-uf-key="multiLevel" ${f.multiLevel ? "checked" : ""} />
           <span>Multi-Level Breakout (A+)</span>
+        </label>
+        <label class="rl-ind-row" title="Bullish: 1st 15M or 30M Turnover > ₹15 Cr · Bearish: Always True">
+          <input type="checkbox" data-uf-key="turnover" ${f.turnover ? "checked" : ""} />
+          <span>Turnover (&gt; ₹15 Cr)</span>
         </label>
         <div class="rl-ind-group">
           <label class="rl-ind-row" title="Order Block Confirmed (≤ 1:00 PM IST)">
@@ -2490,7 +2498,7 @@ function bindEvents(root) {
       if (preset === "all4") {
         state[targetKey] = { ...state[targetKey], pdhl: true, pdhlPending: false, ob: true, orb: true, ema: true, emaAlign: "yes" };
       } else {
-        state[targetKey] = { ...state[targetKey], pdhl: false, pdhlPending: false, ob: false, smcObTf: 10, obClearance: false, obMax1Pct: false, obEmaTouch: false, multiLevel: false, orb: false, ema: false, sector: "all", search: "" };
+        state[targetKey] = { ...state[targetKey], pdhl: false, pdhlPending: false, ob: false, smcObTf: 10, obClearance: false, obMax1Pct: false, obEmaTouch: false, multiLevel: false, turnover: false, orb: false, ema: false, sector: "all", search: "" };
         setChartPrefs({ obClearance: false, obMax1Pct: false, obEmaTouch: false });
       }
       state.filterMenuOpen = true;

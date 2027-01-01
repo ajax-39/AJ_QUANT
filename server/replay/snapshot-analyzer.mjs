@@ -1,7 +1,7 @@
 import { ENGINES, ENGINE_METRICS, formatIstAmPm } from "./snapshot-recorder.mjs";
 import { aggregateBars } from "../../public/assets/engine.js";
 import { minuteOfDay } from "../../public/assets/exchange-calendar.js";
-import { detectSmcObHits } from "../../public/assets/smc-ob.js";
+import { detectSmcObHits, evaluateTurnoverRule } from "../../public/assets/smc-ob.js";
 import { getSectorForSymbol } from "../sector-indices.mjs";
 
 export const PDHL_CUTOFF_MINUTE = 780; // 1:00 PM IST (13:00)
@@ -1625,10 +1625,13 @@ export class SnapshotAnalyzer {
         : null;
 
       const dailyEmaBias = dailyEma?.bias ?? null;
+      const tr = evaluateTurnoverRule({ bars1m: mBars, direction: side, previousClose: prevClose });
       return {
         ...r,
         sector: r.sector || getSectorForSymbol(sym) || "",
         maxMovePct,
+        turnoverPass: tr.status === "pass",
+        turnoverWindow: tr.window || null,
         pdhlBreakoutTs: r.pdhlBreakoutTs ?? pdhlBreakoutTs,
         pdhlBreakoutTimeIst: r.pdhlBreakoutTimeIst ?? pdhlBreakoutTimeIst,
         firstObTs: r.firstObTs ?? firstObTs,
