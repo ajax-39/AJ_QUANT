@@ -40,6 +40,8 @@ import {
   renderUniversalFilterMenuHtml,
   renderExclusiveSectorBucketsHtml,
   renderObQualityTagsHtml,
+  ensureRangeSymbols,
+  hasRangeSignal,
   bindUniversalTableInteractions,
   formatSignedPctText,
 } from "./universal-table-filter.js";
@@ -1789,6 +1791,14 @@ export function createWorkspace({ getState, actions: A }) {
       if (af.obMax1Pct) list = list.filter((r) => r.within1PctCandle);
       if (af.obEmaTouch) list = list.filter((r) => r.emaTouch);
       if (af.multiLevel) list = list.filter((r) => r.isAPlus === true && (r.confirmStatus || "confirmed") === "confirmed");
+      if (af.range) {
+        ensureRangeSymbols(activeDate, {
+          onReady: () => {
+            if (active === "home") renderAPlusObSection(viewEl);
+          },
+        });
+        list = list.filter((r) => hasRangeSignal(r.symbol, activeDate) === true);
+      }
       if (af.turnover) list = list.filter((r) => r.turnoverPass === true);
       if (af.pdhl && signalsRes) list = list.filter((r) => r.pdhlBreakoutTs != null);
       if (af.orb && signalsRes) list = list.filter((r) => r.orbBreakoutTs != null);
@@ -1857,7 +1867,7 @@ export function createWorkspace({ getState, actions: A }) {
           activeKey: sortObj.sortKey,
           sortDir: sortObj.sortDir,
           title,
-        }).replace("<th ", `<th data-ob-sort-side="${sideKey}" `);
+        }).replace('data-utf-sort="', `data-ob-sort-side="${sideKey}" data-utf-sort="`);
       return `
         <div class="sf-table-wrap ob-created-scroll">
           <table class="sf-table ob-created-table">
@@ -1933,7 +1943,7 @@ export function createWorkspace({ getState, actions: A }) {
               showNiftyBtn: true,
               showStatusPill: true,
             })}
-            <button type="button" id="alerts-scan-btn" class="button primary" ${alertsFetching ? "disabled" : ""}>${alertsFetching ? "Refreshing..." : "Refresh"}</button>
+            <button type="button" id="alerts-scan-btn" class="rl-btn alerts-refresh-btn ${alertsFetching ? "is-refreshing" : ""}" ${alertsFetching ? "disabled" : ""} title="${alertsFetching ? "Refreshing..." : "Refresh"}" aria-label="${alertsFetching ? "Refreshing" : "Refresh"}"><svg class="alerts-refresh-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>
             ${renderUniversalFilterMenuHtml({ f: af, sectors: allSectors })}
           </div>
           <div class="muted" style="font-size:12px">
@@ -1986,17 +1996,13 @@ export function createWorkspace({ getState, actions: A }) {
     });
     bindUniversalTableInteractions(viewEl, () => alertsFilterState, {
       onUpdate: () => renderAPlusObSection(viewEl),
-    });
-    viewEl.querySelectorAll("[data-ob-sort-side][data-utf-sort]").forEach((th) => {
-      th.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        const sideKey = th.dataset.obSortSide;
-        const key = th.dataset.utfSort;
+      onSortColumn: (key, btn) => {
+        const sideKey = btn?.dataset?.obSortSide;
         if (alertsColSort[sideKey] && key) {
           toggleColumnSort(alertsColSort[sideKey], key);
           renderAPlusObSection(viewEl);
         }
-      });
+      },
     });
   }
 

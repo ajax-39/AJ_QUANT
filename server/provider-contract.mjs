@@ -4,9 +4,26 @@ export const yahooCapabilities=Object.freeze({id:'yahoo',name:'Yahoo Finance',in
 export class YahooProvider{
  constructor({fetchChart,normalize}){this.fetchChart=fetchChart;this.normalize=normalize;this.descriptor=yahooCapabilities;this.cacheVersion=3;}
  mapSymbol(symbol){if(!/^[A-Z0-9&._-]{1,35}$/.test(symbol))throw Error('Invalid NSE underlying symbol');return symbol+'.NS';}
+ async fetchDailyHistory(symbol,{daily=null,now=Date.now()}={}){
+  const hasFullYear=Array.isArray(daily?.chart?.timestamp)&&daily.chart.timestamp.length>=180&&(daily.rangeDays||0)>=365;
+  if(!hasFullYear){
+   const chart=await this.candles(symbol,{interval:'1d',range:'1y'});
+   return {chart,bars:parseCandles(chart),fetchedAt:now,rangeDays:365};
+  }
+  if(now-(daily.fetchedAt||0)<=12*3600000){
+   return {chart:daily.chart,bars:daily.bars||parseCandles(daily.chart),fetchedAt:daily.fetchedAt,rangeDays:365};
+  }
+  const recent=await this.candles(symbol,{interval:'1d',range:'5d'});
+  const mergedMap=new Map();
+  for(const b of parseCandles(daily.chart))mergedMap.set(sessionDate(b.time),b);
+  for(const b of parseCandles(recent))mergedMap.set(sessionDate(b.time),b);
+  const bars=[...mergedMap.values()].sort((a,b)=>a.time-b.time);
+  return {chart:daily.chart,bars,fetchedAt:now,rangeDays:365};
+ }
  async stock(definition,{daily,now=Date.now()}={}){
   const intraday=await this.candles(definition[0],{interval:'1m',range:'5d'});let warning=null;
-  if(!daily||now-daily.fetchedAt>12*3600000){try{daily={chart:await this.candles(definition[0],{interval:'1d',range:'3mo'}),fetchedAt:now};}catch(error){if(error.status===429)throw error;warning='Daily baseline unavailable: '+error.message;}}
+  const hasFullYear=Array.isArray(daily?.chart?.timestamp)&&daily.chart.timestamp.length>=180&&(daily.rangeDays||0)>=365;
+  if(!hasFullYear||now-(daily.fetchedAt||0)>12*3600000){try{daily=await this.fetchDailyHistory(definition[0],{daily,now});}catch(error){if(error.status===429)throw error;warning='Daily baseline unavailable: '+error.message;}}
   const stock=this.normalize(definition,intraday,daily?.chart,now);
   const history=[...new Set(parseCandles(intraday).filter(b=>candleInSession(b.time)).map(b=>sessionDate(b.time)))].filter(date=>date!==stock.sessionDate).map(date=>this.normalize(definition,intraday,daily?.chart,now,date));
   return {stock:{...stock,provenance:{provider:this.descriptor.id,instrument:'cash-equity',symbol:this.mapSymbol(definition[0]),price:'INR',volume:'shares',time:'unix-ms',openInterest:null,receivedAt:now}},history,daily,warning};

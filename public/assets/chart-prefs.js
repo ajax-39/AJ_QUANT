@@ -12,6 +12,7 @@ const DEFAULT_PREFS = {
   showCisd: true,
   showVWAP: true,
   showEma: false,
+  showRange: true,
   niftyShowVWAP: false,
   niftyShowEma: false,
   showVolume: true,
@@ -81,7 +82,21 @@ export function formatHoverOhlc(bar) {
   const pct = o > 0 ? ((c - o) / o) * 100 : 0;
   const pctStr = `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
   const volStr = bar.volume != null ? ` · Vol ${formatCompactVol(bar.volume)}` : "";
-  return `${bar.displayTime} IST  O ${o.toFixed(2)}  H ${h.toFixed(2)}  L ${l.toFixed(2)}  C ${c.toFixed(2)} (${pctStr})${volStr}`;
+  return `${bar.isDaily ? bar.displayTime : `${bar.displayTime} IST`}  O ${o.toFixed(2)}  H ${h.toFixed(2)}  L ${l.toFixed(2)}  C ${c.toFixed(2)} (${pctStr})${volStr}`;
+}
+
+export function formatHoverOhlcHtml(bar) {
+  if (!bar) return "Hover chart for OHLC";
+  const o = Number(bar.open);
+  const h = Number(bar.high);
+  const l = Number(bar.low);
+  const c = Number(bar.close);
+  const pct = o > 0 ? ((c - o) / o) * 100 : 0;
+  const pctStr = `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
+  const cls = pct >= 0 ? "positive" : "negative";
+  const volStr = bar.volume != null ? ` · Vol ${formatCompactVol(bar.volume)}` : "";
+  const dt = String(bar.isDaily ? bar.displayTime : `${bar.displayTime} IST`).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  return `${dt}  O ${o.toFixed(2)}  H ${h.toFixed(2)}  L ${l.toFixed(2)}  C ${c.toFixed(2)} <span class="${cls}" style="font-weight:700">(${pctStr})</span>${volStr}`;
 }
 
 export function renderIndicatorMenuHtml(prefs = getChartPrefs(), { open = false, isNifty = false } = {}) {
@@ -163,6 +178,10 @@ export function renderIndicatorMenuHtml(prefs = getChartPrefs(), { open = false,
           <span class="rl-muted" style="font-size:10px;display:inline-flex;align-items:center;gap:4px;margin-left:auto">
             <span style="color:#00ffff">9</span><span>/</span><span style="color:#ffff00">20</span>
           </span>
+        </label>
+        <label class="rl-ind-row" title="1D Consolidation Box &amp; Symmetrical Triangle (AJAX_Range)">
+          <input type="checkbox" data-ind-key="showRange" ${p.showRange !== false ? "checked" : ""} />
+          <span>Range</span>
         </label>
         <div class="rl-ind-group">
           <label class="rl-ind-row">

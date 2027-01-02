@@ -553,6 +553,14 @@ tr.rl-row-dim td {
   cursor: pointer;
 }
 
+.rl-btn[data-hm-tf],
+.rl-btn[data-sp-tf],
+.rl-btn[data-sum-tf] {
+  padding: 3px 6px;
+  font-size: 11px;
+  min-width: 0;
+}
+
 .rl-chart-split {
   display: flex;
   width: 100%;

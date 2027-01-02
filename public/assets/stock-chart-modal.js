@@ -1,5 +1,5 @@
 import { createStockChart } from "./chart-loader.js";
-import { getChartPrefs, setChartPrefs, renderIndicatorMenuHtml, bindIndicatorMenu, formatHoverOhlc } from "./chart-prefs.js";
+import { getChartPrefs, setChartPrefs, renderIndicatorMenuHtml, bindIndicatorMenu, formatHoverOhlcHtml } from "./chart-prefs.js";
 import { renderSectorRankBadgeHtml } from "./universal-table-filter.js";
 import { renderBookmarkBtnHtml, openBookmarkDialog } from "./bookmarks.js";
 
@@ -72,7 +72,7 @@ export function mountSideIndexChart(containerEl, sum, tipEl, prefs = getChartPre
   const chart = createStockChart(containerEl, {
     onHover: (b) => {
       if (!tipEl) return;
-      tipEl.textContent = b ? formatHoverOhlc(b) : `Hover ${label}`;
+      tipEl.innerHTML = b ? formatHoverOhlcHtml(b) : `Hover ${label}`;
     },
   });
   const chartStock = {
@@ -99,6 +99,7 @@ export function mountSideIndexChart(containerEl, sum, tipEl, prefs = getChartPre
     showPivots: prefs.showPivots,
     showCisd: prefs.showCisd,
     showEma: prefs.showEma,
+    showRange: prefs.showRange !== false,
     niftyShowEma: !!prefs.niftyShowEma,
     showObScore: false,
     showRulesTable: false,
@@ -239,9 +240,6 @@ function renderModal() {
     modalState.backdrop = document.createElement("div");
     modalState.backdrop.id = "rl-home-chart-modal-backdrop";
     modalState.backdrop.className = "rl-modal-backdrop";
-    modalState.backdrop.addEventListener("click", (e) => {
-      if (e.target === modalState.backdrop) closeModal();
-    });
     document.body.appendChild(modalState.backdrop);
   }
 
@@ -311,10 +309,10 @@ function renderModal() {
           }
           <span><b>${titleSym}</b></span>
           ${sectorBadgeHtml ? `<span id="rl-home-sector-badge" class="${!isSectorItem && sideTarget && !isNiftySide ? "is-side-active" : ""}">${sectorBadgeHtml}</span>` : ""}
-          ${[1, 5, 10, 15, 30]
+          ${[1, 5, 10, 15, 30, "1D"]
             .map(
               (tf) =>
-                `<button type="button" class="rl-btn ${activeTf === tf ? "active" : ""}" data-hm-tf="${tf}">${tf}M</button>`,
+                `<button type="button" class="rl-btn ${activeTf === tf ? "active" : ""}" data-hm-tf="${tf}">${tf === "1D" ? "1D" : `${tf}M`}</button>`,
             )
             .join("")}
           ${renderIndicatorMenuHtml(prefs, { open: modalState.indMenuOpen, isNifty: isNiftyMain })}
@@ -390,7 +388,8 @@ function renderModal() {
   el.querySelector("#rl-home-next")?.addEventListener("click", () => stepQueue(1));
   el.querySelectorAll("[data-hm-tf]").forEach((btn) =>
     btn.addEventListener("click", () => {
-      const nextTf = Number(btn.dataset.hmTf) || 10;
+      const rawTf = btn.dataset.hmTf;
+      const nextTf = rawTf === "1D" ? "1D" : Number(rawTf) || 10;
       if (isNiftyMain) {
         modalState.niftyTf = nextTf;
       } else {
@@ -418,7 +417,7 @@ function renderModal() {
     const chart = createStockChart(chartEl, {
       onHover: (b) => {
         if (!tipEl) return;
-        tipEl.textContent = formatHoverOhlc(b);
+        tipEl.innerHTML = formatHoverOhlcHtml(b);
       },
     });
     modalState.chart = chart;
@@ -454,6 +453,7 @@ function renderModal() {
       showPivots: prefs.showPivots,
       showCisd: prefs.showCisd,
       showEma: prefs.showEma,
+      showRange: prefs.showRange !== false,
       niftyShowEma: !!prefs.niftyShowEma,
       showObScore: prefs.showObScore,
       showRulesTable: !isSectorItem,

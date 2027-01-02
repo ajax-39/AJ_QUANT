@@ -21,7 +21,9 @@ import { UpstoxInstrumentMapper } from "./server/upstox-instruments.mjs";
 import { UpstoxProvider } from "./server/upstox.mjs";
 import { UpstoxLiveFeed } from "./server/upstox-ws.mjs";
 import { YahooProvider } from "./server/provider-contract.mjs";
-import { fetchYahooChart, normalizeYahooStock } from "./server/yahoo.mjs";
+import { fetchYahooChart, normalizeYahooStock, parseCandles } from "./server/yahoo.mjs";
+import { istDate } from "./public/assets/exchange-calendar.js";
+import { computeAjaxRange1D } from "./public/assets/ajax-range.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "public");
 try {
@@ -230,6 +232,81 @@ const server = http.createServer(async (req, res) => {
     const pathname = decodeURIComponent(
       new URL(req.url, "http://localhost").pathname,
     );
+    if (pathname === "/api/market/range-symbols") {
+      await market.ready;
+      const date = String(url.searchParams.get("date") || "").trim() || market.snapshot().sessionDate || istDate(market.now());
+      const symbols = [];
+      for (const [sym, entry] of market.daily) {
+        const rawBars = Array.isArray(entry?.bars)
+          ? entry.bars
+          : entry?.chart
+            ? parseCandles(entry.chart)
+            : [];
+        if (rawBars.length < 14) continue;
+        const res = computeAjaxRange1D(rawBars, { sessionDate: date });
+        if (res.activeBox) symbols.push(sym);
+      }
+      await sendJson(req, res, { date, symbols });
+      return;
+    }
+    if (pathname === "/api/market/daily" || pathname === "/api/yahoo/daily") {
+      await market.ready;
+      const symbol = String(url.searchParams.get("symbol") || "").trim().toUpperCase();
+      if (!symbol) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Missing symbol parameter" }));
+        return;
+      }
+      try {
+        let entry = market.daily.get(symbol);
+        const hasFullYear = entry && (entry.rangeDays || 0) >= 365;
+        if (!hasFullYear || (!entry?.bars?.length && !entry?.chart)) {
+          if (typeof market.provider.fetchDailyHistory === "function") {
+            try {
+              entry = await market.provider.fetchDailyHistory(symbol, { daily: entry, now: market.now() });
+              market.daily.set(symbol, entry);
+              market._saveCache();
+            } catch (fetchErr) {
+              if (!entry?.bars?.length && !entry?.chart) throw fetchErr;
+            }
+          }
+        }
+        const rawBars = Array.isArray(entry?.bars)
+          ? entry.bars
+          : entry?.chart
+            ? parseCandles(entry.chart)
+            : [];
+        const byDate = new Map();
+        for (const b of rawBars) {
+          if (b && Number.isFinite(b.time)) byDate.set(istDate(b.time), b);
+        }
+        const liveStock = market.stocks.get(symbol);
+        if (liveStock?.sessionDate && Array.isArray(liveStock.bars) && liveStock.bars.length) {
+          const sDate = liveStock.sessionDate;
+          let hi = -Infinity, lo = Infinity, vol = 0;
+          for (const b of liveStock.bars) {
+            if (b.high > hi) hi = b.high;
+            if (b.low < lo) lo = b.low;
+            vol += Number(b.volume) || 0;
+          }
+          const first = liveStock.bars[0], last = liveStock.bars.at(-1);
+          byDate.set(sDate, {
+            time: first.time,
+            open: first.open,
+            high: hi,
+            low: lo,
+            close: last.close,
+            volume: vol,
+          });
+        }
+        const bars = [...byDate.values()].sort((a, b) => a.time - b.time);
+        await sendJson(req, res, { symbol, bars, fetchedAt: entry?.fetchedAt || market.now() });
+      } catch (error) {
+        res.writeHead(error.status || 500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: error.message || "Daily candles unavailable" }));
+      }
+      return;
+    }
     const marketDataRoute = {
       "/api/market/refresh": "refresh",
       "/api/market/overview": "overview",

@@ -1851,10 +1851,10 @@ function renderDetailPopupControls() {
   const prevReadout = document.getElementById("detail-ohlc-readout")?.textContent || "Hover chart for OHLC";
   host.innerHTML = `
     <div class="rl-group">
-      ${[1, 5, 10, 15, 30]
+      ${[1, 5, 10, 15, 30, "1D"]
         .map(
           (tf) =>
-            `<button type="button" class="rl-btn ${prefs.tf === tf ? "active" : ""}" data-detail-tf="${tf}">${tf}M</button>`,
+            `<button type="button" class="rl-btn ${prefs.tf === tf ? "active" : ""}" data-detail-tf="${tf}">${tf === "1D" ? "1D" : `${tf}M`}</button>`,
         )
         .join("")}
       ${renderIndicatorMenuHtml(prefs, { open: detailIndMenuOpen })}
@@ -1865,7 +1865,8 @@ function renderDetailPopupControls() {
   `;
   host.querySelectorAll("[data-detail-tf]").forEach((btn) =>
     btn.addEventListener("click", () => {
-      const nextTf = Number(btn.dataset.detailTf) || 10;
+      const rawTf = btn.dataset.detailTf;
+      const nextTf = rawTf === "1D" ? "1D" : Number(rawTf) || 10;
       timeframe = nextTf;
       setChartPrefs({ tf: nextTf });
       renderDetailPopupControls();
@@ -1934,6 +1935,7 @@ function drawDetailChart() {
     showOrb: prefs.showORB,
     showPivots: prefs.showPivots,
     showEma: prefs.showEma,
+    showRange: prefs.showRange !== false,
     showObScore: prefs.showObScore,
     showRulesTable: true,
     showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
@@ -2239,6 +2241,7 @@ document.addEventListener("keydown", (event) => {
 });
 for (const dialog of document.querySelectorAll("dialog"))
   dialog.addEventListener("click", (event) => {
+    if (dialog.id === "stock-dialog") return;
     if (event.target === dialog) {
       const r = dialog.getBoundingClientRect();
       if (

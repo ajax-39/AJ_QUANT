@@ -14,7 +14,7 @@ import {
   setChartPrefs,
   renderIndicatorMenuHtml,
   bindIndicatorMenu,
-  formatHoverOhlc,
+  formatHoverOhlcHtml,
 } from "./chart-prefs.js";
 
 const BACKDROP_ID = "sp-chart-modal-backdrop";
@@ -59,9 +59,6 @@ function getMount() {
     el.className = "rl-modal-backdrop";
     el.hidden = true;
     document.body.appendChild(el);
-    el.addEventListener("click", (e) => {
-      if (e.target === el) closePopup();
-    });
   }
   return el;
 }
@@ -241,10 +238,10 @@ function renderPopup() {
           <span><b>${esc(sym)}</b></span>
           ${sectorBadgeHtml ? `<span id="sp-sector-badge" class="${sideTarget && !isNiftySide ? "is-side-active" : ""}">${sectorBadgeHtml}</span>` : ""}
           ${sum?.date ? `<span class="rl-muted" style="font-size:11px">${esc(formatDisplayDate(sum.date))}</span>` : ""}
-          ${[1, 5, 10, 15, 30]
+          ${[1, 5, 10, 15, 30, "1D"]
             .map(
               (tf) =>
-                `<button type="button" class="rl-btn ${activeTf === tf ? "active" : ""}" data-sp-tf="${tf}">${tf}M</button>`,
+                `<button type="button" class="rl-btn ${activeTf === tf ? "active" : ""}" data-sp-tf="${tf}">${tf === "1D" ? "1D" : `${tf}M`}</button>`,
             )
             .join("")}
           ${renderIndicatorMenuHtml(prefs, { open: popupState.indMenuOpen, isNifty: isNiftyMain })}
@@ -282,7 +279,7 @@ function renderPopup() {
     const tipEl = backdrop.querySelector("#sp-popup-tooltip");
     const chart = createStockChart(chartEl, {
       onHover: (b) => {
-        if (tipEl) tipEl.textContent = formatHoverOhlc(b);
+        if (tipEl) tipEl.innerHTML = formatHoverOhlcHtml(b);
       },
     });
     const sigEntry = ensureUniversalStockSignals(badgeDate, {
@@ -328,6 +325,7 @@ function renderPopup() {
       showPivots: prefs.showPivots,
       showCisd: prefs.showCisd,
       showEma: prefs.showEma,
+      showRange: prefs.showRange !== false,
       niftyShowEma: !!prefs.niftyShowEma,
       showObScore: prefs.showObScore,
       showRulesTable: sum.symbol !== "NIFTY 50",
@@ -354,7 +352,8 @@ function renderPopup() {
 
   backdrop.querySelectorAll("[data-sp-tf]").forEach((btn) =>
     btn.addEventListener("click", () => {
-      const nextTf = Number(btn.dataset.spTf) || 10;
+      const rawTf = btn.dataset.spTf;
+      const nextTf = rawTf === "1D" ? "1D" : Number(rawTf) || 10;
       if (isNiftyMain) {
         popupState.niftyTf = nextTf;
       } else {

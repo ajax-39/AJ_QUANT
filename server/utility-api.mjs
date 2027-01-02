@@ -215,7 +215,9 @@ export function createUtilityApi(
       p === "/api/market/status" ||
       p === "/api/market/overview" ||
       p === "/api/market/refresh" ||
-      p === "/api/market/snapshot"
+      p === "/api/market/snapshot" ||
+      p === "/api/market/daily" ||
+      p === "/api/market/range-symbols"
     )
       return false;
     if (

@@ -1,15 +1,19 @@
 import { createStockChart } from "./chart-loader.js";
-import { getChartPrefs, setChartPrefs, renderIndicatorMenuHtml, bindIndicatorMenu, formatHoverOhlc } from "./chart-prefs.js";
+import { getChartPrefs, setChartPrefs, renderIndicatorMenuHtml, bindIndicatorMenu, formatHoverOhlcHtml } from "./chart-prefs.js";
 import { exchangeSession, istDate, latestTradingSession, activeCalendarSessionDate } from "./exchange-calendar.js";
 import { renderDateCalendarHtml, bindDateCalendar } from "./date-calendar.js";
 import { fetchIndexSummary, mountSideIndexChart, openStockChartModal, normalizeChartTitleSymbol } from "./stock-chart-modal.js";
 import { renderBookmarkBtnHtml, openBookmarkDialog } from "./bookmarks.js";
 import {
+  createFilterState,
   toggleColumnSort,
   sortNumericRows,
   applyUniversalFilterRows,
   formatSignedPctText,
   renderSectorRankBadgeHtml,
+  renderUniversalFilterMenuHtml,
+  ensureRangeSymbols,
+  hasRangeSignal,
   pickMatchingSmcObHit,
   invalidateSectorCaches,
 } from "./universal-table-filter.js";
@@ -91,51 +95,9 @@ const state = {
   gainersSortBear: "change",
   filterMenuOpen: false,
   colSorts: {},
-  boardFilters: {
-    pdhl: false,
-    pdhlPending: false,
-    ob: false,
-    obMode: "smc",
-    smcObTf: 10,
-    obClearance: false,
-    obMax1Pct: false,
-    obEmaTouch: false,
-    orb: false,
-    ema: false,
-    emaAlign: "yes",
-    sector: "all",
-    search: "",
-  },
-  dayTopFilters: {
-    pdhl: true,
-    pdhlPending: false,
-    ob: true,
-    obMode: "smc",
-    smcObTf: 10,
-    obClearance: false,
-    obMax1Pct: false,
-    obEmaTouch: false,
-    orb: true,
-    ema: true,
-    emaAlign: "yes",
-    sector: "all",
-    search: "",
-  },
-  gainersFilters: {
-    pdhl: false,
-    pdhlPending: false,
-    ob: false,
-    obMode: "smc",
-    smcObTf: 10,
-    obClearance: false,
-    obMax1Pct: false,
-    obEmaTouch: false,
-    orb: false,
-    ema: false,
-    emaAlign: "yes",
-    sector: "all",
-    search: "",
-  },
+  boardFilters: createFilterState(),
+  dayTopFilters: createFilterState({ pdhl: true, ob: true, orb: true, ema: true }),
+  gainersFilters: createFilterState(),
   notice: "",
 };
 
@@ -774,10 +736,10 @@ function renderStockSummaryCard() {
               })}</span>
               ${(() => {
                 const prefs = getChartPrefs();
-                return `${[1, 5, 10, 15, 30]
+                return `${[1, 5, 10, 15, 30, "1D"]
                   .map(
                     (tf) =>
-                      `<button class="rl-btn ${prefs.tf === tf ? "active" : ""}" data-sum-tf="${tf}">${tf}M</button>`,
+                      `<button class="rl-btn ${prefs.tf === tf ? "active" : ""}" data-sum-tf="${tf}">${tf === "1D" ? "1D" : `${tf}M`}</button>`,
                   )
                   .join("")}${renderIndicatorMenuHtml(prefs, { open: state.indMenuOpen })}`;
               })()}
@@ -1150,6 +1112,11 @@ function applyUniversalFilters(rows, sortMode, defaultSideOrder = 1, f = activeF
   if (f.multiLevel) {
     list = list.filter((r) => Array.isArray(r.smcObHits) && r.smcObHits.some((h) => h.isAPlus));
   }
+  if (f.range) {
+    const dateKey = f.rangeDate || state.selectedDate || state.gainersDate || istDate();
+    ensureRangeSymbols(dateKey, { onReady: () => render() });
+    list = list.filter((r) => hasRangeSignal(r.symbol, dateKey) === true);
+  }
   if (f.turnover) {
     list = list.filter((r) => r.turnoverPass === true);
   }
@@ -1224,92 +1191,6 @@ function applyUniversalFilters(rows, sortMode, defaultSideOrder = 1, f = activeF
     );
   }
   return list;
-}
-
-function renderUniversalFilterMenuHtml({ sectors = [], f = activeFilters() }) {
-  const isSmc = (f.obMode || "smc") === "smc";
-  const activeCount =
-    (f.pdhl ? 1 : 0) +
-    (f.ob ? 1 : 0) +
-    (isSmc && f.obClearance ? 1 : 0) +
-    (isSmc && f.obMax1Pct ? 1 : 0) +
-    (isSmc && f.obEmaTouch ? 1 : 0) +
-    (f.orb ? 1 : 0) +
-    (f.ema ? 1 : 0) +
-    (f.multiLevel ? 1 : 0) +
-    (f.turnover ? 1 : 0) +
-    (f.sector !== "all" ? 1 : 0);
-  return `
-    <details class="rl-ind-menu rl-filter-menu" ${state.filterMenuOpen ? "open" : ""}>
-      <summary class="rl-btn ${activeCount ? "active" : ""}">Filters${activeCount ? ` (${activeCount})` : ""} ▾</summary>
-      <div class="rl-ind-panel" style="min-width:215px">
-        <div class="rl-ind-group" style="flex-direction:row;justify-content:space-between;padding-bottom:6px">
-          <button type="button" class="rl-btn" data-filter-preset="all4" style="padding:3px 8px;font-size:11px">All 4 Ready</button>
-          <button type="button" class="rl-btn" data-filter-preset="clear" style="padding:3px 8px;font-size:11px">Clear All</button>
-        </div>
-        <label class="rl-ind-row" title="PDHL Breakout (≤ 1:00 PM IST)">
-          <input type="checkbox" data-uf-key="pdhl" ${f.pdhl ? "checked" : ""} />
-          <span>PDHL</span>
-        </label>
-        <label class="rl-ind-row" title="Multi-Level Breakout: OB yellow candle touched PDHL + formed 30M/1H levels (A+)">
-          <input type="checkbox" data-uf-key="multiLevel" ${f.multiLevel ? "checked" : ""} />
-          <span>Multi-Level Breakout (A+)</span>
-        </label>
-        <label class="rl-ind-row" title="Bullish: 1st 15M or 30M Turnover > ₹15 Cr · Bearish: Always True">
-          <input type="checkbox" data-uf-key="turnover" ${f.turnover ? "checked" : ""} />
-          <span>Turnover (&gt; ₹15 Cr)</span>
-        </label>
-        <div class="rl-ind-group">
-          <label class="rl-ind-row" title="Order Block Confirmed (≤ 1:00 PM IST)">
-            <input type="checkbox" data-uf-key="ob" ${f.ob ? "checked" : ""} />
-            <span>OB</span>
-          </label>
-          <div class="rl-ind-sub">
-            <label class="rl-ind-subrow" title="Order Block detection mode">
-              <span>Type</span>
-              <select class="rl-select rl-ind-sel" data-uf-key="obMode">
-                <option value="smc" ${isSmc ? "selected" : ""}>SMC OB</option>
-                <option value="engine" ${f.obMode === "engine" ? "selected" : ""}>Engine OB</option>
-              </select>
-            </label>
-            <label class="rl-ind-subrow" title="Timeframe for SMC Order Block evaluation">
-              <span>TF</span>
-              <select class="rl-select rl-ind-sel" data-uf-key="smcObTf" ${isSmc ? "" : "disabled"}>
-                ${[1, 5, 10, 15, 30].map((tf) => `<option value="${tf}" ${Number(f.smcObTf || 10) === tf ? "selected" : ""}>${tf}M</option>`).join("")}
-              </select>
-            </label>
-            <label class="rl-ind-subrow" title="Keep stocks where after an OB candle closes, the next level (PDHL, 30M/1H ORB, Pivot) ahead is at least 1% away">
-              <input type="checkbox" data-uf-key="obClearance" ${f.obClearance ? "checked" : ""} ${isSmc ? "" : "disabled"} />
-              <span>Next Level ≥ 1%</span>
-            </label>
-            <label class="rl-ind-subrow" title="Keep only OB candles whose candle % change is ≤ 1% (avoids oversized >1% OB candles)">
-              <input type="checkbox" data-uf-key="obMax1Pct" ${f.obMax1Pct ? "checked" : ""} ${isSmc ? "" : "disabled"} />
-              <span>OB Candle ≤ 1%</span>
-            </label>
-            <label class="rl-ind-subrow" title="Require any candle in the OB pattern to touch 9 EMA or 20 EMA (body or wick)">
-              <input type="checkbox" data-uf-key="obEmaTouch" ${f.obEmaTouch ? "checked" : ""} ${isSmc ? "" : "disabled"} />
-              <span>EMA (9/20) Touch</span>
-            </label>
-          </div>
-        </div>
-        <label class="rl-ind-row" title="30M / 1H ORB Breakout (≤ 1:00 PM IST)">
-          <input type="checkbox" data-uf-key="orb" ${f.orb ? "checked" : ""} />
-          <span>ORB</span>
-        </label>
-        <label class="rl-ind-row" title="Daily EMA (9 vs 20) aligned with trade direction">
-          <input type="checkbox" data-uf-key="ema" ${f.ema ? "checked" : ""} />
-          <span>EMA</span>
-        </label>
-        <label class="rl-ind-subrow" style="padding-top:4px;border-top:1px solid rgba(255,255,255,0.06)">
-          <span>Sector</span>
-          <select class="rl-select rl-ind-sel" data-uf-key="sector" style="max-width:135px">
-            <option value="all" ${f.sector === "all" ? "selected" : ""}>All Sectors</option>
-            ${sectors.map((s) => `<option value="${s}" ${f.sector === s ? "selected" : ""}>${s}</option>`).join("")}
-          </select>
-        </label>
-      </div>
-    </details>
-  `;
 }
 
 function fmtDisplayDate(iso) {
@@ -1529,16 +1410,8 @@ function renderDayTopView() {
           ${ENGINES.map((e) => `<option value="${e}" ${eng === e ? "selected" : ""}>${ENGINE_LABELS[e]}</option>`).join("")}
         </select>
         ${renderUniversalFilterMenuHtml({
+          f: { ...activeFilters(), menuOpen: state.filterMenuOpen },
           sectors: allSectors,
-          sortMode,
-          sortKey: "dayTopSort",
-          sortOptions: [
-            ["all4", "All 4 Ready Time"],
-            ["arrival", "1st Arrival Time"],
-            ["pdhl", "PDHL Breakout Time"],
-            ["ob", "1st OB Time"],
-            ["orb", "30M/1H ORB Time"],
-          ],
         })}
         ${d ? `<span class="rl-muted" style="font-size:12px">Scanned ${d.totalMinutes} 1m snapshots on ${fmtDisplayDate(d.date)}</span>` : ""}
       </div>
@@ -1921,18 +1794,8 @@ function render() {
                    <div class="sr-stock-results" id="rl-gl-stock-results" hidden></div>
                  </div>
                  ${renderUniversalFilterMenuHtml({
+                   f: { ...activeFilters(), menuOpen: state.filterMenuOpen },
                    sectors: glAllSectors,
-                   sortMode: glSort,
-                   sortKey: "gainersSort",
-                   sortOptions: [
-                     ["change", "% Change"],
-                     ["maxMovePct", "Max Move"],
-                     ["all4", "All 4 Time"],
-                     ["pdhl", "PDHL Breakout Time"],
-                     ["ob", "OB Time"],
-                     ["orb", "30M/1H ORB Time"],
-                     ["symbol", "Symbol (A-Z)"],
-                   ],
                  })}
                  ${
                    glData
@@ -1967,20 +1830,8 @@ function render() {
           ? `
         <div class="rl-scrubber">
           ${renderUniversalFilterMenuHtml({
+            f: { ...activeFilters(), menuOpen: state.filterMenuOpen },
             sectors: [...new Set(Object.values(state.sectorBySymbol || {}).filter(Boolean))].sort(),
-            sortMode: state.boardSort || "rank",
-            sortKey: "boardSort",
-            sortOptions: [
-              ["rank", "Engine Rank"],
-              ["change", "% Change"],
-              ["maxMovePct", "Max Move"],
-              ["all4", "All 4 Time"],
-              ["pdhl", "PDHL Breakout Time"],
-              ["ob", "OB Time"],
-              ["orb", "30M/1H ORB Time"],
-              ["symbol", "Symbol (A-Z)"],
-            ],
-            f: state.boardFilters,
           })}
           <button id="rl-first" class="rl-btn">⏮</button>
           <button id="rl-prev" class="rl-btn">◀</button>
@@ -2066,10 +1917,10 @@ function render() {
                       const prefs = getChartPrefs();
                       const isNiftyPop = normalizeChartTitleSymbol(state.popupSummary.symbol) === "NIFTY 50";
                       const activePopTf = isNiftyPop ? (state.popupNiftyTf || 5) : prefs.tf;
-                      return `${[1, 5, 10, 15, 30]
+                      return `${[1, 5, 10, 15, 30, "1D"]
                         .map(
                           (tf) =>
-                            `<button class="rl-btn ${activePopTf === tf ? "active" : ""}" data-sum-tf="${tf}">${tf}M</button>`,
+                            `<button class="rl-btn ${activePopTf === tf ? "active" : ""}" data-sum-tf="${tf}">${tf === "1D" ? "1D" : `${tf}M`}</button>`,
                         )
                         .join("")}${renderIndicatorMenuHtml(prefs, { open: state.indMenuOpen, isNifty: isNiftyPop })}`;
                     })()}
@@ -2481,11 +2332,15 @@ function bindEvents(root) {
       }
     });
   }
-  const filterMenu = root.querySelector(".rl-filter-menu");
+  const filterMenu = root.querySelector(".utf-filter-menu");
   filterMenu?.addEventListener("toggle", () => {
     state.filterMenuOpen = filterMenu.open;
+    activeFilters().menuOpen = filterMenu.open;
   });
-  filterMenu?.querySelectorAll("[data-filter-preset]").forEach((btn) =>
+  filterMenu?.querySelector(".utf-ob-sub-details")?.addEventListener("toggle", (e) => {
+    activeFilters().obSubOpen = e.currentTarget.open;
+  });
+  filterMenu?.querySelectorAll("[data-utf-preset]").forEach((btn) =>
     btn.addEventListener("click", async () => {
       const targetKey =
         state.activeTab === "board"
@@ -2493,12 +2348,29 @@ function bindEvents(root) {
           : state.activeTab === "gainers"
             ? "gainersFilters"
             : "dayTopFilters";
-      const preset = btn.dataset.filterPreset;
+      const preset = btn.dataset.utfPreset;
       const prevTf = Number(state[targetKey]?.smcObTf || 10);
       if (preset === "all4") {
-        state[targetKey] = { ...state[targetKey], pdhl: true, pdhlPending: false, ob: true, orb: true, ema: true, emaAlign: "yes" };
+        state[targetKey] = {
+          ...state[targetKey],
+          pdhl: true,
+          pdhlPending: false,
+          orb: true,
+          ob: true,
+          multiLevel: true,
+          range: true,
+          turnover: true,
+          ema: true,
+          emaAlign: "yes",
+          menuOpen: true,
+        };
+        ensureRangeSymbols(state.selectedDate || state.gainersDate || istDate(), { onReady: () => render() });
       } else {
-        state[targetKey] = { ...state[targetKey], pdhl: false, pdhlPending: false, ob: false, smcObTf: 10, obClearance: false, obMax1Pct: false, obEmaTouch: false, multiLevel: false, turnover: false, orb: false, ema: false, sector: "all", search: "" };
+        state[targetKey] = {
+          ...createFilterState(),
+          menuOpen: true,
+          obSubOpen: Boolean(state[targetKey]?.obSubOpen),
+        };
         setChartPrefs({ obClearance: false, obMax1Pct: false, obEmaTouch: false });
       }
       state.filterMenuOpen = true;
@@ -2508,16 +2380,19 @@ function bindEvents(root) {
       render();
     }),
   );
-  filterMenu?.querySelectorAll("[data-uf-key]").forEach((el) =>
+  filterMenu?.querySelectorAll("[data-utf-key]").forEach((el) =>
     el.addEventListener("change", async () => {
       const target = activeFilters();
-      const key = el.dataset.ufKey;
+      const key = el.dataset.utfKey;
       target[key] =
         el.type === "checkbox"
           ? Boolean(el.checked)
           : key === "smcObTf"
             ? Math.max(1, Math.min(60, Number(el.value) || 10))
             : el.value;
+      if (key === "range" && target.range) {
+        ensureRangeSymbols(state.selectedDate || state.gainersDate || istDate(), { onReady: () => render() });
+      }
       if (key === "obClearance" || key === "obMax1Pct" || key === "obEmaTouch") {
         setChartPrefs({
           obClearance: Boolean(target.obClearance),
@@ -2526,6 +2401,7 @@ function bindEvents(root) {
         });
       }
       state.filterMenuOpen = true;
+      target.menuOpen = true;
       if (key === "smcObTf") {
         await loadCurrentViewData();
       }
@@ -2754,7 +2630,7 @@ function bindEvents(root) {
     const chart = createStockChart(sumChartEl, {
       onHover: (b) => {
         if (!tipEl) return;
-        tipEl.textContent = formatHoverOhlc(b);
+        tipEl.innerHTML = formatHoverOhlcHtml(b);
       },
     });
     const chartStock = {
@@ -2791,6 +2667,7 @@ function bindEvents(root) {
       showOrb: prefs.showORB,
       showPivots: prefs.showPivots,
       showEma: prefs.showEma,
+      showRange: prefs.showRange !== false,
       showObScore: prefs.showObScore,
       showRulesTable: true,
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
@@ -2816,7 +2693,7 @@ function bindEvents(root) {
     const chart = createStockChart(popChartEl, {
       onHover: (b) => {
         if (!tipEl) return;
-        tipEl.textContent = formatHoverOhlc(b);
+        tipEl.innerHTML = formatHoverOhlcHtml(b);
       },
     });
     const chartStock = {
@@ -2853,6 +2730,7 @@ function bindEvents(root) {
       showOrb: prefs.showORB,
       showPivots: prefs.showPivots,
       showEma: prefs.showEma,
+      showRange: prefs.showRange !== false,
       showObScore: prefs.showObScore,
       showRulesTable: !isSecPop,
       showVolume: prefs.showVolume && chartStock.bars.some((b) => b.volume > 0),
@@ -2872,7 +2750,8 @@ function bindEvents(root) {
 
   root.querySelectorAll("[data-sum-tf]").forEach((btn) =>
     btn.addEventListener("click", () => {
-      const nextTf = Number(btn.dataset.sumTf) || 10;
+      const rawTf = btn.dataset.sumTf;
+      const nextTf = rawTf === "1D" ? "1D" : Number(rawTf) || 10;
       if (state.popupSummary && normalizeChartTitleSymbol(state.popupSummary.symbol) === "NIFTY 50") {
         state.popupNiftyTf = nextTf;
       } else {
@@ -2983,14 +2862,6 @@ function bindEvents(root) {
       }
     });
   }
-  root.querySelector("#rl-chart-modal-backdrop")?.addEventListener("click", (e) => {
-    if (e.target.id === "rl-chart-modal-backdrop") {
-      state.popupSummary = null;
-      state.popupQueue = [];
-      state.popupIndex = -1;
-      render();
-    }
-  });
   root.querySelectorAll("[data-conf-sym]").forEach((btn) =>
     btn.addEventListener("click", () => {
       const { queue, idx } = buildPopupQueue(btn, "data-conf-sym");

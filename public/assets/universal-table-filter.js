@@ -1,5 +1,6 @@
 import { istDate } from "./exchange-calendar.js";
 import { setChartPrefs } from "./chart-prefs.js";
+import { ensureRangeSymbols, hasRangeBox } from "./ajax-range.js";
 
 const LIVE_TTL_MS = 30_000;
 const signalsCache = new Map();
@@ -34,6 +35,7 @@ export function createFilterState(overrides = {}) {
     turnover: false,
     orb: false,
     ema: false,
+    range: false,
     emaAlign: "yes",
     sector: "all",
     search: "",
@@ -462,6 +464,11 @@ export function applyUniversalFilterRows(
     const want = f.emaAlign !== "no";
     list = list.filter((r) => r.dailyEmaAligned === want);
   }
+  if (f.range) {
+    const dateKey = f.rangeDate || "";
+    ensureRangeSymbols(dateKey);
+    list = list.filter((r) => hasRangeBox(getSymbol(r), dateKey) === true);
+  }
   if (f.multiLevel) {
     list = list.filter((r) => Array.isArray(r.smcObHits) && r.smcObHits.some((h) => h.isAPlus));
   }
@@ -573,6 +580,7 @@ export function countActiveUniversalFilters(f) {
     (isSmc && f.obEmaTouch ? 1 : 0) +
     (f.orb ? 1 : 0) +
     (f.ema ? 1 : 0) +
+    (f.range ? 1 : 0) +
     (f.multiLevel ? 1 : 0) +
     (f.turnover ? 1 : 0) +
     (f.sector && f.sector !== "all" ? 1 : 0)
@@ -596,12 +604,16 @@ export function renderUniversalFilterMenuHtml({
       <summary class="rl-btn ${activeCount ? "active" : ""}">Filters${activeCount ? ` (${activeCount})` : ""} ▾</summary>
       <div class="rl-ind-panel utf-filter-panel${alignRight ? " is-right" : ""}" style="min-width:215px">
         <div class="rl-ind-group" style="flex-direction:row;justify-content:space-between;padding-bottom:6px">
-          <button type="button" class="rl-btn" data-utf-preset="all4" style="padding:3px 8px;font-size:11px">All 4 Ready</button>
-          <button type="button" class="rl-btn" data-utf-preset="clear" style="padding:3px 8px;font-size:11px">Clear All</button>
+          <button type="button" class="rl-btn" data-utf-preset="all4" style="padding:3px 8px;font-size:11px">All</button>
+          <button type="button" class="rl-btn" data-utf-preset="clear" style="padding:3px 8px;font-size:11px">Clear</button>
         </div>
         <label class="rl-ind-row" title="PDHL Breakout (≤ 1:00 PM IST)">
           <input type="checkbox" data-utf-key="pdhl" ${f?.pdhl ? "checked" : ""} />
           <span>PDHL</span>
+        </label>
+        <label class="rl-ind-row" title="30M / 1H ORB Breakout (≤ 1:00 PM IST)">
+          <input type="checkbox" data-utf-key="orb" ${f?.orb ? "checked" : ""} />
+          <span>ORB</span>
         </label>
         <div class="rl-ind-group">
           <label class="rl-ind-row" title="Order Block Confirmed (≤ 1:00 PM IST)">
@@ -639,9 +651,17 @@ export function renderUniversalFilterMenuHtml({
             </div>
           </details>
         </div>
-        <label class="rl-ind-row" title="30M / 1H ORB Breakout (≤ 1:00 PM IST)">
-          <input type="checkbox" data-utf-key="orb" ${f?.orb ? "checked" : ""} />
-          <span>ORB</span>
+        <label class="rl-ind-row" title="Multi-Level Breakout: OB yellow candle touched PDHL + formed 30M/1H levels (A+)">
+          <input type="checkbox" data-utf-key="multiLevel" ${f?.multiLevel ? "checked" : ""} />
+          <span>Multi-Level Breakout (A+)</span>
+        </label>
+        <label class="rl-ind-row" title="1D Consolidation Box Range Detected">
+          <input type="checkbox" data-utf-key="range" ${f?.range ? "checked" : ""} />
+          <span>Range</span>
+        </label>
+        <label class="rl-ind-row" title="Bullish: 1st 15M or 30M Turnover > ₹15 Cr · Bearish: Always True">
+          <input type="checkbox" data-utf-key="turnover" ${f?.turnover ? "checked" : ""} />
+          <span>Turnover (&gt; ₹15 Cr)</span>
         </label>
         <label class="rl-ind-row" title="Daily EMA (9 vs 20) aligned with trade direction">
           <input type="checkbox" data-utf-key="ema" ${f?.ema ? "checked" : ""} />
@@ -658,14 +678,6 @@ export function renderUniversalFilterMenuHtml({
               </label>`
             : ""
         }
-        <label class="rl-ind-row" title="Multi-Level Breakout: OB yellow candle touched PDHL + formed 30M/1H levels (A+)">
-          <input type="checkbox" data-utf-key="multiLevel" ${f?.multiLevel ? "checked" : ""} />
-          <span>Multi-Level Breakout (A+)</span>
-        </label>
-        <label class="rl-ind-row" title="Bullish: 1st 15M or 30M Turnover > ₹15 Cr · Bearish: Always True">
-          <input type="checkbox" data-utf-key="turnover" ${f?.turnover ? "checked" : ""} />
-          <span>Turnover (&gt; ₹15 Cr)</span>
-        </label>
       </div>
     </details>
   `;
@@ -707,7 +719,7 @@ export function bindUniversalTableInteractions(
       const key = sortBtn.dataset.utfSort;
       const f = getFilterState();
       if (onSortColumn) {
-        onSortColumn(key);
+        onSortColumn(key, sortBtn);
       } else if (f) {
         toggleColumnSort(f, key);
         onUpdate?.("sort");
@@ -724,10 +736,14 @@ export function bindUniversalTableInteractions(
       if (preset === "all4") {
         f.pdhl = true;
         f.pdhlPending = false;
-        f.ob = true;
         f.orb = true;
+        f.ob = true;
+        f.multiLevel = true;
+        f.range = true;
+        f.turnover = true;
         f.ema = true;
         f.emaAlign = "yes";
+        ensureRangeSymbols(f.rangeDate || istDate());
       } else if (preset === "clear") {
         f.pdhl = false;
         f.pdhlPending = false;
@@ -740,6 +756,7 @@ export function bindUniversalTableInteractions(
         f.turnover = false;
         f.orb = false;
         f.ema = false;
+        f.range = false;
         f.sector = "all";
         f.search = "";
         setChartPrefs({ obClearance: false, obMax1Pct: false, obEmaTouch: false });
@@ -756,6 +773,9 @@ export function bindUniversalTableInteractions(
       if (!f) return;
       const k = ctrl.dataset.utfKey;
       f[k] = ctrl.type === "checkbox" ? ctrl.checked : k === "smcObTf" ? Math.max(1, Number(ctrl.value) || 10) : ctrl.value;
+      if (k === "range" && f.range) {
+        ensureRangeSymbols(f.rangeDate || "", { onReady: () => onUpdate?.("filter") });
+      }
       if (k === "obClearance" || k === "obMax1Pct" || k === "obEmaTouch") {
         setChartPrefs({
           obClearance: Boolean(f.obClearance),

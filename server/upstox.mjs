@@ -155,12 +155,41 @@ export class UpstoxProvider {
     return parseUpstoxCandles(json?.data?.candles);
   }
 
+  async _refreshDaily(instrumentKey, daily = null, now = Date.now()) {
+    const toDate = formatIstOffsetDate(now, 0);
+    const hasFullYear = Array.isArray(daily?.bars) && daily.bars.length > 0 && (daily.rangeDays || 0) >= 365;
+    if (!hasFullYear) {
+      const fromDailyDate = formatIstOffsetDate(now, -370);
+      const bars = await this._fetchHistorical(instrumentKey, 'days', 1, toDate, fromDailyDate);
+      return { bars, fetchedAt: now, rangeDays: 370 };
+    }
+    const lastBarTime = daily.bars.at(-1)?.time;
+    const lastBarDate = Number.isFinite(lastBarTime) ? sessionDate(lastBarTime) : null;
+    if (now - (daily.fetchedAt || 0) <= 12 * 3600000 && lastBarDate === toDate) {
+      return daily;
+    }
+    const fromIncremental = Number.isFinite(lastBarTime)
+      ? formatIstOffsetDate(lastBarTime, -3)
+      : formatIstOffsetDate(now, -370);
+    const newBars = await this._fetchHistorical(instrumentKey, 'days', 1, toDate, fromIncremental);
+    return {
+      bars: mergeUpstoxCandleLists(daily.bars, newBars),
+      fetchedAt: now,
+      rangeDays: 370,
+    };
+  }
+
+  async fetchDailyHistory(symbol, { daily = null, now = Date.now() } = {}) {
+    await this.ensureReady([symbol]);
+    const instrumentKey = this.mapSymbol(symbol);
+    return this._refreshDaily(instrumentKey, daily, now);
+  }
+
   async stock(definition, { daily, cached = null, now = Date.now() } = {}) {
     await this.ensureReady([definition[0]]);
     const symbol = definition[0];
     const instrumentKey = this.mapSymbol(symbol);
     const toDate = formatIstOffsetDate(now, 0);
-    const fromDailyDate = formatIstOffsetDate(now, -90);
     const fromIntradayDate = formatIstOffsetDate(now, -7);
 
     const ist = new Date(now + 19800000);
@@ -169,10 +198,10 @@ export class UpstoxProvider {
     const isPreopenBeforeMarket = istDay >= 1 && istDay <= 5 && istMin >= 540 && istMin < 555;
 
     let warning = null;
-    if (!daily || !daily.bars?.length || now - daily.fetchedAt > 24 * 3600000) {
+    const hasFullYear = Array.isArray(daily?.bars) && daily.bars.length > 0 && (daily.rangeDays || 0) >= 365;
+    if (!hasFullYear || now - (daily.fetchedAt || 0) > 24 * 3600000) {
       try {
-        const bars = await this._fetchHistorical(instrumentKey, 'days', 1, toDate, fromDailyDate);
-        daily = { bars, fetchedAt: now };
+        daily = await this._refreshDaily(instrumentKey, daily, now);
       } catch (error) {
         if (error.status === 429 || error.status === 401) throw error;
         warning = 'Daily baseline unavailable: ' + error.message;

@@ -377,3 +377,6 @@ body[data-view=sector] #workspace{max-width:none;width:100%;padding:14px 18px 24
 .ob-alert-chip{border:1px solid rgba(255,255,255,.14);background:rgba(15,23,42,.85);color:#f8fafc;border-radius:6px;padding:3px 7px;font:700 11px var(--mono,monospace);cursor:pointer}
 .ob-alert-chip:hover{border-color:#facc15;color:#fef08a}
 .ob-alert-none{font-size:11px;color:#64748b}
+@keyframes alertsRefreshSpin{to{transform:rotate(360deg)}}
+.alerts-refresh-btn{width:28px;min-width:28px;height:28px;min-height:28px;padding:0!important;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;flex:none}
+.alerts-refresh-btn.is-refreshing .alerts-refresh-icon{animation:alertsRefreshSpin .85s linear infinite}
