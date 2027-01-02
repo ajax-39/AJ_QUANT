@@ -318,7 +318,7 @@ function renderModal() {
           ${renderIndicatorMenuHtml(prefs, { open: modalState.indMenuOpen, isNifty: isNiftyMain })}
         </div>
         <div class="rl-group">
-          <span id="rl-home-tooltip" class="rl-muted" style="font-size:11px;font-family:monospace">Hover chart for OHLC</span>
+          <span id="rl-home-tooltip" class="rl-muted" style="font-size:10.5px;font-family:monospace;white-space:nowrap">Hover chart for OHLC</span>
           ${renderBookmarkBtnHtml({ id: "rl-home-bookmark", symbol: titleSym, date: badgeDate })}
           ${titleSym !== "NIFTY 50" ? `<button type="button" id="rl-home-nifty" class="rl-btn rl-nifty-btn ${isNiftySide ? "active" : ""}" title="${isNiftySide ? "Hide NIFTY 50 side chart" : "Show NIFTY 50 side chart (70/30 split)"}">N</button>` : ""}
           <button type="button" id="rl-home-close" class="rl-btn">✕ Close</button>

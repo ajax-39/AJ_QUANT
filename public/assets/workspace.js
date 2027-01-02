@@ -1449,8 +1449,9 @@ export function createWorkspace({ getState, actions: A }) {
   let alertsRequestSeq = 0;
   let alertsAbortController = null;
   let obBatchBaseline = { date: "", batchTs: 0, sig: "" };
+  let obLatestBatchPreview = null;
   let obAlertPopupState = null;
-  let obAudioCtx = null;
+  let obNotiAudio = null;
 
   function loadObAlertPrefs() {
     try {
@@ -1470,37 +1471,17 @@ export function createWorkspace({ getState, actions: A }) {
     } catch {}
   }
 
-  function unlockObAudio() {
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return null;
-      if (!obAudioCtx) obAudioCtx = new Ctx();
-      if (obAudioCtx.state === "suspended") obAudioCtx.resume().catch(() => {});
-      return obAudioCtx;
-    } catch {
-      return null;
-    }
-  }
-
   function playObAlertChime() {
     try {
-      const ctx = unlockObAudio();
-      if (!ctx || ctx.state === "suspended") return;
-      const now = ctx.currentTime;
-      const notes = [880, 1174.66];
-      notes.forEach((freq, idx) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(freq, now + idx * 0.12);
-        gain.gain.setValueAtTime(0.001, now + idx * 0.12);
-        gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.12 + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.12 + 0.34);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now + idx * 0.12);
-        osc.stop(now + idx * 0.12 + 0.36);
-      });
+      if (!obNotiAudio) {
+        obNotiAudio = new Audio("/assets/noti.mp3");
+        obNotiAudio.preload = "auto";
+      }
+      obNotiAudio.currentTime = 0;
+      const playRes = obNotiAudio.play();
+      if (playRes && typeof playRes.catch === "function") {
+        playRes.catch(() => {});
+      }
     } catch {}
   }
 
@@ -1522,15 +1503,31 @@ export function createWorkspace({ getState, actions: A }) {
       }
     };
     syncUi();
-    const onToggle = () => {
-      unlockObAudio();
+    const onToggle = (ev) => {
+      const prev = loadObAlertPrefs();
       const next = {
         sound: Boolean(soundEl?.checked),
         popup: Boolean(popupEl?.checked),
       };
       saveObAlertPrefs(next);
       syncUi();
-      if (!next.popup) {
+      if (ev?.target === soundEl && next.sound && !prev.sound) {
+        playObAlertChime();
+      }
+      if (ev?.target === popupEl && next.popup && !prev.popup) {
+        if (obLatestBatchPreview && (obLatestBatchPreview.bull.length || obLatestBatchPreview.bear.length)) {
+          obAlertPopupState = { ...obLatestBatchPreview };
+        } else {
+          obAlertPopupState = {
+            date: alertsDate || activeCalendarSessionDate(Date.now()),
+            batchTs: Date.now(),
+            timeLabel: "Test Preview",
+            bull: [{ symbol: "NIFTY 50", side: "BULL", isNew: true }],
+            bear: [{ symbol: "TEST-OLD", side: "BEAR", isNew: false }],
+          };
+        }
+        renderObAlertPopup();
+      } else if (!next.popup) {
         obAlertPopupState = null;
         renderObAlertPopup();
       }
@@ -1538,7 +1535,6 @@ export function createWorkspace({ getState, actions: A }) {
     soundEl?.addEventListener("change", onToggle);
     popupEl?.addEventListener("change", onToggle);
     document.addEventListener("click", (ev) => {
-      unlockObAudio();
       if (menu.open && !ev.target.closest("#ob-alert-menu")) {
         menu.open = false;
       }
@@ -1607,6 +1603,51 @@ export function createWorkspace({ getState, actions: A }) {
             )
             .join("")
         : `<span class="ob-alert-none">None</span>`;
+    const renderSideGroups = (list, side) => {
+      const newRows = list.filter((r) => r.isNew !== false);
+      const oldRows = list.filter((r) => r.isNew === false);
+      const parts = [];
+      if (newRows.length) {
+        parts.push(`
+          <div class="ob-alert-group">
+            <div class="ob-alert-group-lbl is-new">New (${newRows.length})</div>
+            <div class="ob-alert-chips">${renderChips(newRows, side)}</div>
+          </div>
+        `);
+      }
+      if (oldRows.length) {
+        parts.push(`
+          <div class="ob-alert-group">
+            <div class="ob-alert-group-lbl is-old">Old (${oldRows.length})</div>
+            <div class="ob-alert-chips">${renderChips(oldRows, side)}</div>
+          </div>
+        `);
+      }
+      return parts.join("");
+    };
+    const sideCards = [];
+    if (bull.length) {
+      sideCards.push(`
+        <div class="ob-alert-side bull">
+          <div class="ob-alert-side-head">
+            <span>▲ Bullish (${bull.length})</span>
+            <button type="button" class="ob-alert-popup-btn" data-ob-popup-copy="bull" title="Copy Bullish symbols">📋</button>
+          </div>
+          ${renderSideGroups(bull, "BULL")}
+        </div>
+      `);
+    }
+    if (bear.length) {
+      sideCards.push(`
+        <div class="ob-alert-side bear">
+          <div class="ob-alert-side-head">
+            <span>▼ Bearish (${bear.length})</span>
+            <button type="button" class="ob-alert-popup-btn" data-ob-popup-copy="bear" title="Copy Bearish symbols">📋</button>
+          </div>
+          ${renderSideGroups(bear, "BEAR")}
+        </div>
+      `);
+    }
     host.innerHTML = `
       <div class="ob-alert-popup-head">
         <span class="ob-alert-popup-title">🔔 A+ OB Batch · ${esc(timeLabel)}</span>
@@ -1615,21 +1656,8 @@ export function createWorkspace({ getState, actions: A }) {
           <button type="button" class="ob-alert-popup-btn" data-ob-popup-close title="Close popup">✕</button>
         </div>
       </div>
-      <div class="ob-alert-popup-body">
-        <div class="ob-alert-side bull">
-          <div class="ob-alert-side-head">
-            <span>▲ Bullish (${bull.length})</span>
-            <button type="button" class="ob-alert-popup-btn" data-ob-popup-copy="bull" title="Copy Bullish symbols">📋</button>
-          </div>
-          <div class="ob-alert-chips">${renderChips(bull, "BULL")}</div>
-        </div>
-        <div class="ob-alert-side bear">
-          <div class="ob-alert-side-head">
-            <span>▼ Bearish (${bear.length})</span>
-            <button type="button" class="ob-alert-popup-btn" data-ob-popup-copy="bear" title="Copy Bearish symbols">📋</button>
-          </div>
-          <div class="ob-alert-chips">${renderChips(bear, "BEAR")}</div>
-        </div>
+      <div class="ob-alert-popup-body${sideCards.length === 1 ? " is-single" : ""}">
+        ${sideCards.join("")}
       </div>
     `;
   }
@@ -1820,17 +1848,50 @@ export function createWorkspace({ getState, actions: A }) {
       });
     };
 
-    const bullRows = filterObList(d.bullish || [], "bull");
-    const bearRows = filterObList(d.bearish || [], "bear");
-    const allFiltered = [...bullRows, ...bearRows];
+    const rawBull = filterObList(d.bullish || [], "bull");
+    const rawBear = filterObList(d.bearish || [], "bear");
     const rowBatchTs = (r) => Number(r.closeTime ?? r.confirmTime ?? r.alertCloseTime ?? 0);
+    const dedupeFirstObBySymbol = (list) => {
+      const earliestBySym = new Map();
+      for (const r of list) {
+        const prev = earliestBySym.get(r.symbol);
+        if (!prev || rowBatchTs(r) < rowBatchTs(prev)) {
+          earliestBySym.set(r.symbol, r);
+        }
+      }
+      const kept = new Set(earliestBySym.values());
+      return list.filter((r) => kept.has(r));
+    };
+    const bullRows = dedupeFirstObBySymbol(rawBull);
+    const bearRows = dedupeFirstObBySymbol(rawBear);
+
+    const allFiltered = [...rawBull, ...rawBear];
     const latestBatchTs = allFiltered.reduce((mx, r) => Math.max(mx, rowBatchTs(r)), 0);
-    const latestBull = latestBatchTs > 0 ? bullRows.filter((r) => rowBatchTs(r) === latestBatchTs) : [];
-    const latestBear = latestBatchTs > 0 ? bearRows.filter((r) => rowBatchTs(r) === latestBatchTs) : [];
+    const tagNewVsOld = (allList) => {
+      if (latestBatchTs <= 0) return [];
+      const earlierSyms = new Set(
+        allList.filter((r) => rowBatchTs(r) < latestBatchTs).map((r) => r.symbol),
+      );
+      return allList
+        .filter((r) => rowBatchTs(r) === latestBatchTs)
+        .map((r) => ({ ...r, isNew: !earlierSyms.has(r.symbol) }));
+    };
+    const latestBull = tagNewVsOld(rawBull);
+    const latestBear = tagNewVsOld(rawBear);
     const latestBatchSig = [...latestBull, ...latestBear]
       .map((r) => `${r.side}|${r.symbol}|${rowBatchTs(r)}`)
       .sort()
       .join(",");
+
+    if (latestBull.length || latestBear.length) {
+      obLatestBatchPreview = {
+        date: activeDate,
+        batchTs: latestBatchTs,
+        timeLabel: formatRankTime(latestBatchTs),
+        bull: latestBull,
+        bear: latestBear,
+      };
+    }
 
     if (alertsData && d.date === activeDate) {
       if (obBatchBaseline.date !== activeDate) {

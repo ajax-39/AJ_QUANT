@@ -247,7 +247,7 @@ function renderPopup() {
           ${renderIndicatorMenuHtml(prefs, { open: popupState.indMenuOpen, isNifty: isNiftyMain })}
         </div>
         <div class="rl-group">
-          <span id="sp-popup-tooltip" class="rl-muted" style="font-size:12px">Hover chart for OHLC</span>
+          <span id="sp-popup-tooltip" class="rl-muted" style="font-size:10.5px;font-family:monospace;white-space:nowrap">Hover chart for OHLC</span>
           ${renderBookmarkBtnHtml({ id: "sp-popup-bookmark", symbol: sym, date: sum?.date || popupState.date || popupState.stock?.sessionDate || "" })}
           <button type="button" id="sp-open-detail" class="rl-btn primary" style="padding:4px 9px;font-weight:800" title="Open Full Detailed Chart">F</button>
           ${sym !== "NIFTY 50" ? `<button type="button" id="sp-popup-nifty" class="rl-btn rl-nifty-btn ${isNiftySide ? "active" : ""}" title="${isNiftySide ? "Hide NIFTY 50 side chart" : "Show NIFTY 50 side chart (70/30 split)"}">N</button>` : ""}

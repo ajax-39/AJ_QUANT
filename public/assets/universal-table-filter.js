@@ -1,6 +1,7 @@
 import { istDate } from "./exchange-calendar.js";
 import { setChartPrefs } from "./chart-prefs.js";
 import { ensureRangeSymbols, hasRangeBox } from "./ajax-range.js";
+export { ensureRangeSymbols, hasRangeBox, hasRangeBox as hasRangeSignal };
 
 const LIVE_TTL_MS = 30_000;
 const signalsCache = new Map();

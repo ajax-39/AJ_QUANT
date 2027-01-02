@@ -149,6 +149,21 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (await utilityApi(req, res, url)) return;
+  if (url.pathname === "/api/alerts/noti.mp3" && req.method === "GET") {
+    try {
+      const audioBytes = await readFile(path.join(root, "..", "data", "noti.mp3"));
+      res.writeHead(200, {
+        "Content-Type": "audio/mpeg",
+        "Content-Length": audioBytes.length,
+        "Cache-Control": "public, max-age=3600",
+      });
+      res.end(audioBytes);
+    } catch {
+      res.writeHead(404);
+      res.end();
+    }
+    return;
+  }
   if (url.pathname === "/api/bookmarks") {
     const bmFile = path.join(root, "..", "data", "bookmarks.json");
     const readBookmarks = async () => {

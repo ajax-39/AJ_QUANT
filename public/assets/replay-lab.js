@@ -1926,7 +1926,7 @@ function render() {
                     })()}
                   </div>
                   <div class="rl-group">
-                    <span id="rl-popup-tooltip" class="rl-muted" style="font-size:12px">Hover chart for OHLC</span>
+                    <span id="rl-popup-tooltip" class="rl-muted" style="font-size:10.5px;font-family:monospace;white-space:nowrap">Hover chart for OHLC</span>
                     ${renderBookmarkBtnHtml({ id: "rl-popup-bookmark", symbol: state.popupSummary.symbol, date: state.popupSummary.date || state.selectedDate || "" })}
                     <button type="button" id="rl-popup-detail" class="rl-btn primary" style="padding:4px 9px;font-weight:800" title="Open Full Detailed Chart">F</button>
                     ${state.popupSummary.symbol !== "NIFTY 50" ? `<button type="button" id="rl-popup-nifty" class="rl-btn rl-nifty-btn ${state.popupSideTarget === "NIFTY 50" ? "active" : ""}" title="${state.popupSideTarget === "NIFTY 50" ? "Hide NIFTY 50 side chart" : "Show NIFTY 50 side chart (70/30 split)"}">N</button>` : ""}
